@@ -3236,6 +3236,7 @@ dependencies = [
  "sheet-figma",
  "sheet-icons",
  "sheet-jsx",
+ "sheet-kits",
  "sheet-layout",
  "sheet-model",
  "sheet-paper",
@@ -3323,6 +3324,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "sheet-kits"
+version = "1.0.5"
+dependencies = [
+ "boa_engine",
+ "miniz_oxide 0.8.9",
+ "serde",
+ "serde_json",
+ "sheet-css",
+ "sheet-icons",
+ "sheet-model",
+ "sheet-render",
+ "ureq 2.12.1",
+ "url",
+]
+
+[[package]]
 name = "sheet-layout"
 version = "1.0.5"
 dependencies = [
@@ -3395,6 +3412,7 @@ dependencies = [
  "sheet-css",
  "sheet-db",
  "sheet-icons",
+ "sheet-kits",
  "sheet-layout",
  "sheet-model",
  "sheet-render",

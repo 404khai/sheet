@@ -15,15 +15,26 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 | `apps/native/crates/sheet-layout` | CSS layout on [Taffy](https://github.com/DioxusLabs/taffy): block, flex, grid, absolute, two-pass `calc()`, replaced elements, and inline formatting for styled rich text |
 | `apps/native/crates/sheet-render` | Paints laid-out boxes as Rune elements (`paint.rs`) for the canvas, thumbnails, and icon previews, plus offscreen GPU PNG/JPG/WebP captures of a page or node |
 | `apps/native/crates/sheet-db` | SQLite schema (`rusqlite`), designs, project files and their Git history, comments & attachments, content-addressed large assets (`> 8 MiB`), compare-and-swap saves, idempotent `canvas_transaction` log |
-| `apps/native/crates/sheet-server` | Loopback Streamable HTTP (port 4101 in dev, 4100 in release) and `--stdio` MCP server (`sheet-mcp`), 59 tools (`tools.json`), agent sessions & presence, `/ready`, `/api/asset/:id`, `/api/handoff/:token`, `/api/play/:token`, `/api/capture` |
+| `apps/native/crates/sheet-server` | Loopback Streamable HTTP (port 4101 in dev, 4100 in release) and `--stdio` MCP server (`sheet-mcp`), 62 tools (`tools.json`), agent sessions & presence, `/ready`, `/api/asset/:id`, `/api/handoff/:token`, `/api/play/:token`, `/api/capture` |
 | `apps/native/crates/sheet-figma` | Figma clipboard, `.fig` file, and REST API import into editable layers, components, and variable modes |
 | `apps/native/crates/sheet-icons` | Compressed Hugeicons (6,990), Lucide (2,100) and Phosphor (1,512 in six weights) data: search, editable `svg` node generation, restyling |
+| `apps/native/crates/sheet-kits` | UI kits from shadcn registries: the built-in shadcn/ui, reading and drawing other kits in a separate process, placing components as operations |
 | `apps/native/crates/sheet-shaders` | 30 Paper shaders: parameter registry, GLSL-to-WGSL translation via `naga`, GPU renderer, live player thread |
 | `apps/native/crates/sheet-setup` | Atomic user-level MCP configuration for 8 agents and installation of the embedded `sheet-design-guide` skill |
 | `apps/native/crates/sheet-updates` | In-app updates on macOS, Windows and Linux: signed feeds, install checks, and the `package-updates` release packager |
 | `apps/native/crates/sheet-appkit` | Minimal `unsafe` macOS AppKit integrations isolated behind safe Rust functions |
 | `apps/native/vendor/grafta-figfile` | Vendored patched Figma `.fig` decoder (pinned via `[patch.crates-io]`) |
 | `apps/native/vendor/rune-fx` | Vendored patched Rune GPU effects crate (pinned via `[patch."https://github.com/anomalyco/rune"]`) |
+
+### UI kits
+
+A kit is React source, and Sheet has no browser. `sheet-kits` runs it once in the [Boa](https://github.com/boa-dev/boa) interpreter, in a child process with no files or network and with time and memory limits, and keeps what it drew as layers and settled Tailwind CSS. Designs only ever receive those layers.
+
+- `js/` holds the runtime: a small React, stand-ins for the packages kits import, and the class compiler. `bun install && bun run build` there writes `src/runtime.js`, which is committed.
+- The build turns arrow functions into plain ones because Boa 0.22 loses `this` in nested arrows. Code that passes in Node can still fail in Boa, so check a change with the example below.
+- `cargo run -p sheet-kits --example bundle` downloads shadcn/ui and redraws `data/`. Give it a registry URL or `@name` to try another kit without saving it.
+- `cargo run -p sheet-kits --example contact <dir> [dark]` renders every component to PNG.
+- Added kits live in `ui-kits/` beside the database.
 
 ### Web version
 

@@ -6,6 +6,7 @@
 # crates/sheet-setup   connect agents: their MCP configs and the design skill
 # crates/sheet-db      the SQLite file the desktop app already keeps
 # crates/sheet-icons   Hugeicons, Lucide and Phosphor: search, svg nodes, restyling
+# crates/sheet-kits    UI kits from shadcn registries: read, drawn once, placed as layers
 # crates/sheet-shaders Paper shaders: registry, params, GLSL compiled by naga, GPU frames
 # crates/sheet-paper   layers copied in Paper, as HTML for the importer
 # crates/sheet-render  laid-out boxes drawn as Rune elements; offscreen PNG/JPG/WebP captures
@@ -25,6 +26,7 @@ members = [
   "crates/sheet-layout",
   "crates/sheet-db",
   "crates/sheet-icons",
+  "crates/sheet-kits",
   "crates/sheet-figma",
   "crates/sheet-paper",
   "crates/sheet-render",
@@ -50,6 +52,7 @@ sheet-css = { path = "crates/sheet-css" }
 sheet-layout = { path = "crates/sheet-layout" }
 sheet-db = { path = "crates/sheet-db" }
 sheet-icons = { path = "crates/sheet-icons" }
+sheet-kits = { path = "crates/sheet-kits" }
 sheet-appkit = { path = "crates/sheet-appkit" }
 sheet-figma = { path = "crates/sheet-figma" }
 sheet-paper = { path = "crates/sheet-paper" }

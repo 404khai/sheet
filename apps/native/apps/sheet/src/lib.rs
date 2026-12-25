@@ -36,6 +36,7 @@ mod editor_view;
 mod frame_grids;
 mod home;
 mod icons;
+mod kits;
 mod menu;
 mod onboarding;
 mod motion;
@@ -177,6 +178,8 @@ pub struct App {
     pub figma_import: figma_import::ImportState,
     /// Paper pastes whose pictures are still on their way.
     pub paper_imports: Vec<paper_import::Job>,
+    /// The UI kits tab and the kits it lists.
+    pub kits: kits::Kits,
     /// The theme the last view was built with, for rows a virtual list builds later.
     pub view_theme: std::cell::Cell<Theme>,
     /// Last measured canvas viewport size so newly opened designs cull off-screen frames on frame 1.
@@ -254,6 +257,7 @@ impl App {
     fn from_startup((startup, db): (Startup, Result<Db, String>), headless: bool, images: sheet_render::Images) -> App {
         let Startup { path, prefs_file, prefs, .. } = startup;
         let player = sheet_shaders::Player::spawn();
+        let kits_file = (path.as_os_str() != ":memory:").then(|| path.clone());
         // One folder per database file, so a copy (`SHEET_DATA_DIR`, a test db) beside the
         // real one never reads or replaces its thumbnails.
         let thumbs = (path.as_os_str() != ":memory:").then(|| match path.file_stem().and_then(|s| s.to_str()) {
@@ -339,6 +343,7 @@ impl App {
             clipboard_html: String::new(),
             figma_import: figma_import::ImportState::default(),
             paper_imports: Vec::new(),
+            kits: kits::Kits::new(kits_file),
             view_theme: std::cell::Cell::new(Theme::dark()),
             last_canvas_size: [0.0, 0.0],
             background: Vec::new(),
@@ -759,6 +764,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     // work waiting for that writer from this UI thread; the modal owns input.
     if s.figma_import.is_importing() { return changed; }
     changed |= s.poll_paper_imports(tx);
+    changed |= kits::poll(s, tx);
     changed |= repository::poll(s, tx);
     changed |= match &mut s.screen {
         Screen::Editor(e) => repository::follow_branch(e),
@@ -1593,7 +1599,7 @@ pub fn main() {
     let maximize = cfg!(any(target_os = "linux", target_os = "windows")) && !rune::is_headless();
     let size = if maximize { (1120., 660.) } else { (1440., 900.) };
     let spec = AppSpec::<App> {
-        scenes: &[("web-capture", |s| s.web_capture_snoozed = false), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("history", scene_history), ("history-menu", scene_history_menu), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("icons", scene_icons), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("pair", pairing::scene), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("visibility", home::scene_visibility), ("project-menu", |s| breadcrumb::pick_project(s, breadcrumb::PROJECT)), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("git-tour", |s| scene_git_tour(s, git_tour::Step::Intro, ThemeChoice::Light)), ("git-tour-project", |s| scene_git_tour(s, git_tour::Step::Project, ThemeChoice::Light)), ("git-tour-branch", |s| scene_git_tour(s, git_tour::Step::Branch, ThemeChoice::Dark)), ("git-tour-commit", |s| scene_git_tour(s, git_tour::Step::Commit, ThemeChoice::Light)), ("git-tour-history", |s| scene_git_tour(s, git_tour::Step::History, ThemeChoice::Dark)), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
+        scenes: &[("web-capture", |s| s.web_capture_snoozed = false), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("history", scene_history), ("history-menu", scene_history_menu), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("icons", scene_icons), ("kits", |s| kits::scene(s, false)), ("kits-dark", |s| kits::scene(s, true)), ("kits-add", kits::scene_add), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("pair", pairing::scene), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("visibility", home::scene_visibility), ("project-menu", |s| breadcrumb::pick_project(s, breadcrumb::PROJECT)), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("git-tour", |s| scene_git_tour(s, git_tour::Step::Intro, ThemeChoice::Light)), ("git-tour-project", |s| scene_git_tour(s, git_tour::Step::Project, ThemeChoice::Light)), ("git-tour-branch", |s| scene_git_tour(s, git_tour::Step::Branch, ThemeChoice::Dark)), ("git-tour-commit", |s| scene_git_tour(s, git_tour::Step::Commit, ThemeChoice::Light)), ("git-tour-history", |s| scene_git_tour(s, git_tour::Step::History, ThemeChoice::Dark)), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
         min_size: Some((960.0, 620.0)),
         on_key: Some(on_key),
         poll: Some(poll),

@@ -28,6 +28,8 @@ pub mod git;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod handoff;
 #[cfg(not(target_arch = "wasm32"))]
+mod kit_tools;
+#[cfg(not(target_arch = "wasm32"))]
 mod links;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod play;
@@ -83,6 +85,9 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
     if flags.iter().any(|a| a == code_mode::WORKER) {
         return code_mode::worker();
     }
+    if flags.iter().any(|a| a == sheet_kits::engine::WORKER) {
+        return sheet_kits::engine::worker();
+    }
     let path = sheet_db::default_path();
     // Opening first creates the library a new installation does not have yet.
     let _projects = Db::open(&path)
@@ -133,6 +138,7 @@ Build in few calls:
 - Mobile or multi-section: createFrame (omit left/top; respect device.safeArea), then 1-2 writeHtml calls inside frameId, preview:"final" on the last.
 - Keep markup lean: <sheet-icon name='search'/> for icons, <i class='bar' data-sheet-repeat='height:14 28 20'/> for repeated marks, CSS gradients, and simple inline <svg> (no <defs>, url(#...) or clip-path).
 - Match nearby icons. Use listIconLibraries for styles, searchIcons for names and previewIcons to compare ambiguous choices. Pick a familiar action, not decoration. Use insertIcon, styleIcon or a confirmed replaceIcon on the SVG root.
+- When asked for shadcn/ui or another UI kit: listUiKits, then insertUiKit with the kit's own JSX (<Card><Button variant="outline">Save</Button></Card>). addUiKit adds a kit from shadcn's directory.
 - A separate screen or variant: omit parentId and replaceId, use cssScope:"local".
 
 Inspect the returned PNG once and fix a real defect in at most one targeted call. When preview:"final" returns finished:true, stop; do not call finishWork.

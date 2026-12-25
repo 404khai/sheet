@@ -1,0 +1,22 @@
+[package]
+name = "sheet-kits"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sheet-model = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+miniz_oxide = "0.8"
+
+# A page draws the kits it was built with. Reading another kit takes the interpreter and the network.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sheet-icons = { workspace = true }
+sheet-render = { workspace = true }
+boa_engine = { version = "0.22", default-features = false }
+ureq = "2.12"
+url = "2"
+
+[dev-dependencies]
+sheet-css = { workspace = true }

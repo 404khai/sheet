@@ -104,6 +104,12 @@ IDs from HTML. Respect locks: ask the designer to unlock the layer in Layers.
   a descendant or wraps the target); don't use it for routine edits.
 - **Component:** change one instance with props or `instance.setOverride`;
   change the template only for all instances. See [transaction shapes](references/web-schema.md).
+- **UI kit (shadcn/ui and others):** when the person asks for a kit, or the
+  design already uses one, don't redraw its components in HTML. Check
+  `listUiKits {kit, component}` for real variants, then call `insertUiKit` with
+  the kit's JSX, composing whole sections in one call. Change a placed Button's
+  variant through its instance props. Use `addUiKit` only when asked for a kit
+  that isn't listed. Don't use a kit nobody asked for.
 - **Existing React component:** follow the [source-link workflow](references/web-authoring.md#linked-code-components).
   Import the named function with `importComponent`, reuse its tag, and link a
   specific use with `linkComponentUsage`. Preview changes before touching the

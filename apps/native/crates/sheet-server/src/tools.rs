@@ -451,7 +451,7 @@ impl crate::Shared {
         let success = result.as_ref().is_ok_and(|v| v["reason"] != "stale" && v["unresolved"].as_array().is_none_or(Vec::is_empty));
         let inactive = result.as_ref().is_ok_and(|v| v["applied"] == false || v["duplicate"] == true);
         let crossed = self.presence.conclude(design, id, success, inactive, call.commit.into_inner());
-        if name == "writeHtml" && args["preview"] == "final"
+        if matches!(name, "writeHtml" | "insertUiKit") && args["preview"] == "final"
             && result.as_ref().is_ok_and(|v| v["preview"]["complete"] == true)
             && let Some(id) = id
         {
@@ -1155,6 +1155,9 @@ impl Call<'_> {
                 Ok(json!({ "applied": true, "revision": revision, "changedNodeIds": changed }))
             }
             "writeHtml" => self.write_html(args),
+            "listUiKits" => self.list_ui_kits(args),
+            "addUiKit" => self.add_ui_kit(args),
+            "insertUiKit" => self.insert_ui_kit(args),
             "editLayer" => self.edit_layer(args),
             "getSelection" => self.get_selection(args),
             "getTreeSummary" => self.get_tree_summary(args),
@@ -1295,7 +1298,7 @@ fn canvas_intent(name: &str, args: &Value, nodes: &[String]) -> Option<Intent> {
         "getTreeSummary" | "getWebDocument" | "getWebScreenshot" | "getWebHTML" | "getWebCSS" => {
             opt_str(args, "rootId").map_or(CanvasTarget::Canvas, |id| CanvasTarget::Layers(vec![id.into()]))
         }
-        "writeHtml" | "editLayer" | "styleTextRange" | "setText" | "insertIcon" | "insertSvg" | "insertShader" | "styleIcon" | "replaceIcon" | "styleShader"
+        "writeHtml" | "editLayer" | "styleTextRange" | "setText" | "insertIcon" | "insertSvg" | "insertShader" | "insertUiKit" | "styleIcon" | "replaceIcon" | "styleShader"
         | "setVariables" | "setInteractions" | "captureWebsite" => {
             let mut ids = nodes.to_vec();
             if ids.is_empty() && let Some(parent) = opt_str(args, "parentId") { ids.push(parent.into()); }

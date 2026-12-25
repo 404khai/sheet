@@ -8,6 +8,7 @@ version.workspace = true
 sheet-model = { workspace = true }
 sheet-db = { workspace = true }
 sheet-icons = { workspace = true }
+sheet-kits = { workspace = true }
 sheet-shaders = { workspace = true }
 sheet-render = { workspace = true }
 sheet-css.workspace = true

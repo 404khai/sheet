@@ -187,12 +187,13 @@ impl Command {
                     { e.right_open = false; }
                 } else { editor_view::open_right(s, RightTab::Design); }
             }
-            Layers | Assets | Icons | Shaders => s.with_editor(|e, db| {
+            Layers | Assets | Icons | Kits | Shaders => s.with_editor(|e, db| {
                 e.left_open = true;
                 e.prefer_layers = true;
                 let tab = match self {
                     Assets => { e.refresh_assets(db); LeftTab::Assets }
                     Icons => LeftTab::Icons,
+                    Kits => LeftTab::Kits,
                     Shaders => LeftTab::Shaders,
                     _ => LeftTab::Layers,
                 };

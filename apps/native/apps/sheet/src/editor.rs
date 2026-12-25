@@ -336,6 +336,10 @@ pub struct Editor {
     pub reset_preview: Option<crate::component_props::ResetPreview>,
     pub editing_shared_props: bool,
     pub component_drag: Option<(String, [f32; 2])>,
+    /// A UI kit component being dragged from the panel: its name and the page point under it.
+    pub kit_drag: Option<(String, [f32; 2])>,
+    /// What a kit placed last, which the next one goes beside rather than inside.
+    pub kit_placed: Option<NodeId>,
     pub slot_drop: Option<NodeId>,
     /// The selection last written for agents.
     published_focus: Option<sheet_db::EditorFocus>,
@@ -584,6 +588,7 @@ pub enum LeftTab {
     Layers,
     Assets,
     Icons,
+    Kits,
     Shaders,
 }
 
@@ -856,6 +861,8 @@ impl Editor {
             reset_preview: None,
             editing_shared_props: false,
             component_drag: None,
+            kit_drag: None,
+            kit_placed: None,
             slot_drop: None,
             published_focus: None,
             tool: Tool::Select,
@@ -4649,7 +4656,7 @@ impl Editor {
     /// Where a layer drawn at page point `p` goes: the topmost free-positioned frame on the
     /// page under it, with its box's origin (its children are placed from there), else the
     /// page itself.
-    fn draw_parent(&self, p: [f32; 2]) -> (Option<NodeId>, [f32; 2]) {
+    pub(crate) fn draw_parent(&self, p: [f32; 2]) -> (Option<NodeId>, [f32; 2]) {
         if let Some(slot) = self.slot_at(p, &HashSet::new())
             && let Some([x, y, ..]) = self.slot_rect(&slot)
         {

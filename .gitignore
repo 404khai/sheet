@@ -3,6 +3,7 @@ node_modules
 data/
 !/apps/native/crates/sheet-icons/data/
 !/apps/native/crates/sheet-shaders/data/
+!/apps/native/crates/sheet-kits/data/
 dist
 dist-ssr
 *.local

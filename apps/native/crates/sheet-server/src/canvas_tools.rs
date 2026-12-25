@@ -128,7 +128,7 @@ fn declaration_json(d: &sheet_css::cascade::Declaration) -> Value {
 }
 
 impl Call<'_> {
-    fn edit(&self, args: &Value, intent: impl serde::Serialize, plan: impl FnOnce(&Arc<Document>) -> Result<(Transaction, Value), ToolError>) -> Out {
+    pub(crate) fn edit(&self, args: &Value, intent: impl serde::Serialize, plan: impl FnOnce(&Arc<Document>) -> Result<(Transaction, Value), ToolError>) -> Out {
         let design = str_arg(args, "designId")?;
         let (doc, read_at) = load(self.db, design)?;
         let key = opt_str(args, "idempotencyKey");

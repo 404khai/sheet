@@ -792,12 +792,13 @@ fn component_menu(id: &str, at: crate::menu::Anchor) -> Menu {
     .item(Item::new("delete", tr!("Delete component")).icon(&solid::TRASH).destructive())
 }
 
-fn left_panel(t: &Theme, ed: &Editor, keys: &Bindings, width: f32, components_h: f32, page_control: Option<El>) -> El {
+fn left_panel(t: &Theme, ed: &Editor, kits: &crate::kits::Kits, keys: &Bindings, width: f32, components_h: f32, page_control: Option<El>) -> El {
     let mut tabs = sidebars::tabs("left-tabs", tr!("Navigator")).w_full().px(10.);
     for (tab, key, glyph, name) in [
         (LeftTab::Layers, "left-tabs/layers", "layers", tr!("Layers")),
         (LeftTab::Assets, "left-tabs/assets", "images", tr!("Assets")),
         (LeftTab::Icons, "left-tabs/icons", "shapes", tr!("Icons")),
+        (LeftTab::Kits, "left-tabs/kits", "component", tr!("UI kits")),
         (LeftTab::Shaders, "left-tabs/shaders", "sparkles", tr!("Shaders")),
     ] {
         tabs = tabs.child(sidebars::tab(t, "left-tabs/pill", key, glyph, name, ed.left == tab)
@@ -811,6 +812,7 @@ fn left_panel(t: &Theme, ed: &Editor, keys: &Bindings, width: f32, components_h:
         LeftTab::Layers => ("navigator/layers", col().child(layers(t, ed, keys, page_control)).child(components(t, ed, components_h))),
         LeftTab::Assets => ("navigator/assets", assets(t, ed, width)),
         LeftTab::Icons => ("navigator/icons", icons(t, ed)),
+        LeftTab::Kits => ("navigator/kits", crate::kits::panel(t, kits, width)),
         LeftTab::Shaders => ("navigator/shaders", shaders(t, ed)),
     };
     col().w(width).h_full().min_h(0.).child(tabs.mt(8.).mb(8.)).child(sidebars::tab_content(key, body).grow(1.))
@@ -1154,6 +1156,9 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
         // No dismiss on the backdrop: a stray click must not throw away pasted markup.
         root = root.child(modal(t, "svg", crate::inspector::svg_dialog(t, d), |_: &mut App| {}));
     }
+    if let Some(dialog) = crate::kits::add_dialog(t, &s.kits) {
+        root = root.child(dialog);
+    }
     if let Some(review) = &ed.visual_review {
         root = root.child(crate::repository::dialog(t, review, cx.window_size()));
     }
@@ -1169,7 +1174,7 @@ fn workspace(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layout
     let mut panels = row().w_full().grow(1.0).min_h(0.0).px(GUTTER).pb(GUTTER);
     if let Some(width) = layout.layers {
         panels = panels
-            .child(crate::theme::island(t, left_panel(t, ed, &s.prefs.shortcuts, width, s.prefs.components_h, None)).key("left-island"))
+            .child(crate::theme::island(t, left_panel(t, ed, &s.kits, &s.prefs.shortcuts, width, s.prefs.components_h, None)).key("left-island"))
             .child(Sidebar::Layers.divider(t, width, layout.canvas));
     }
     panels = panels.child(center);
@@ -1672,7 +1677,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     }
     if ed.prototype.is_none() && !resizing { layer = crate::comments::overlay(t, ed, layer); }
     if ed.tool == Tool::Select && ed.canvas_text.is_none() && ed.playing.is_none() && !resizing {
-        let active = ed.component_drag.as_ref().and_then(|(_, p)| ed.slot_at(*p, &Default::default()));
+        let active = ed.component_drag.as_ref().or(ed.kit_drag.as_ref()).and_then(|(_, p)| ed.slot_at(*p, &Default::default()));
         let active = active.as_ref().or(ed.slot_drop.as_ref()).or_else(|| match &ed.gesture {
             Gesture::Reordering { drop: Some(drop), .. } => drop.parent.as_ref(),
             _ => None,
@@ -1703,13 +1708,13 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             }
             layer = layer.child(target);
         }
-        if let Some((component, [x, y])) = &ed.component_drag
-            && let Some(c) = ed.doc.components.get(component)
-        {
+        let dragged = ed.component_drag.as_ref().and_then(|(id, at)| Some((&ed.doc.components.get(id)?.name, at)))
+            .or(ed.kit_drag.as_ref().map(|(name, at)| (name, at)));
+        if let Some((name, [x, y])) = dragged {
             layer = layer.child(row().key("component/preview").absolute(x * ed.zoom + 10.0, y * ed.zoom + 10.0).h(26.0)
                 .px(9.0).gap(6.0).items_center().radius(7.0).fill(t.component)
                 .child(icon("component", 13.0, Color::WHITE))
-                .child(label(c.name.clone(), ty::SM, Color::WHITE).truncate().max_w(180.0)));
+                .child(label(name.clone(), ty::SM, Color::WHITE).truncate().max_w(180.0)));
         }
     }
     // What a dragged layer has caught on.

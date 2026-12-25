@@ -141,6 +141,7 @@ commands! {
         Comments "comments" "Show comments";
         History "history" "Show history";
         Export "export" "Show export options";
+        Kits "kits" "Show UI kits";
         ExportPng "export-png" "Export as PNG" "mod+shift+e";
         NewPage "new-page" "Add a page";
         NextPage "next-page" "Next page";

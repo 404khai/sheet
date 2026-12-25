@@ -12,6 +12,12 @@ Sheet itself is open source under the [MIT License](../LICENSE). Bundled third-p
 | **Agent brand logos** (Claude Code, Codex, Cursor, GitHub Copilot, OpenCode, Antigravity, Pi) | [Lobe Icons](https://github.com/lobehub/lobe-icons) (`@lobehub/icons-static-svg` 1.106.0) — see [icons/agents/README.md](../apps/native/apps/sheet/icons/agents/README.md) | [LICENSE-LobeHub](../apps/native/apps/sheet/icons/agents/LICENSE-LobeHub) |
 | **VS Code icon** | [Devicon v2.17.0](https://github.com/devicons/devicon) — see [icons/agents/README.md](../apps/native/apps/sheet/icons/agents/README.md) | [LICENSE-Devicon](../apps/native/apps/sheet/icons/agents/LICENSE-Devicon) |
 
+## UI kits
+
+| Asset | Location | License |
+| --- | --- | --- |
+| **shadcn/ui** components, and the packages in the kit runtime (Tailwind CSS, Sucrase, clsx, tailwind-merge, tailwind-variants, class-variance-authority) | `apps/native/crates/sheet-kits/` | [License texts](../apps/native/crates/sheet-kits/LICENSE-bundled.txt) |
+
 ## Shaders and fonts
 
 | Asset | Location | License |
