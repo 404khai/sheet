@@ -3112,6 +3112,18 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     assert_eq!(restored["complete"], false);
     let links = export(r##"<defs><rect id="ok" width="20" height="20"/><image id="bad" href="/api/asset/missing"/></defs><use href="#ok" xlink:href="#bad"/>"##, "pdf");
     assert_eq!(links["complete"], true);
+    let symbol = export(r##"<symbol display="none" id="s"><image href="/api/asset/missing"/></symbol><use href="#s"/>"##, "pdf");
+    assert_eq!(symbol["complete"], true);
+    let upper = export(r#"<defs><mask id="m"><image href="/api/asset/missing"/></mask></defs><rect mask="URL(#m)" width="30" height="30"/>"#, "pdf");
+    assert_eq!(upper["complete"], false);
+    let via_use = export(&format!(r##"{pattern}<defs><g id="x" visibility="hidden"><rect visibility="visible" width="30" height="30"/></g></defs><g visibility="hidden" fill="url(#p)"><use href="#x"/></g>"##), "pdf");
+    assert_eq!(via_use["complete"], false);
+    let duplicate = export(r##"<defs><rect id="d"/><image id="d" href="/api/asset/missing"/></defs><use href="#d"/>"##, "pdf");
+    assert_eq!(duplicate["complete"], false);
+    let primitive = export(r#"<defs><filter id="f" visibility="hidden"><feImage display="none" href="/api/asset/missing"/></filter></defs><rect visibility="hidden" filter="url(#f)" width="30" height="30"/>"#, "pdf");
+    assert_eq!(primitive["complete"], false);
+    let paint = export(r#"<defs><pattern id="pat" visibility="hidden"><image href="/api/asset/missing"/></pattern></defs><rect fill="url(#pat)" width="30" height="30"/>"#, "pdf");
+    assert_eq!(paint["complete"], false);
     let invisible = export(r##"<image id="p" visibility="hidden" href="/api/asset/missing"/><use href="#p"/>"##, "pdf");
     assert_eq!(invisible["complete"], true);
     let cycle = export(r##"<use id="loop" href="#loop"/>"##, "pdf");

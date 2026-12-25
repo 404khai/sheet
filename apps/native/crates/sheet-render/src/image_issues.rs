@@ -60,13 +60,18 @@ fn nested_svg_images(styled: &sheet_css::StyledTree, root: usize, id: &str, skip
         // picture::write serializes only changes from the original parent.
         // A reused subtree inherits visibility from its use instead.
         let parent_visible = child.parent.is_none_or(|p| styled.nodes[p].style.visible);
-        let visible = if child.style.visible == parent_visible { inherited } else { child.style.visible };
+        let inherited_visible = if child.style.visible == parent_visible { inherited } else { child.style.visible };
         // Resources are instantiated by references, not drawn at their definition site.
         let resource = matches!(child.tag(), Some("pattern" | "mask" | "filter" | "marker" | "clippath" | "symbol"));
         if child.style.display == sheet_css::style::Display::None || child.tag() == Some("defs") { continue; }
-        if resource {
-            if !referenced { continue; }
-        } else if child.attributes.get("display").is_some_and(|v| v.trim() == "none") || child.style.opacity <= 0.001 {
+        if resource && !referenced { continue; }
+        // Paint servers and filter primitives are evaluated independently
+        // of the visibility of the element that references them.
+        let paint = (resource && child.tag() != Some("symbol")) || child.tag() == Some("feimage");
+        let visible = paint || inherited_visible;
+        if !paint
+            && (child.attributes.get("display").is_some_and(|v| v.trim() == "none") || child.style.opacity <= 0.001)
+        {
             continue;
         }
         if !visited.insert((i, visible)) { continue; }
@@ -77,42 +82,66 @@ fn nested_svg_images(styled: &sheet_css::StyledTree, root: usize, id: &str, skip
         // Build the index only for an SVG that actually uses references.
         for (key, value) in &child.attributes {
             // A hidden use or group can have descendants that restore visibility.
-            if !visible && child.children.is_empty() && child.tag() != Some("use") { break; }
             let target = match key.as_str() {
                 "xlink:href" if child.attributes.contains_key("href") => None,
                 "href" | "xlink:href" if matches!(child.tag(), Some("use" | "pattern" | "filter")) => value.trim().strip_prefix('#'),
                 "fill" | "stroke" | "mask" | "filter" | "clip-path" | "marker" | "marker-start" | "marker-mid" | "marker-end" =>
-                    value.trim().strip_prefix("url(").and_then(|v| v.split_once(')'))
-                        .and_then(|(v, _)| v.trim().trim_matches(['\'', '"']).strip_prefix('#')),
+                    paint_target(value),
                 _ => None,
             };
             let Some(target) = target else { continue };
-            let (index, restored) = references.get_or_insert_with(|| {
-                let mut index = std::collections::HashMap::new();
-                let mut restored = std::collections::HashSet::new();
-                let mut nodes = vec![root];
-                while let Some(j) = nodes.pop() {
-                    let node = &styled.nodes[j];
-                    // picture::write omits CSS display:none subtrees entirely.
-                    if node.style.display == sheet_css::style::Display::None { continue; }
-                    if node.style.visible && node.parent.is_some_and(|p| !styled.nodes[p].style.visible) {
-                        let mut parent = node.parent;
-                        while let Some(p) = parent {
-                            if !restored.insert(p) || p == root { break; }
-                            parent = styled.nodes[p].parent;
-                        }
-                    }
-                    if let Some(name) = node.attributes.get("id") { index.insert(name.as_str(), j); }
-                    nodes.extend_from_slice(&node.children);
-                }
-                (index, restored)
-            });
-            if !visible && child.tag() != Some("use") && !restored.contains(&i) { continue; }
+            let link = matches!(key.as_str(), "href" | "xlink:href");
+            let (index, restored) = references.get_or_insert_with(|| svg_references(styled, root));
+            if !visible && !link && key.as_str() != "filter" && !restored.contains(&i) { continue; }
             if let Some(&j) = index.get(target) {
-                let inherit = child.tag() != Some("use") || visible;
+                let inherit = !link || child.tag() != Some("use") || visible;
                 pending.push((j, inherit, true));
             }
         }
         pending.extend(child.children.iter().map(|&i| (i, visible, false)));
     }
+}
+
+fn paint_target(value: &str) -> Option<&str> {
+    let value = value.trim();
+    if !value.get(..4)?.eq_ignore_ascii_case("url(") { return None; }
+    let (name, _) = value[4..].split_once(')')?;
+    name.trim().trim_matches(['\'', '"']).trim().strip_prefix('#')
+}
+
+// A descendant may restore visibility through any number of local use links.
+// Walk the reverse links once, so cyclic references are bounded too.
+fn svg_references(styled: &sheet_css::StyledTree, root: usize) -> (std::collections::HashMap<&str, usize>, std::collections::HashSet<usize>) {
+    use std::collections::{HashMap, HashSet};
+    let mut index = HashMap::new();
+    let mut uses: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut nodes = vec![root];
+    let mut visible = Vec::new();
+    while let Some(i) = nodes.pop() {
+        let node = &styled.nodes[i];
+        // picture::write omits CSS display:none subtrees entirely.
+        if node.style.display == sheet_css::style::Display::None { continue; }
+        if let Some(name) = node.attributes.get("id") { index.insert(name.as_str(), i); }
+        if node.tag() == Some("use")
+            && let Some(target) = node.attributes.get("href").or_else(|| node.attributes.get("xlink:href"))
+                .and_then(|v| v.trim().strip_prefix('#'))
+        {
+            uses.entry(target).or_default().push(i);
+        }
+        if node.style.visible && node.parent.is_some_and(|p| !styled.nodes[p].style.visible) {
+            visible.push(i);
+        }
+        // Rune resolves duplicate ids to the last element in document order.
+        nodes.extend(node.children.iter().rev().copied());
+    }
+    let mut restored = HashSet::new();
+    while let Some(i) = visible.pop() {
+        if !restored.insert(i) || i == root { continue; }
+        let node = &styled.nodes[i];
+        if let Some(name) = node.attributes.get("id") && let Some(refs) = uses.remove(name.as_str()) {
+            visible.extend(refs);
+        }
+        if let Some(parent) = node.parent { visible.push(parent); }
+    }
+    (index, restored)
 }
