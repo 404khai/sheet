@@ -3071,11 +3071,17 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     let filter = export(r#"<defs><filter id="f"><feImage href="/api/asset/missing"/></filter></defs><rect width="20" height="20" filter="url(#f)"/>"#, "pdf");
     assert_eq!(filter["complete"], false);
     assert_eq!(filter["skippedImages"][0]["reason"], "unverified");
-    for attr in [r#"style="opacity:0""#, r#"display="none""#] {
-        let hidden = export(&format!(r#"<g {attr}><image href="/api/asset/missing" width="30" height="30"/></g>"#), "pdf");
+    for (tag, attr) in [("g", r#"style="opacity:0""#), ("g", r#"display="none""#), ("defs", r#"display="none""#)] {
+        let group = format!(r#"<{tag} {attr}><image id="p" href="/api/asset/missing" width="30" height="30"/></{tag}>"#);
+        let hidden = export(&group, "pdf");
         assert_eq!(hidden["complete"], true);
         assert_eq!(hidden["skippedImages"], json!([]));
+        let used = export(&format!(r##"{group}<use href="#p"/><use href="#p"/>"##), "pdf");
+        assert_eq!(used["complete"], false);
+        assert_eq!(used["skippedImages"].as_array().unwrap().len(), 1);
     }
+    let cycle = export(r##"<use id="loop" href="#loop"/>"##, "pdf");
+    assert_eq!(cycle["skippedImages"], json!([]));
 }
 
 #[test]

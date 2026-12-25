@@ -28,20 +28,7 @@ pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
         // SVG is drawn as one picture. Its nested image references bypass
         // the ordinary image loader, so it cannot vouch for their pixels.
         if check_nested_svg && matches!(b.content, Content::Svg) && visible(b.styled, b.rect) {
-            let mut pending = node.children.clone();
-            while let Some(i) = pending.pop() {
-                let child = &styled.nodes[i];
-                if child.style.display == sheet_css::style::Display::None
-                    || child.attributes.get("display").is_some_and(|v| v.trim() == "none")
-                    || (child.tag() != Some("defs") && child.style.opacity <= 0.001)
-                {
-                    continue;
-                }
-                if matches!(child.tag(), Some("image" | "feimage")) && child.style.visible {
-                    skipped.push(SkippedImage { node_id: child.node_id().unwrap_or(id).to_owned(), reason: "unverified" });
-                }
-                pending.extend_from_slice(&child.children);
-            }
+            nested_svg_images(styled, &node.children, id, &mut skipped);
         }
         let image = match &b.content {
             Content::Image { src } => Some(src),
@@ -62,4 +49,41 @@ pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
         }
     }
     skipped
+}
+
+fn nested_svg_images(styled: &sheet_css::StyledTree, roots: &[usize], id: &str, skipped: &mut Vec<SkippedImage>) {
+    let mut pending = roots.to_vec();
+    let mut ids = None;
+    let mut visited = std::collections::HashSet::new();
+    while let Some(i) = pending.pop() {
+        let child = &styled.nodes[i];
+        if !visited.insert(i) || child.style.display == sheet_css::style::Display::None
+            || child.attributes.get("display").is_some_and(|v| v.trim() == "none")
+            || (child.tag() != Some("defs") && child.style.opacity <= 0.001)
+        {
+            continue;
+        }
+        if matches!(child.tag(), Some("image" | "feimage")) && child.style.visible {
+            skipped.push(SkippedImage { node_id: child.node_id().unwrap_or(id).to_owned(), reason: "unverified" });
+        }
+        // A visible use can instantiate a descendant of a hidden group.
+        // Index only this SVG, and only when a local reference needs it.
+        if child.tag() == Some("use") && child.style.visible
+            && let Some(target) = child.attributes.get("href").or_else(|| child.attributes.get("xlink:href"))
+                .and_then(|v| v.trim().strip_prefix('#'))
+        {
+            let index = ids.get_or_insert_with(|| {
+                let mut index = std::collections::HashMap::new();
+                let mut nodes = roots.to_vec();
+                while let Some(j) = nodes.pop() {
+                    let node = &styled.nodes[j];
+                    if let Some(name) = node.attributes.get("id") { index.insert(name.as_str(), j); }
+                    nodes.extend_from_slice(&node.children);
+                }
+                index
+            });
+            if let Some(&j) = index.get(target) { pending.push(j); }
+        }
+        pending.extend_from_slice(&child.children);
+    }
 }
