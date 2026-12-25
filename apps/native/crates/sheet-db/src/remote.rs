@@ -277,6 +277,11 @@ impl Db {
         self.shared.signal();
     }
 
+    /// The owner's design `design`, as last listed.
+    pub fn listed(&self, design: &str) -> Option<DesignHead> {
+        self.outbox.0.as_ref()?.listed.borrow().iter().find(|d| d.id == design).cloned()
+    }
+
     pub fn take_public(&self, ids: Vec<String>) {
         if let Some(copy) = &self.outbox.0 { copy.public.replace(ids.into_iter().collect()); }
     }

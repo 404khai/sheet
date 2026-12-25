@@ -15,6 +15,7 @@ function library() {
   const browser = { id: 'browser_1', hash: digest(token), expiresAt: Date.now() + 604800000, sync: true }
   const saved = []
   const kits = []
+  const desktop = { gzip: false, wait: 0 }
   const headers = { Authorization: `Bearer ${device}.${token}`, 'X-Sheet-Sync': '1' }
   const get = (url, extra = {}) => fetch(origin + url, { headers: { ...headers, ...extra } })
   const post = (route, body) => fetch(origin + route, { method: 'POST', headers, body })
@@ -75,8 +76,21 @@ function library() {
           send({ id, status: 200, mime: 'application/json' })
           write(id, JSON.stringify({ token, browserId: browser.id, sync: browser.sync, expiresAt: browser.expiresAt }))
         } else if (req.path === '/library') {
-          send({ id, status: 200, mime: 'text/event-stream' })
-          write(id, data({ designs: [{ id: 'design_test', name: 'Draft' }], public: [], accent: 'blue', language: 'ja', kits }))
+          const body = data({ designs: [{ id: 'design_test', name: 'Draft' }], public: [], accent: 'blue', language: 'ja', kits })
+          const gzip = desktop.gzip && req.gzip
+          const answer = () => {
+            if (desktop.fail) return send({ id, failed: true })
+            if (desktop.status) {
+              send({ id, status: desktop.status })
+              return send({ id, done: true })
+            }
+            send({ id, status: 200, mime: 'text/event-stream', gzip })
+            write(id, gzip ? Bun.gzipSync(body) : body)
+            send({ id, done: true })
+          }
+          if (desktop.wait) setTimeout(answer, desktop.wait)
+          else answer()
+          return
         } else if (req.path === path + '/live') {
           send({ id, status: 200, mime: 'text/event-stream' })
           const text = data({ turn: 1, document: { id: 'design_test', name: 'Draft', nodes: { a: { id: 'a' } } }, guests: ['private'], git: {} })
@@ -108,7 +122,7 @@ function library() {
     await (await get('/image', { 'X-Sheet-Image': 'asset_test' })).text()
     await down()
   }
-  return { device, browser, pair, get, post, edit, connect, saved, kits, prepare }
+  return { device, browser, pair, get, post, edit, connect, saved, kits, desktop, prepare }
 }
 
 async function snapshot(response) {
@@ -157,6 +171,36 @@ test('desktop closed: scoped snapshots, binary edits, ordered replay and clean r
   } finally { await down() }
   expect((await snapshot(await app.get(path + '/live'))).cloudEdits).toEqual([])
 })
+
+test('compressed answers keep a readable cloud copy, which stands in for a slow desktop until it answers', async () => {
+  const app = library()
+  app.desktop.gzip = true
+  const down = await app.connect()
+  try {
+    await app.pair()
+    const packed = await app.get('/library')
+    expect(packed.headers.get('Content-Encoding')).toBe('gzip')
+    expect(await packed.text()).toContain('"name":"Draft"')
+    await Bun.sleep(100)
+    app.desktop.wait = 5000
+    const copy = await app.get('/library')
+    expect(copy.headers.get('X-Sheet-Sync')).toBe('cloud')
+    // The copy ends once the desktop is back, so the browser asks again.
+    expect(await copy.text()).toContain('"name":"Draft"')
+    // It ends too when the desktop gives up on the request.
+    app.desktop.fail = true
+    const failed = await app.get('/library')
+    expect(failed.headers.get('X-Sheet-Sync')).toBe('cloud')
+    await failed.text()
+    // A refusal that comes late still ends access to the copies.
+    app.desktop.fail = false
+    app.desktop.status = 403
+    await (await app.get('/library')).text()
+    app.desktop.wait = 0
+    expect((await app.get('/library')).status).toBe(403)
+  } finally { await down() }
+  expect((await app.get('/library')).status).toBe(503)
+}, 30000)
 
 test('added kits stay with the desktop closed, until they are removed', async () => {
   const app = library()

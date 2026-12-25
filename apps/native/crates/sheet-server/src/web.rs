@@ -378,6 +378,9 @@ impl State {
             "/.well-known/sheet-viewer" => return reply(200, "text/plain", self.probe.as_bytes()),
             _ => {}
         }
+        if path == "/font/allo-interface.ttf" {
+            return packed("font/ttf", include_bytes!("../web/allo-interface.ttf.gz").as_slice().into());
+        }
         if let Some(face) = path.strip_prefix("/font/") {
             return sheet_render::fonts::file(face).map_or_else(|| error(404), |data| reply_kept(200, "font/ttf", KEPT, data));
         }

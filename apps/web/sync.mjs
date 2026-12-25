@@ -135,6 +135,7 @@ export class Sync {
     const text = new TextDecoder()
     let pending = ''
     let length = 0
+    let searched = 0
     let chunks = []
     const stop = () => {
       chunks = null
@@ -148,7 +149,8 @@ export class Sync {
       if (!events) return chunks.push(bytes)
       pending += text.decode(bytes, { stream: true })
       let end
-      while ((end = pending.indexOf('\n\n')) >= 0) {
+      while ((end = pending.indexOf('\n\n', searched)) >= 0) {
+        searched = 0
         const line = pending.slice(0, end)
         pending = pending.slice(end + 2)
         length = pending.length
@@ -157,6 +159,7 @@ export class Sync {
           this.remember(path, JSON.parse(line.slice(6)), this.session(hash), epoch)
         } catch { return stop() }
       }
+      searched = Math.max(0, pending.length - 1)
     }
     const finish = () => {
       if (events || !chunks || !length) return

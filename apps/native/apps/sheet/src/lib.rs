@@ -383,6 +383,9 @@ impl App {
     /// System choice flips the way it looks, and makes the window follow.
     pub fn toggle_theme(&mut self, dark_now: bool, tx: &mut rune::Tx) {
         let next = if dark_now { ThemeChoice::Light } else { ThemeChoice::Dark };
+        // The web version's settings have no System to go back to, so this goes back to it.
+        #[cfg(target_arch = "wasm32")]
+        let next = if web::system_dark() == Some(!dark_now) { ThemeChoice::System } else { next };
         self.set_prefs(|p| p.theme = next);
         tx.set_color_scheme(next.scheme());
     }

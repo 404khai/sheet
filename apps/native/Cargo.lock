@@ -3566,6 +3566,7 @@ dependencies = [
  "rune-window",
  "rusqlite",
  "rustix",
+ "serde",
  "serde_json",
  "sheet-appkit",
  "sheet-css",

@@ -31,8 +31,7 @@ build = hashlib.sha256()
 for name in names[:2]:
     build.update((work / name).read_bytes())
 page = pathlib.Path('apps/web-editor/index.html').read_text()
-size = (work / 'app' / 'app_bg.wasm').stat().st_size
-(work / 'index.html').write_text(page.replace('BUILD_ID', build.hexdigest()[:16]).replace('APP_BYTES', str(size)))
+(work / 'index.html').write_text(page.replace('BUILD_ID', build.hexdigest()[:16]))
 
 out.mkdir(exist_ok=True)
 published = []

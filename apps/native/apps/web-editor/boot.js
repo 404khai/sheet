@@ -5,11 +5,11 @@ const EXPIRES = 'sheet-expires'
 const WEEK = 7 * 24 * 60 * 60 * 1000
 const file = document.querySelector('script[data-wasm]').dataset
 const find = (id) => document.getElementById(id)
-const megabytes = (bytes) => (bytes / 1048576).toFixed(0)
+const KEPT = 'sheet-kept'
+const PROGRAM = 'sheet-program'
 
 let failed = false
-let pairing = false
-let received = 0
+let owner = null
 
 function show(id) {
   find('boot').hidden = false
@@ -20,12 +20,6 @@ function fail(reason) {
   failed = true
   find('reason').textContent = reason
   show('failed')
-}
-
-function progress() {
-  const total = Number(file.bytes)
-  find('bar').firstElementChild.style.width = `${Math.min(100, (received / total) * 100)}%`
-  find('progress').textContent = received < total ? `Downloading the editor, ${megabytes(received)} of ${megabytes(total)} MB` : 'Starting…'
 }
 
 function browserName() {
@@ -43,27 +37,102 @@ async function checkGraphics() {
   if (!adapter) throw new Error(`This browser’s WebGPU found no graphics card to use. ${enable}`)
 }
 
-async function download() {
+/** The program, from the network only the first time. The browser's own cache comes first because
+ *  it keeps the compiled code too, but it may refuse a file this large, so a copy is kept as well. */
+async function load() {
+  const cached = await fetch(file.wasm, { cache: 'only-if-cached', mode: 'same-origin' }).catch(() => null)
+  if (cached?.ok) return WebAssembly.compileStreaming(cached)
+  const store = await caches.open(PROGRAM).catch(() => null)
+  const held = await store?.match(file.wasm).catch(() => null)
+  if (held) return WebAssembly.compileStreaming(held)
   const response = await fetch(file.wasm)
-  if (!response.ok) throw new Error(`The editor could not be downloaded (HTTP ${response.status}). Reload the page to try again.`)
-  const counted = response.body.pipeThrough(new TransformStream({
-    transform(chunk, out) {
-      received += chunk.byteLength
-      if (!pairing) progress()
-      out.enqueue(chunk)
-    },
-  }))
-  return WebAssembly.compileStreaming(new Response(counted, { headers: { 'Content-Type': 'application/wasm' } }))
+  if (!response.ok) throw new Error(`Sheet could not be loaded (HTTP ${response.status}). Reload the page to try again.`)
+  if (store) keepProgram(store, response.clone())
+  return WebAssembly.compileStreaming(response)
+}
+
+async function keepProgram(store, response) {
+  try {
+    const older = await store.keys()
+    await store.put(file.wasm, response)
+    for (const request of older) await store.delete(request)
+  } catch {}
+}
+
+/** What this page was last shown, so the next visit starts with it. It goes with the pairing. */
+const kept = {
+  store: null,
+  ended: false,
+  open() { return this.store ??= this.find(owner) },
+  /** Named after the pairing, so one library is never shown to another's. */
+  async find(token) {
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))
+    const name = `${KEPT}-${Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('')}`
+    await this.drop(name)
+    return caches.open(name)
+  },
+  async drop(except) {
+    for (const name of await caches.keys()) if (name.startsWith(KEPT) && name !== except) await caches.delete(name)
+  },
+  async read(key) {
+    try {
+      const found = await (await this.open()).match(`/kept/${key}`)
+      return found && new Uint8Array(await found.arrayBuffer())
+    } catch {}
+  },
+  async write(key, bytes) {
+    // `bytes` is the editor's own memory until it is copied here.
+    const body = bytes.slice()
+    try {
+      const store = await this.open()
+      if (!this.ended && localStorage.getItem(TOKEN) === owner) await store.put(`/kept/${key}`, new Response(body))
+    } catch {}
+  },
+  /** Drops what belongs to designs that are no longer listed. */
+  async prune(designs) {
+    const listed = new Set(designs)
+    try {
+      const store = await this.open()
+      for (const request of await store.keys()) {
+        const [, , kind, id] = new URL(request.url).pathname.split('/')
+        if ((kind === 'design' || kind === 'thumbnail') && !listed.has(id)) await store.delete(request)
+      }
+    } catch {}
+  },
+  async clear() {
+    this.store = null
+    try { await this.drop() } catch {}
+  },
+}
+
+/** Requests the editor is sure to make, sent while it is still starting. */
+const early = new Map()
+function ask(path, token) {
+  const headers = { Authorization: `Bearer ${token}`, 'X-Sheet-Sync': '1' }
+  const guest = localStorage.getItem('sheet-guest')
+  if (guest) headers['X-Sheet-Guest'] = guest
+  else if (path !== '/library') return
+  const stop = new AbortController()
+  const response = fetch(path, { headers, cache: 'no-store', redirect: 'error', signal: stop.signal })
+  response.catch(() => {})
+  early.set(path, { response, stop })
+  return response
 }
 
 function forget(token) {
   if (localStorage.getItem(TOKEN) !== token) return
   localStorage.removeItem(TOKEN)
   localStorage.removeItem(EXPIRES)
+  return kept.clear()
 }
 
 function watchSession(token, expiresAt) {
-  window.sheetPage.unpair = () => forget(token)
+  owner = token
+  window.sheetPage.unpair = () => {
+    forget(token)
+    // A shared design can still be viewed without being paired.
+    location.replace(/^\/d\//.test(location.pathname) ? location.pathname : '/')
+  }
   let timer
   function check() {
     clearTimeout(timer)
@@ -84,21 +153,8 @@ function watchSession(token, expiresAt) {
   check()
 }
 
-/** False once the desktop has said this browser may not come in. */
-async function stillPaired(token) {
-  const stop = new AbortController()
-  try {
-    const response = await fetch('/library', { headers: { Authorization: `Bearer ${token}`, 'X-Sheet-Sync': '1' }, cache: 'no-store', signal: AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]) })
-    return response.status !== 403
-  } catch {
-    return true
-  } finally {
-    stop.abort()
-  }
-}
-
 function askForCode() {
-  pairing = true
+  kept.clear()
   show('pair')
   const form = find('pair').querySelector('form')
   const alert = form.querySelector('[role=alert]')
@@ -119,14 +175,12 @@ function askForCode() {
         if (response.ok) {
           const { token, expiresAt: deadline = Date.now() + WEEK } = await response.json()
           const expiresAt = Math.min(deadline, Date.now() + WEEK)
+          await kept.clear()
           localStorage.setItem(EXPIRES, String(expiresAt))
           localStorage.setItem(TOKEN, token)
           watchSession(token, expiresAt)
-          pairing = false
-          if (!failed) {
-            show('loading')
-            progress()
-          }
+          ask('/library', token)
+          if (!failed) show('loading')
           return paired()
         }
         alert.textContent = response.status === 403 ? await response.text() : 'Sheet on your computer is busy or closed. Try again in a moment.'
@@ -162,28 +216,55 @@ async function enter() {
     window.sheetPublic = `/public/${link[1]}/${link[2]}`
     return
   }
-  if (token && await stillPaired(token)) return watchSession(token, expiresAt)
-  if (token) forget(token)
-  if (link) {
-    window.sheetPublic = `/public/${link[1]}/${link[2]}`
+  if (token) {
+    watchSession(token, expiresAt)
+    const design = link?.[2] ?? /^\/design\/([\w-]+)$/.exec(location.pathname)?.[1]
+    if (design) ask(`/design/${design}/live`, token)
+    // The editor starts on what is kept while this is answered. It goes back to the code screen by
+    // itself when the desktop has removed this browser.
+    const answer = ask('/library', token)
+    window.sheetPage.library = await kept.read('library')
+    answer.then(({ status }) => { if (status === 403) window.sheetPage.unpair() }, () => {})
     return
   }
   await askForCode()
 }
 
 /** The editor calls these: `ready` once it draws, `fail` if the graphics card stops. */
-window.sheetPage = { ready: () => { if (!failed) find('boot').hidden = true }, fail }
+window.sheetPage = {
+  ready: () => { if (!failed) find('boot').hidden = true },
+  fail,
+  read: key => kept.read(key),
+  write: (key, bytes) => { kept.write(key, bytes) },
+  end: () => {
+    kept.ended = true
+    kept.clear()
+  },
+  prune: designs => { kept.prune(designs) },
+  early: path => {
+    const asked = early.get(path)
+    early.delete(path)
+    return asked
+  },
+}
 find('failed').querySelector('form').addEventListener('submit', (event) => {
   event.preventDefault()
   location.reload()
 })
 
+try {
+  const [accent, ink] = localStorage.getItem('sheet-accent')?.split(';') ?? []
+  if (accent && ink) {
+    document.documentElement.style.setProperty('--accent', accent)
+    document.documentElement.style.setProperty('--on-accent', ink)
+  }
+} catch {}
+if (location.pathname !== '/') document.documentElement.classList.add('design')
 show('loading')
 try {
-  await checkGraphics()
-  const editor = download()
+  const editor = load()
   editor.catch(() => {})
-  await enter()
+  await Promise.all([checkGraphics(), enter()])
   await init({ module_or_path: await editor })
 } catch (error) {
   fail(error instanceof Error && error.message ? error.message : 'The editor stopped while starting. Reload the page to try again.')

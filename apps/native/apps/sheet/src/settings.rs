@@ -54,7 +54,7 @@ pub struct Settings {
 impl Settings {
     pub fn open(url: Option<String>) -> Settings {
         Settings {
-            section: Section::Appearance,
+            section: Section::FIRST,
             shortcuts: Default::default(),
             messages: Vec::new(),
             agent_check: agents::scan(url, None),
@@ -428,6 +428,10 @@ fn about(t: &Theme, app: &App) -> El {
 }
 
 impl Section {
+    /// What Settings opens on. The web version shows only Shortcuts: everything else belongs
+    /// to the desktop it is paired with.
+    const FIRST: Section = if crate::LINKED { Self::Shortcuts } else { Self::Appearance };
+
     fn name(self) -> &'static str {
         match self {
             Self::Appearance => "General",
@@ -446,7 +450,6 @@ fn header(t: &Theme, current: Section, compact: bool) -> El {
         (Section::Shortcuts, &color::KEYBOARD),
         (Section::Updates, &color::INFO_CIRCLE),
     ] {
-        if crate::LINKED && matches!(sec, Section::Agents | Section::Updates) { continue; }
         let name = sec.name();
         let selected = current == sec;
         let item = row().key(format!("settings/nav/{name}")).role("tab").label(crate::i18n::text(name))
@@ -478,8 +481,8 @@ fn header(t: &Theme, current: Section, compact: bool) -> El {
     let close = icon_button(t, "settings/close", "close", tr!("Close  Esc"))
         .radius(14.0).label(tr!("Close Settings")).on_press(|a: &mut App| a.settings = None);
     row().w_full().h(if compact { 54.0 } else { 60.0 }).px(16.0).items_center().justify_between()
-        .child(label(tr!("Settings"), ty::TITLE, t.ink).role("heading").pl(6.0))
-        .child(tabs)
+        .child(label(if crate::LINKED { tr!("Shortcuts") } else { tr!("Settings") }, ty::TITLE, t.ink).role("heading").pl(6.0))
+        .children((!crate::LINKED).then_some(tabs))
         .child(close)
 }
 

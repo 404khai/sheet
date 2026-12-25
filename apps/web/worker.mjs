@@ -14,6 +14,10 @@ const reply = (status, body = 'Unavailable') => new Response(body, { status, hea
 const wrong = () => reply(403, 'That code doesn’t match or has expired. Check it in Sheet on your computer.')
 const room = (env, name) => env.ROOMS.get(env.ROOMS.idFromName(name))
 const maxUpload = 64 * 1024 * 1024
+// The desktop pings every 15 seconds. One that has missed three is asleep or gone.
+const silence = 45000
+// How long a page waits for the desktop before it is shown the cloud copy.
+const patience = 4000
 const imageMime = /^image\/(png|gif|jpeg|webp|avif|svg\+xml)$/
 
 function cacheKey(path, image) {
@@ -31,13 +35,31 @@ async function digest(value) {
   return Array.from(new Uint8Array(data), n => n.toString(16).padStart(2, '0')).join('')
 }
 
+/** Feeds a compressed answer to `capture`, which stores plain text. */
+function unpacked(capture) {
+  const { readable, writable } = new DecompressionStream('gzip')
+  const writer = writable.getWriter()
+  const read = (async () => {
+    for await (const chunk of readable) capture.push(chunk)
+    capture.finish()
+  })()
+  // An answer cut short leaves the copy as it was.
+  read.catch(() => {})
+  return {
+    push: bytes => { writer.write(bytes).catch(() => {}) },
+    finish: () => { writer.close().catch(() => {}) },
+  }
+}
+
 async function asset(env, url, file, type, gzip = false) {
   const source = await env.ASSETS.fetch(new URL(file, url))
   if (!source.ok) return reply(404)
   const headers = new Headers(privateHeaders)
   headers.set('Content-Type', type)
   headers.set('Content-Security-Policy', pagePolicy)
-  if (file !== '/index.html') headers.set('Cache-Control', 'public, max-age=86400, no-transform')
+  // The page names the program by its build and a font by its version, so neither is ever asked for again.
+  const kept = file.startsWith('/app.') || file.startsWith('/font/') ? url.searchParams.has('v') : false
+  if (file !== '/index.html') headers.set('Cache-Control', `public, max-age=${kept ? '31536000, immutable' : '86400'}, no-transform`)
   if (gzip) headers.set('Content-Encoding', 'gzip')
   return new Response(source.body, { headers, encodeBody: 'manual' })
 }
@@ -71,6 +93,7 @@ export default {
     }
     if (get && path === '/app.js') return asset(env, url, '/app.js.gz', 'text/javascript', true)
     if (get && path === '/app.wasm') return asset(env, url, '/app.wasm.gz', 'application/wasm', true)
+    if (get && path === '/font/allo-interface.ttf') return asset(env, url, `${path}.gz`, 'font/ttf', true)
     if (get && /^\/font\/[\w.-]+\.ttf$/.test(path)) return asset(env, url, path, 'font/ttf')
     if (get && /^\/shader\/[\w-]+$/.test(path)) return asset(env, url, path, 'text/plain')
     if (path === '/connect' && request.headers.get('Upgrade') === 'websocket') {
@@ -155,7 +178,7 @@ export class Relay extends DurableObject {
       }
       const [client, desktop] = Object.values(new WebSocketPair())
       this.ctx.acceptWebSocket(desktop)
-      desktop.serializeAttachment({ device: request.headers.get('X-Sheet-Device'), codes: [], epoch: crypto.randomUUID(), ready: !this.sync })
+      desktop.serializeAttachment({ device: request.headers.get('X-Sheet-Device'), codes: [], epoch: crypto.randomUUID(), ready: !this.sync, at: Date.now() })
       return new Response(null, { status: 101, webSocket: client })
     }
     const auth = request.headers.get('Authorization')
@@ -166,7 +189,7 @@ export class Relay extends DurableObject {
       if (!session) return reply(403)
       return Response.json({ design, edits: this.sync.overlay(design, true) }, { headers: privateHeaders })
     }
-    const socket = this.ctx.getWebSockets().find(ws => ws.readyState === 1)
+    const socket = this.desktop()
     const key = cacheKey(path, request.headers.get('X-Sheet-Image') || '')
     if (!socket || this.replaying || (this.sync && !socket.deserializeAttachment().ready && (session || this.sync.next()))) {
       if (request.method === 'POST' && (!session || path.endsWith('/export') || path.startsWith('/kit'))) {
@@ -189,7 +212,7 @@ export class Relay extends DurableObject {
           }
         }
         if (length > limit) return reply(507)
-        if (this.ctx.getWebSockets().some(ws => ws.readyState === 1) && !this.replaying) return reply(503)
+        if (this.desktop() && !this.replaying) return reply(503)
         const body = new Uint8Array(length)
         let pos = 0
         for (const chunk of chunks) { body.set(chunk, pos); pos += chunk.length }
@@ -219,9 +242,32 @@ export class Relay extends DurableObject {
       const timeout = setTimeout(() => this.stop(id), 90000)
       const entry = { socket, resolve, timeout, path, key, hash: session && hash }
       this.pending.set(id, entry)
+      if (session && (path === '/library' || path.endsWith('/live'))) setTimeout(() => this.standIn(id, path, hash, request.signal), patience)
       request.signal.addEventListener('abort', () => this.stop(id), { once: true })
       this.upload(socket, id, path, request).catch(() => this.stop(id))
     })
+  }
+
+  /** The desktop's connection. One that went quiet is closed, so pages get the cloud copy and
+   *  the desktop connects again when it wakes. */
+  desktop() {
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket.readyState !== 1) continue
+      const heard = Math.max(+this.ctx.getWebSocketAutoResponseTimestamp(socket) || 0, socket.deserializeAttachment().at ?? 0)
+      if (!heard || Date.now() - heard < silence) return socket
+      this.disconnect(socket)
+      socket.close(1001, 'No answer')
+    }
+  }
+
+  /** Shows the cloud copy to a page the desktop has not answered, until it does. */
+  standIn(id, path, hash, signal) {
+    const entry = this.pending.get(id)
+    if (!entry || entry.stream || entry.late || !this.sync?.session(hash) || !this.sync.state(path)) return
+    const copy = this.watch(path, hash, signal, entry)
+    if (!copy.ok) return
+    entry.late = true
+    entry.resolve(copy)
   }
 
   requestId() {
@@ -229,7 +275,7 @@ export class Relay extends DurableObject {
     return this.next
   }
 
-  watch(path, hash, signal) {
+  watch(path, hash, signal, entry) {
     const data = this.sync.event(path)
     if (!data) return reply(503)
     if (this.viewers.size >= 64) return reply(429)
@@ -241,6 +287,7 @@ export class Relay extends DurableObject {
       try { viewer.stream.close() } catch {}
     }
     viewer.end = end
+    if (entry) entry.end = end
     const stream = new ReadableStream({
       start: controller => {
         viewer.stream = controller
@@ -318,7 +365,7 @@ export class Relay extends DurableObject {
 
   async upload(socket, id, path, request) {
     const read = name => request.headers.get(name) || ''
-    socket.send(JSON.stringify({ id, path, method: request.method, auth: read('Authorization'), guest: read('X-Sheet-Guest'), image: read('X-Sheet-Image') }))
+    socket.send(JSON.stringify({ id, path, method: request.method, auth: read('Authorization'), guest: read('X-Sheet-Guest'), image: read('X-Sheet-Image'), gzip: path === '/library' || path.endsWith('/live') }))
     let size = 0
     if (request.body) {
       for await (const chunk of request.body) {
@@ -355,8 +402,8 @@ export class Relay extends DurableObject {
       if (entry?.socket !== socket || !entry.stream) return
       if (entry.stream.desiredSize < -8 * 1024 * 1024) return this.stop(id)
       const bytes = new Uint8Array(data, 4)
-      if (entry.capture) entry.capture.push(bytes)
       entry.stream.enqueue(bytes)
+      entry.capture?.push(bytes)
       return
     }
     const msg = JSON.parse(data)
@@ -400,6 +447,7 @@ export class Relay extends DurableObject {
     if (msg.done || msg.failed) {
       clearTimeout(entry.timeout)
       this.pending.delete(msg.id)
+      entry.end?.()
       if (!entry.stream) entry.resolve(reply(502))
       else if (msg.failed) entry.stream.error(new Error('Connection lost'))
       else {
@@ -409,6 +457,12 @@ export class Relay extends DurableObject {
       return
     }
     if (entry.stream) return
+    if (entry.late) {
+      // It answers after all, so the pages on the cloud copy come back to it.
+      this.refused(entry, msg.status)
+      this.stop(msg.id)
+      return this.refresh()
+    }
     clearTimeout(entry.timeout)
     const headers = new Headers(privateHeaders)
     const mime = /^(text\/event-stream|image\/(png|gif|jpeg|webp|avif|svg\+xml)|application\/json)$/.test(msg.mime) ? msg.mime : 'application/octet-stream'
@@ -419,11 +473,11 @@ export class Relay extends DurableObject {
     if (entry.hash && status === 200 && !msg.stale) {
       if (entry.path.endsWith('/live') && this.sync.hasConflict(entry.path.split('/')[2])) headers.set('X-Sheet-Conflict', '1')
       if (mime === 'text/event-stream' || mime.startsWith('image/') || /^\/kit\/[\w-]+$/.test(entry.path)) {
-        entry.capture = this.sync.capture(entry.key, mime, entry.hash, socket.deserializeAttachment().epoch)
+        const capture = this.sync.capture(entry.key, mime, entry.hash, socket.deserializeAttachment().epoch)
+        entry.capture = msg.gzip ? unpacked(capture) : capture
       }
     }
-    if (entry.hash && status === 403) this.sync.revoke(entry.hash)
-    if (entry.hash && status === 410) this.sync.forget(entry.key)
+    this.refused(entry, status)
     if ([204, 205, 304].includes(status)) {
       this.pending.delete(msg.id)
       return entry.resolve(new Response(null, { status, headers }))
@@ -432,7 +486,14 @@ export class Relay extends DurableObject {
       start(controller) { entry.stream = controller },
       cancel: () => this.stop(msg.id),
     }, { highWaterMark: 65536, size: chunk => chunk.byteLength })
-    entry.resolve(new Response(body, { status, headers }))
+    if (msg.gzip) headers.set('Content-Encoding', 'gzip')
+    entry.resolve(new Response(body, { status, headers, encodeBody: msg.gzip ? 'manual' : 'automatic' }))
+  }
+
+  /** The desktop's word on who may read, and what is left to, holds for the cloud copies too. */
+  refused(entry, status) {
+    if (entry.hash && status === 403) this.sync.revoke(entry.hash)
+    if (entry.hash && status === 410) this.sync.forget(entry.key)
   }
 
   stop(id, status = 503) {
@@ -441,6 +502,7 @@ export class Relay extends DurableObject {
     if (entry.replay) return this.replayed(id, entry, 503)
     this.pending.delete(id)
     clearTimeout(entry.timeout)
+    entry.end?.()
     if (!entry.stream) entry.resolve(reply(status))
     else entry.stream.error(new Error('Disconnected'))
     if (entry.socket.readyState === 1) entry.socket.send(JSON.stringify({ id, cancel: true }))

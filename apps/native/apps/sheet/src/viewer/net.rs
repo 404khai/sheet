@@ -37,6 +37,7 @@ pub fn start(base: String) {
         quit.quit();
         sheet_web::fail("Sheet requires WebGPU. Enable graphics acceleration or open this link in a WebGPU browser.");
     });
+    app = app.font_url(sheet_web::INTERFACE_FONT);
     for face in sheet_render::fonts::FACE_FILES {
         let url = format!("/font/{}?v={version}", face.file);
         // Text a design doesn't name a font for, and the interface, open in the right one.
