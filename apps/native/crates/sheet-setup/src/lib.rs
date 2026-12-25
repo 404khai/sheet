@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod background;
 pub mod json;
 
 use std::path::{Path, PathBuf};

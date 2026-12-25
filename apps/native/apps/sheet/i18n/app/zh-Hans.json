@@ -155,7 +155,7 @@
   "Bring Forward": "上移一层",
   "Bring forward": "上移一层",
   "Browser previews": "浏览器预览",
-  "Browsers sign out after 7 days. Without cloud sync, keep Sheet open on this computer.": "浏览器将在 7 天后退出登录。不使用云同步时，请在这台电脑上保持 Sheet 开启。",
+  "Browsers sign out after 7 days. Without cloud sync, keep Sheet running on this computer.": "浏览器将在 7 天后退出登录。不使用云同步时，请在这台电脑上保持 Sheet 运行。",
   "Bundled": "内置",
   "CSS  {{0}}": "CSS  {{0}}",
   "Cancel": "取消",
@@ -1569,5 +1569,7 @@
   "Sheet reads the registry at this link and adds what it can draw.": "Sheet 会读取此链接的 registry，并添加能绘制的组件。",
   "Add from link": "从链接添加",
   "Loading shadcn’s directory…": "正在加载 shadcn 目录…",
-  "No kit matches. Paste the kit’s registry link to add it.": "没有匹配的组件库。粘贴其 registry 链接即可添加。"
+  "No kit matches. Paste the kit’s registry link to add it.": "没有匹配的组件库。粘贴其 registry 链接即可添加。",
+  "Stay connected when Sheet is closed": "关闭 Sheet 后保持连接",
+  "Agents and paired browsers keep working without a window. Installed releases also start in the background at login when needed.": "没有窗口时，智能体和已配对的浏览器仍可继续工作。安装版在需要时也会在登录时于后台启动。"
 }

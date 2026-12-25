@@ -98,7 +98,7 @@ fn live(t: &Theme, pairing: &Pairing, web: &Web) -> El {
     }
     panel
         .children(pairing.problem.as_ref().map(|e| label(crate::i18n::message(e), ty::SM, t.destructive).wrap().w_full()))
-        .child(label(tr!("Browsers sign out after 7 days. Without cloud sync, keep Sheet open on this computer."), ty::SM, t.muted_fg).wrap().w_full())
+        .child(label(tr!("Browsers sign out after 7 days. Without cloud sync, keep Sheet running on this computer."), ty::SM, t.muted_fg).wrap().w_full())
 }
 
 fn paired(t: &Theme, browser: &Browser) -> El {

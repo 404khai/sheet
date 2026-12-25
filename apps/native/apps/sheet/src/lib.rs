@@ -57,6 +57,8 @@ pub mod web;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub mod viewer;
 #[cfg(not(target_arch = "wasm32"))]
+mod background;
+#[cfg(not(target_arch = "wasm32"))]
 mod pairing;
 mod shortcuts;
 use shortcuts::Command;
@@ -289,7 +291,7 @@ impl App {
             Err("not started".into())
         } else {
             let addr = std::env::var("SHEET_MCP_ADDR").unwrap_or_else(|_| sheet_server::DEFAULT_ADDR.into());
-            sheet_server::spawn(&addr, path, presence.clone()).map_err(|e| e.to_string())
+            sheet_server::background::claim(&addr, path, presence.clone()).map_err(|e| e.to_string())
         };
         let onboarding = (!headless && (onboarding::ALWAYS || !prefs.onboarded))
             .then(|| onboarding::Onboarding::new(&server));
@@ -1726,10 +1728,17 @@ fn save_cameras_on_quit(app: &mut App, _: &mut Tx) {
     let playing = app.editor().is_some_and(|e| e.prototype.is_some());
     eprintln!("sheet: quitting ({:?}){}", rune::quit_reason(), if playing { " while playing a prototype" } else { "" });
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(updates) = &mut app.updates {
-        updates.service.quitting();
+    let updating = app.updates.as_mut().is_some_and(|updates| {
+        let installing = updates.service.quitting();
         updates.service.finish_quit();
-    }
+        installing
+    });
+    save_on_quit(app);
+    #[cfg(not(target_arch = "wasm32"))]
+    background::leave_running(app, updating);
+}
+
+fn save_on_quit(app: &mut App) {
     let App { db, screen, background, .. } = app;
     let Ok(db) = db else { return };
     if let Err(e) = db.clear_editor_focus() {

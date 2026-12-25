@@ -2,7 +2,7 @@
 
 Effective date: 30 July 2026
 
-Last updated: 19 December 2026
+Last updated: 25 December 2026
 
 This Privacy Policy explains what Sheet does with your data. Sheet is operated by Deepanshu Mishra ("we", "us", or "our"). It is a desktop app that runs on your machine, with a website at [https://sheet.dipxsy.app](https://sheet.dipxsy.app) and source code at [https://github.com/DeepanshuMishraa/sheet](https://github.com/DeepanshuMishraa/sheet).
 
@@ -32,7 +32,7 @@ You can back this data up, move it, or delete it by copying or removing that fol
 
 ## 4. The local server and MCP
 
-The app starts a local server bound to `127.0.0.1`. It serves the editor, the MCP endpoint, and handoff links. It is not reachable from other machines unless you expose it yourself.
+The app starts a local server bound to `127.0.0.1`. If you use agents, paired browsers or public designs, it keeps running after you close the window and starts when you log in, unless you turn off **Stay connected when Sheet is closed** in Settings. It serves the editor, the MCP endpoint, and handoff links. It is not reachable from other machines unless you expose it yourself.
 
 When you point an MCP client (for example Claude or Grok Build) at it, that client can read and change your designs through the tools you allow. The client receives the design context those tools return. What it does with that data is governed by the client's own terms and privacy policy, not ours.
 
@@ -44,7 +44,7 @@ The app has no analytics, no tracking, no crash reporting, and no accounts.
 
 Data can leave your machine when you use these features.
 
-- **The web version.** When you open Pair or make a design public, Sheet connects to `web.sheet.dipxsy.app`. It reconnects on launch for paired browsers, public designs and to collect outstanding cloud edits. Cloudflare terminates secure connections and processes traffic including device credentials, pairing codes, browser credentials, designs, edits and images. The relay uses an IP-based rate limit and keeps a temporary pairing route (code digest to library identifier) for up to 10 minutes. It does not persist design contents for relay-only browsers or public links.
+- **The web version.** When you open Pair or make a design public, Sheet connects to `web.sheet.dipxsy.app`. It reconnects on launch, and stays connected in the background after you close Sheet, for paired browsers, public designs and to collect outstanding cloud edits. Cloudflare terminates secure connections and processes traffic including device credentials, pairing codes, browser credentials, designs, edits and images. The relay uses an IP-based rate limit and keeps a temporary pairing route (code digest to library identifier) for up to 10 minutes. It does not persist design contents for relay-only browsers or public links.
 
   A paired browser has access to your whole library: every design with its hidden layers, components, comments, pictures and export settings, and for Git projects the current branch, change status and each design’s commit history (short IDs, subjects, author names and dates). It can change and delete designs.
 

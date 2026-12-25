@@ -45,7 +45,7 @@ Browser Play requires Sheet's loopback HTTP server on `127.0.0.1`. If you overro
 
 ### "Sheet's MCP server is offline" or port `4100` is already in use
 
-Another process (such as an already-running `sheet` or standalone `sheet-mcp`) is bound to `127.0.0.1:4100`.
+Another process (such as an already-running `sheet` or standalone `sheet-mcp`) is bound to `127.0.0.1:4100`. Sheet's own [background server](./mcp-and-agents.md#when-sheet-is-closed) gives the port up when the app opens.
 
 - Check if Sheet's server is already answering: `curl http://127.0.0.1:4100/ready` (returns `{"ready":true}`).
 - To run on another port, set `SHEET_MCP_ADDR=127.0.0.1:4101` before launching `sheet` or `sheet-mcp`, then open **Settings → Agents** and click **Repair** next to your agent so its config points at the new URL.
