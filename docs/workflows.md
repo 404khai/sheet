@@ -112,17 +112,21 @@ Git is the only version history. Keep the design in a [project folder](./project
 
 ## Open Sheet in a browser
 
-The web version is the desktop editor running in a browser. The site is always available, but your library stays on your computer. Keep Sheet open there to connect, sync edits or let someone view a public design.
+The web version is the desktop editor running in a browser. Your desktop library is the source of truth. Keep Sheet open for initial pairing and sync or to let someone view a public link.
 
 1. On the desktop home screen, click **Pair** beside search.
-2. Open [web.sheet.dipxsy.app](https://web.sheet.dipxsy.app) in your browser and enter the code. It works once for up to 10 minutes. Closing the panel or choosing **New code** cancels the old code.
+2. Optional: enable **Cloud sync for this code** to keep editing after you close Sheet. This generates a replacement code and lets [Cloudflare store temporary copies](legal/PRIVACY.md). Leave it off to use the live connection only.
+3. Open [web.sheet.dipxsy.app](https://web.sheet.dipxsy.app) in your browser and enter the current code. It works once for up to 10 minutes. Closing the panel or choosing **New code** cancels the old code.
 
-The browser stays paired until you click **Remove** beside it in the same panel or clear the site's data. Sheet connects again by itself the next time it starts.
+The browser signs out **seven days after pairing**, even if you use it every day. Pair again with a fresh code for another seven days. The interface follows the desktop language while connected and uses the last synced language while the desktop is away.
 
-**A paired browser can open, change and delete every design in the library.** Pair only browsers you control, and remove one you no longer use. Removing it closes what it has open, but doesn't take back anything already downloaded.
+**A paired browser can open, change and delete every design in the library.** Pair only browsers you control. Click **Remove** to revoke a browser. The desktop refuses further edits immediately. Cloud access and undelivered edits for that browser are removed when the relay receives the change. This cannot take back anything already downloaded.
 
 - Edits save to your library and appear on both sides as they are made. **Saved** in the corner means your library has the edit.
-- If your computer goes offline, you can carry on in the open page, and the edits are sent when it is back. Closing the page first loses them; the browser warns before that.
+- With cloud sync, Sheet copies the active library in the background, including designs you haven't opened in the browser. **Saved to cloud** means Cloudflare has the edit. You can close the tab and reopen it within the session. Start Sheet with an internet connection within 30 days to deliver queued edits, even if the browser has signed out or closed. If a change no longer applies, use **Recover edits** in the design to download the rejected edits as JSON before they expire.
+- While the desktop is closed, you can browse synced designs, create designs, change visibility and export the browser's current copy. Public links start reflecting visibility changes once Sheet reconnects. A confirmed offline deletion removes the design from the active list and archives it on reconnect rather than permanently deleting project files.
+- Each snapshot, image or queued edit can be up to 4 MiB. The library can have up to 64 MiB of cached resources and 8 MiB or 1,024 edits pending. Larger or not-yet-synced items need the desktop. Browser-rendered exports may differ for GPU effects or unavailable images.
+- **Offline**, **Saving…** or **Not saved** is not a receipt. If the browser loses internet access, cloud sync is off, a design wasn't cached or a limit is reached, keep the page open and reconnect. Edits that haven’t reached the desktop or cloud can be lost if the tab closes or the session ends.
 - When two people change the same thing, the later save wins. An edit that no longer fits, such as one to a deleted layer, is undone with a message.
 - Pictures, `.fig` and HTML files are uploaded from the computer the browser is on, and exports download to it. An edit can be up to 64 MB.
 - Project folders, switching branches, comparing or restoring commits, Figma link import, component relinking, web-page prototype play, agent setup and updates stay on the desktop.

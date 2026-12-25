@@ -32,6 +32,8 @@ pub enum Line {
 /// How the owner answered an edit.
 pub enum Answer {
     Saved(u64),
+    Queued,
+    Full,
     Refused(String),
     /// Nobody answered, so it is sent again. Edits carry ids, and one that did arrive isn't
     /// applied twice.
@@ -44,6 +46,10 @@ pub struct Remote {
     pub line: Line,
     pub guests: Vec<Guest>,
     pub you: String,
+    pub cloud: bool,
+    pub conflict: bool,
+    pub full: bool,
+    durable: Vec<Outgoing>,
     base: Option<Box<Document>>,
     beside: Beside,
     beside_moved: bool,
@@ -52,7 +58,7 @@ pub struct Remote {
     sending: bool,
     /// States that came while an edit was on its way. Whether they have it isn't known until the
     /// answer comes.
-    held: Vec<Update>,
+    held: Vec<(Vec<Update>, Option<Vec<Outgoing>>)>,
 }
 
 impl Remote {
@@ -92,7 +98,12 @@ impl Remote {
         let mut refused = None;
         // The state that has this edit can have come before the answer, when it was sent twice.
         let mut seen = false;
+        self.full = matches!(answer, Answer::Full);
         match (answer, sent) {
+            (Answer::Queued, Some(i)) => {
+                self.cloud = true;
+                if let Some(waiting) = self.waiting.remove(i) { self.durable.push(waiting.out); }
+            }
             (Answer::Saved(turn), Some(i)) => {
                 self.waiting[i].turn = Some(turn);
                 seen = turn <= self.turn;
@@ -111,20 +122,40 @@ impl Remote {
 
     /// Takes states from the owner, oldest first.
     pub fn receive(&mut self, db: &Db, updates: Vec<Update>) -> Result<(), DbError> {
+        self.receive_snapshot(db, updates, None)
+    }
+
+    pub fn receive_snapshot(&mut self, db: &Db, updates: Vec<Update>, edits: Option<Vec<Outgoing>>) -> Result<(), DbError> {
         self.line = Line::Live;
         for update in &updates {
             if let Some(guests) = &update.guests { self.guests.clone_from(guests); }
             if let Some(you) = &update.you { self.you.clone_from(you); }
         }
         if self.sending {
-            self.held.extend(updates);
+            self.held.push((updates, edits));
             return Ok(());
         }
-        self.show(db, updates)
+        self.show(db, vec![(updates, edits)])
     }
 
-    fn show(&mut self, db: &Db, updates: Vec<Update>) -> Result<(), DbError> {
+    fn show(&mut self, db: &Db, batches: Vec<(Vec<Update>, Option<Vec<Outgoing>>)>) -> Result<(), DbError> {
         self.collect(db);
+        let mut updates = Vec::new();
+        for (batch, edits) in batches {
+            if batch.iter().any(|u| u.document.is_some()) {
+                self.cloud = edits.is_some();
+                if let Some(mut edits) = edits {
+                    let ids: std::collections::HashSet<_> = edits.iter().map(|out| out.id.clone()).collect();
+                    self.waiting.retain(|w| !ids.contains(&w.out.id));
+                    edits.extend(self.durable.drain(..).filter(|out| !ids.contains(&out.id)));
+                    self.durable = edits;
+                    if self.unsaved() == 0 { self.full = false; }
+                } else {
+                    self.durable.clear();
+                }
+            }
+            updates.extend(batch);
+        }
         for update in updates {
             if let Some(turn) = update.turn { self.turn = turn; }
             if let Some(document) = update.document {
@@ -151,8 +182,9 @@ impl Remote {
             waits
         });
         let mut doc = Document::clone(base);
-        for waiting in &self.waiting {
-            match &waiting.out.edit {
+        let overlay = self.durable.iter().chain(self.waiting.iter().map(|w| &w.out));
+        for out in overlay.clone() {
+            match &out.edit {
                 // One that no longer applies is left for the owner to refuse.
                 Edit::Canvas { transaction, .. } => if let Ok(applied) = doc.apply(transaction) { doc = applied.document; },
                 Edit::Rename { name } => doc.name.clone_from(name),
@@ -168,7 +200,7 @@ impl Remote {
             }
             if std::mem::take(&mut self.beside_moved) {
                 db.take_beside(&self.design, &self.beside)?;
-                for Waiting { out: Outgoing { edit, files, .. }, .. } in &self.waiting {
+                for Outgoing { edit, files, .. } in overlay {
                     let replayed = match edit {
                         Edit::Rename { .. } => Ok(()),
                         Edit::Canvas { assets, .. } => assets.iter().zip(files).try_for_each(|(asset, bytes)| {

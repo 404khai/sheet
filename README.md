@@ -20,7 +20,7 @@
   <a href="https://sheet.dipxsy.app">Website</a>
 </p>
 
-Sheet is a native desktop design app for macOS, Windows, and Linux built in Rust on [Rune](https://github.com/anomalyco/rune) — no webview, no Node runtime, no accounts, and no cloud backend. Designs are real web elements styled with authored CSS, stored locally in SQLite alongside a loopback [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server so humans and coding agents work on the same document through typed, undoable transactions.
+Sheet is a native desktop design app for macOS, Windows, and Linux built in Rust on [Rune](https://github.com/anomalyco/rune) — no webview, no Node runtime, no accounts, and no cloud storage required. Designs are real web elements styled with authored CSS, stored locally in SQLite alongside a loopback [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server so humans and coding agents work on the same document through typed, undoable transactions.
 
 ## What you can do
 
@@ -31,7 +31,7 @@ Sheet is a native desktop design app for macOS, Windows, and Linux built in Rust
 - **Use built-in icons, GPU shaders, and local assets.** Search 6,990 Hugeicons, 2,100 Lucide and 1,512 Phosphor icons (in all six weights), drop in 30 live GPU Paper shaders, and manage per-design or shared image assets locally.
 - **Review with comments.** Pin comments, regions, markup, and image attachments to the canvas and assign threads to an agent, which fixes the design and resolves them.
 - **[Version designs with Git](./docs/git.md).** Open your project folder and Sheet keeps each design in `designs/` as readable files, always in sync. Commit them with your code, see and restore those commits in History, and compare changed frames in a pull request.
-- **[Use Sheet in a browser](docs/workflows.md#open-sheet-in-a-browser).** Pair [web.sheet.dipxsy.app](https://web.sheet.dipxsy.app) with a one-time code to edit your library while Sheet is open. Make a design public to let anyone with its link view it without pairing.
+- **[Use Sheet in a browser](docs/workflows.md#open-sheet-in-a-browser).** Pair [web.sheet.dipxsy.app](https://web.sheet.dipxsy.app) with a one-time code for seven days. Turn on cloud sync for that code to browse, create, edit, export and delete designs while Sheet is closed. Public links still require a running desktop.
 - **Export one-way or share a local hand-off link.** Export PNG, JPG, WebP, SVG, PDF, HTML or whole-document JSON — or generate a signed, expiring local hand-off link for external tools. Agents can also export React (`.tsx`/`.jsx`) and Tailwind.
 
 ## Install
@@ -129,7 +129,7 @@ On the same Apple M4 machine, Sheet's native Rune pipeline prepares 6,960 nodes 
 
 ### Local data and privacy
 
-Sheet stores everything locally on your computer. Installed releases use these default paths.
+Sheet stores your library locally on your computer. [Optional browser sync](docs/legal/PRIVACY.md) also stores temporary copies on Cloudflare. Installed releases use these default paths.
 
 | OS | Database path |
 | --- | --- |

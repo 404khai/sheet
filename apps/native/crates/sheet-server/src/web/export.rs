@@ -37,7 +37,7 @@ impl State {
         let images = self.images();
         let (made, failed) = sheet_render::Images::failing(|| wanted.run(&db, &doc, &images));
         let bytes = made.map_err(|e| refused(409, &e))?;
-        if browser.removed() { return Err(error(403)); }
+        if browser.ended() { return Err(error(403)); }
         let mut file = reply(200, "application/octet-stream", bytes);
         if failed && let Some(h) = crate::header("X-Sheet-Images", "missing") { file.add_header(h); }
         Ok(file)

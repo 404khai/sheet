@@ -1,5 +1,6 @@
 //! The font files themselves.
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(crate) const INTER: &[u8] = include_bytes!("../../fonts/sheet-canvas-sans.ttf");
 
 pub static WEB_FONT_LICENSE: &str = include_str!("../../fonts/OFL.txt");
@@ -20,6 +21,7 @@ static SPACE_BOLD: WebFace = WebFace { family: "Space Mono", weight: (700, 700),
 /// Only bundled faces covered by the copyright notices in `WEB_FONT_LICENSE`.
 pub static WEB_FACES: &[&WebFace] = &[&WEB_INTER, &PLEX_REGULAR, &PLEX_MEDIUM, &PLEX_BOLD, &SPACE_REGULAR, &SPACE_BOLD];
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) static FACES: &[&[u8]] = &[
     include_bytes!("../../fonts/allo-variable.ttf"),
     include_bytes!("../../fonts/archivo-latin.ttf"),
@@ -47,6 +49,7 @@ pub(super) static FACES: &[&[u8]] = &[
 ];
 
 /// A face's bytes by its [`super::FaceFile::file`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn file(name: &str) -> Option<&'static [u8]> {
     super::FACE_FILES.iter().zip(FACES).find(|(face, _)| face.file == name).map(|(_, data)| *data)
 }

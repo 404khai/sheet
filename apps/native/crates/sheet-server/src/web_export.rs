@@ -89,6 +89,18 @@ pub fn export(
     target: Target,
     options: Options,
 ) -> Result<Export, String> {
+    export_with_images(db, doc, root, styling, target, options, None)
+}
+
+pub(crate) fn export_with_images(
+    db: &Db,
+    doc: &Document,
+    root: Option<&str>,
+    styling: Styling,
+    target: Target,
+    options: Options,
+    images: Option<&sheet_render::Images>,
+) -> Result<Export, String> {
     let component_code = target.is_component_code();
     if options.embed_fonts && component_code {
         return Err("Choose HTML to embed bundled fonts. Nothing was exported.".into());
@@ -112,7 +124,7 @@ pub fn export(
         warnings.push("Tailwind HTML still uses its CDN. Choose CSS styling for offline use.");
     }
     let responsive = if options.embed_fonts { fonts::responsive(&out, &fonts) } else { Vec::new() };
-    let mut code = inline_code(db, out, root, styling, target, !options.full_css)?;
+    let mut code = inline_code(db, out, root, styling, target, !options.full_css, images)?;
     if options.embed_fonts { fonts::embed(&mut code, &fonts, &responsive); }
     Ok(Export { code, fonts, warnings })
 }
@@ -208,8 +220,8 @@ fn project(doc: &Document, root: Option<&str>, react: bool) -> Result<Document, 
     Ok(out)
 }
 
-fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling, target: Target, scoped: bool) -> Result<String, String> {
-    let mut inline = Inline { db, cache: HashMap::new() };
+fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling, target: Target, scoped: bool, images: Option<&sheet_render::Images>) -> Result<String, String> {
+    let mut inline = Inline { db, images, cache: HashMap::new() };
     let mut stylesheets = std::mem::take(&mut out.stylesheets);
     {
         let reachable = projection::assets_reachable(&out, target.is_component_code());
@@ -295,6 +307,7 @@ fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling,
 
 struct Inline<'a> {
     db: &'a Db,
+    images: Option<&'a sheet_render::Images>,
     cache: HashMap<String, String>,
 }
 
@@ -305,6 +318,13 @@ impl Inline<'_> {
                 .db
                 .asset_bytes(id)
                 .map_err(|e| e.to_string())?
+                .or_else(|| {
+                    let images = self.images?;
+                    let (pixels, _) = images.get(original)
+                        .or_else(|| images.get(&format!("/api/asset/{id}")))
+                        .or_else(|| images.get(&format!("asset:{id}")))?;
+                    Some(("image/png".into(), sheet_render::capture::encode_png(&pixels).ok()?))
+                })
                 .ok_or_else(|| format!("Local asset `{id}` is missing. Restore or replace it before exporting."))?;
             let mime = media.split(';').next().unwrap_or_default().trim();
             if !mime.contains('/') || !mime.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-+._".contains(&b)) {

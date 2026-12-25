@@ -91,14 +91,14 @@ pub(super) struct Delivery<'a> {
 
 impl Read for Delivery<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.browser.removed() { return Err(io::ErrorKind::ConnectionAborted.into()); }
+        if self.browser.ended() { return Err(io::ErrorKind::ConnectionAborted.into()); }
         if Instant::now() >= self.deadline { return Err(io::ErrorKind::TimedOut.into()); }
         self.data.read(buf)
     }
 }
 
 fn send_image(browser: &Browser, req: Request, bytes: Option<Arc<[u8]>>) {
-    let _ = if browser.removed() {
+    let _ = if browser.ended() {
         req.respond(error(403))
     } else if let Some(bytes) = bytes && let Some(mime) = mime(&bytes) {
         let len = bytes.len();

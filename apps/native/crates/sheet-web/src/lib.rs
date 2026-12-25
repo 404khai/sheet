@@ -78,7 +78,7 @@ pub fn access() -> Option<Access> {
 
 /// Goes back to the page's code screen.
 pub fn unpair() {
-    if let Ok(Some(store)) = window().local_storage() { let _ = store.remove_item(TOKEN); }
+    page("unpair", &JsValue::UNDEFINED);
     let _ = window().location().replace("/");
 }
 
@@ -102,6 +102,7 @@ pub async fn fetch(url: &str, headers: &[(&str, &str)], signal: Option<&web_sys:
     let init = web_sys::RequestInit::new();
     let list = web_sys::Headers::new()?;
     for (name, value) in headers { list.set(name, value)?; }
+    if list.has("Authorization")? { list.set("X-Sheet-Sync", "1")?; }
     init.set_headers(&list);
     init.set_redirect(web_sys::RequestRedirect::Error);
     if !headers.is_empty() { init.set_cache(web_sys::RequestCache::NoStore); }
@@ -125,9 +126,27 @@ async fn within<T>(limit: i32, work: impl Future<Output = Result<T, JsValue>>, s
 
 fn bearer(access: &Access) -> String { format!("Bearer {}", access.token) }
 
+#[derive(Default)]
+pub struct StreamInfo {
+    pub cloud: bool,
+    pub conflict: bool,
+    pub edits: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot<T> {
+    #[serde(default)]
+    pub cloud_edits: Vec<String>,
+    #[serde(default)]
+    cloud_conflict: bool,
+    #[serde(flatten)]
+    pub state: T,
+}
+
 /// Hands over each batch of messages as it arrives. An empty one says the desktop is still there.
 /// Stops when `show` returns false.
-async fn read<T: DeserializeOwned>(headers: &[(&str, &str)], url: &str, show: &mut impl FnMut(Vec<T>) -> bool, stop: &AbortController) -> Result<(), Trouble> {
+async fn read<T: DeserializeOwned>(headers: &[(&str, &str)], url: &str, show: &mut impl FnMut(Vec<T>, StreamInfo) -> bool, stop: &AbortController) -> Result<(), Trouble> {
     let response = timed(fetch(url, headers, Some(&stop.signal())), stop).await?;
     match response.status() {
         200 => {}
@@ -135,6 +154,8 @@ async fn read<T: DeserializeOwned>(headers: &[(&str, &str)], url: &str, show: &m
         404 | 410 => return Err(Trouble::Gone),
         _ => return Err(Trouble::Lost),
     }
+    let cloud = response.headers().get("X-Sheet-Sync")?.as_deref() == Some("cloud");
+    let mut conflict = response.headers().get("X-Sheet-Conflict")?.as_deref() == Some("1");
     let reader: web_sys::ReadableStreamDefaultReader = response.body().ok_or(Trouble::Lost)?.get_reader().unchecked_into();
     let mut text: Vec<u8> = Vec::new();
     let mut searched = 0;
@@ -144,15 +165,24 @@ async fn read<T: DeserializeOwned>(headers: &[(&str, &str)], url: &str, show: &m
         text.extend(js_sys::Reflect::get(&next, &"value".into())?.unchecked_into::<Uint8Array>().to_vec());
         // Everything that has arrived is shown in one frame.
         let mut updates = Vec::new();
+        let mut edits = Vec::new();
         while let Some(end) = text[searched..].windows(2).position(|w| w == b"\n\n").map(|i| searched + i) {
             if let Some(data) = text[..end].strip_prefix(b"data: ") {
-                updates.push(serde_json::from_slice::<T>(data).map_err(|_| Trouble::Fatal("Sheet on your computer is a different version. Reload this page."))?);
+                let invalid = |_| Trouble::Fatal("Sheet on your computer is a different version. Reload this page.");
+                if cloud {
+                    let snapshot = serde_json::from_slice::<Snapshot<T>>(data).map_err(invalid)?;
+                    conflict |= snapshot.cloud_conflict;
+                    edits = snapshot.cloud_edits;
+                    updates.push(snapshot.state);
+                } else {
+                    updates.push(serde_json::from_slice::<T>(data).map_err(invalid)?);
+                }
             }
             text.drain(..end + 2);
             searched = 0;
         }
         searched = text.len().saturating_sub(1);
-        if !show(updates) { return Ok(()); }
+        if !show(updates, StreamInfo { cloud, conflict, edits }) { return Ok(()); }
     }
 }
 
@@ -163,6 +193,7 @@ pub async fn post(access: &Access, url: &str, body: &[u8], limit: i32) -> Result
     let init = web_sys::RequestInit::new();
     let list = web_sys::Headers::new()?;
     list.set("Authorization", &bearer(access))?;
+    list.set("X-Sheet-Sync", "1")?;
     list.set("X-Sheet-Guest", &access.guest)?;
     init.set_method("POST");
     init.set_headers(&list);
@@ -178,15 +209,15 @@ pub async fn post(access: &Access, url: &str, body: &[u8], limit: i32) -> Result
 }
 
 /// Follows `url` until its stream ends, and says why it did.
-pub async fn listen<T: DeserializeOwned>(access: &Access, url: &str, show: impl FnMut(Vec<T>) -> bool) -> Trouble {
+pub async fn listen<T: DeserializeOwned>(access: &Access, url: &str, show: impl FnMut(Vec<T>, StreamInfo) -> bool) -> Trouble {
     stream(&[("Authorization", &bearer(access)), ("X-Sheet-Guest", &access.guest)], url, show).await
 }
 
-pub async fn listen_public<T: DeserializeOwned>(url: &str, show: impl FnMut(Vec<T>) -> bool) -> Trouble {
-    stream(&[], url, show).await
+pub async fn listen_public<T: DeserializeOwned>(url: &str, mut show: impl FnMut(Vec<T>) -> bool) -> Trouble {
+    stream(&[], url, |updates, _| show(updates)).await
 }
 
-async fn stream<T: DeserializeOwned>(headers: &[(&str, &str)], url: &str, mut show: impl FnMut(Vec<T>) -> bool) -> Trouble {
+async fn stream<T: DeserializeOwned>(headers: &[(&str, &str)], url: &str, mut show: impl FnMut(Vec<T>, StreamInfo) -> bool) -> Trouble {
     let Ok(stop) = AbortController::new() else { return Trouble::Lost };
     let trouble = read(headers, url, &mut show, &stop).await.err().unwrap_or(Trouble::Lost);
     stop.abort();

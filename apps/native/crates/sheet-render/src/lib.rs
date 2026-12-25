@@ -4,10 +4,6 @@
 #![forbid(unsafe_code)]
 
 pub mod annotations;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod capture;
-#[cfg(target_arch = "wasm32")]
-#[path = "capture_web.rs"]
 pub mod capture;
 mod comparison;
 pub mod device;
@@ -32,14 +28,7 @@ use sheet_css::{Env, StyledTree};
 use sheet_layout::Layout;
 use sheet_model::{Document, Node, PageId};
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use capture::{CaptureError, CaptureOptions, Captured, ImageFormat, capture, thumbnail};
-#[cfg(not(target_arch = "wasm32"))]
-pub mod vector;
-#[cfg(target_arch = "wasm32")]
-pub use capture::{CaptureError, CaptureOptions, Captured, ImageFormat, capture};
-#[cfg(target_arch = "wasm32")]
-#[path = "vector_web.rs"]
 pub mod vector;
 pub use images::{AssetSource, Images, asset_ids_in};
 pub use paint::{DisplayLists, Media, MediaFrame, NoMedia, Paint, Skip, SvgPaintKind, content_bounds, icon_el, icon_el_in, shape_d, svg_paints};

@@ -26,6 +26,7 @@ mod library;
 mod pair;
 mod public;
 mod relay;
+mod snapshot;
 mod stream;
 #[cfg(test)]
 mod edit_tests;
@@ -224,11 +225,11 @@ impl Web {
     pub fn host(&self) -> &str { &self.state.host }
     pub fn probe(&self) -> &str { &self.state.probe }
 
-    /// The owner's accent id ("blue", "mono", …), which a browser starts with.
-    pub fn set_accent(&self, accent: &str) {
+    pub fn set_appearance(&self, accent: &str, language: &str) {
         let mut listed = lock(&self.state.library.0);
-        if listed.library.accent == accent { return; }
+        if listed.library.accent == accent && listed.library.language == language { return; }
         accent.clone_into(&mut listed.library.accent);
+        language.clone_into(&mut listed.library.language);
         listed.turn += 1;
         drop(listed);
         self.state.library.1.notify_all();
