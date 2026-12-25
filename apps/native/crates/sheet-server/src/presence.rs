@@ -147,11 +147,17 @@ struct Running {
     prior_at_ms: Option<i64>,
 }
 
+struct PendingUpload {
+    badge: Badge,
+    // Only uploads already in flight when a preview retires can carry its claims.
+    started_with_badge: bool,
+}
+
 #[derive(Default)]
 struct Room {
     badges: Vec<Badge>,
     // A keyed upload is activity only if it commits a new asset.
-    pending_uploads: HashMap<u64, Badge>,
+    pending_uploads: HashMap<u64, PendingUpload>,
     edits: Vec<Edit>,
     /// Calls that began and have not concluded, by session. A call's edits count as
     /// claims only while it is here: finishWork and disconnect drop it.
@@ -163,16 +169,21 @@ impl Room {
         self.badges.is_empty() && self.pending_uploads.is_empty()
     }
 
-    fn publish(&mut self, next: Badge) -> Option<i64> {
-        self.pending_uploads.retain(|&id, a| a.agent.session != next.agent.session || id > next.call);
+    fn publish(&mut self, next: Badge, carry_claims: bool) -> Option<i64> {
+        self.pending_uploads.retain(|&id, a| a.badge.agent.session != next.agent.session || id > next.call);
         let slot = self.badges.iter_mut().find(|a| a.agent.session == next.agent.session);
         let prior_at_ms = slot.as_ref().map(|a| a.at_ms);
-        if let Some(slot) = slot { *slot = next; } else { self.badges.push(next); }
+        if let Some(slot) = slot {
+            *slot = next;
+        } else {
+            if !carry_claims { self.edits.retain(|e| e.session != next.agent.session); }
+            self.badges.push(next);
+        }
         prior_at_ms
     }
 
     fn expire(&mut self, now: i64) {
-        self.pending_uploads.retain(|_, a| now - a.at_ms < IDLE_MS);
+        self.pending_uploads.retain(|_, a| now - a.badge.at_ms < IDLE_MS);
         self.badges.retain(|a| now - a.at_ms < IDLE_MS);
         self.edits.retain(|e| now - e.at_ms < CLAIM_MS);
         let badges = &self.badges;
@@ -188,13 +199,15 @@ impl Room {
     // until the last upload settles or the claims expire.
     fn clear_unowned_edits(&mut self, session: &str) {
         if self.edits.is_empty() { return; }
-        if !self.badges.iter().chain(self.pending_uploads.values()).any(|a| a.agent.session == session) {
+        if !self.badges.iter().any(|a| a.agent.session == session)
+            && !self.pending_uploads.values().any(|a| a.started_with_badge && a.badge.agent.session == session)
+        {
             self.edits.retain(|e| e.session != session);
         }
     }
 
     fn remove(&mut self, session: &str) {
-        self.pending_uploads.retain(|_, a| a.agent.session != session);
+        self.pending_uploads.retain(|_, a| a.badge.agent.session != session);
         self.retire_badge(session);
         self.running.retain(|_, run| run.session != session);
     }
@@ -345,9 +358,10 @@ impl Presence {
                 agent: agent.clone(), tool: tool.to_owned(), node_ids: nodes.to_vec(), at_ms: now, call, phase: Phase::Running, intent,
             });
             if keyed_upload {
-                room.pending_uploads.insert(call, next);
+                let started_with_badge = room.badges.iter().any(|a| a.agent.session == agent.session);
+                room.pending_uploads.insert(call, PendingUpload { badge: next, started_with_badge });
             } else {
-                let prior_at_ms = room.publish(next);
+                let prior_at_ms = room.publish(next, false);
                 room.running.insert(call, Running { session: agent.session.clone(), prior_at_ms });
             }
             call
@@ -389,14 +403,14 @@ impl Presence {
             };
             if let Some(mut upload) = room.pending_uploads.remove(&call) {
                 if !success || inactive {
-                    room.clear_unowned_edits(&upload.agent.session);
+                    room.clear_unowned_edits(&upload.badge.agent.session);
                     if room.empty() { map.remove(design); }
                     return (false, Vec::new());
                 }
-                let badge = Arc::make_mut(&mut upload);
+                let badge = Arc::make_mut(&mut upload.badge);
                 badge.phase = Phase::Complete;
                 badge.at_ms = now;
-                room.publish(upload);
+                room.publish(upload.badge, upload.started_with_badge);
                 return (true, Vec::new());
             }
             let Some(Running { session, prior_at_ms }) = room.running.remove(&call) else { return (false, Vec::new()) };
@@ -619,6 +633,25 @@ mod tests {
             } else {
                 assert!(warnings.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn unrelated_activity_cannot_revive_a_preview_claim_before_replay_settles() {
+        for keyed in [false, true] {
+            let presence = Presence::default();
+            let server = crate::Shared::new(Default::default(), presence.clone());
+            let agent = server.sessions.lock().unwrap().add("one", AgentKind::Codex);
+            let preview = presence.begin("d", &agent, "writeHtml", &[], None);
+            let upload = || server.begin_call(&agent, "d", "uploadAsset", &[], None, true).unwrap();
+            let replay = upload();
+            let edit = |revision| Some(Commit { revision, nodes: vec!["x".into()] });
+            presence.conclude("d", Some(preview), true, false, edit(1));
+            presence.finish_if_current("d", preview);
+            let new_call = if keyed { upload() } else { presence.begin("d", &agent, "listPages", &[], None) };
+            presence.complete("d", new_call, true);
+            presence.conclude("d", Some(replay), true, true, None);
+            assert!(presence.conclude("d", None, true, false, edit(2)).is_empty());
         }
     }
 
