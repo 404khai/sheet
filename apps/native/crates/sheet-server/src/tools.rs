@@ -57,7 +57,7 @@ fn check_write_args(name: &str, args: &Value) -> Result<(), ToolError> {
     if is_read_only(name) { return Ok(()) }
     let properties = &tool["inputSchema"]["properties"];
     let mut destinations = 0;
-    for key in ["expectedRevision", "dryRun", "idempotencyKey", "transactionId", "replaceId", "parentId", "pageId"] {
+    for key in ["expectedRevision", "dryRun", "checkOverflowIn", "idempotencyKey", "transactionId", "replaceId", "parentId", "pageId"] {
         let Some(value) = args.get(key) else { continue };
         if properties.get(key).is_none() {
             return Err(ToolError(format!("`{name}` does not support `{key}`. Check tools/list before retrying. Nothing was changed.")));
@@ -70,6 +70,9 @@ fn check_write_args(name: &str, args: &Value) -> Result<(), ToolError> {
             }
             "dryRun" if !value.is_boolean() => return Err(ToolError("Pass `dryRun` as true or false. Nothing was changed.".into())),
             "dryRun" => {}
+            "checkOverflowIn" if args["dryRun"] != true => {
+                return Err(ToolError("checkOverflowIn requires dryRun:true. Nothing was changed.".into()));
+            }
             _ => {
                 let id = str_arg(args, key)?;
                 if id.trim().is_empty() || key == "idempotencyKey" && id.chars().count() > 256 {
@@ -1184,7 +1187,13 @@ impl Call<'_> {
             return Err(ToolError("Use importComponent or linkComponentUsage to set source links. Restore records are reserved for undo.".into()));
         }
         if args.get("dryRun").and_then(Value::as_bool) == Some(true) {
-            let (summary, doc) = self.db.design_for_transaction(design, &tx)?;
+            let frame = discovery::optional_id(args, "checkOverflowIn")?;
+            let (summary, doc) = if frame.is_some() {
+                // A move-only repair may inspect a legacy tree too deep to lay out.
+                self.db.current_design(design)?
+            } else {
+                self.db.design_for_transaction(design, &tx)?
+            };
             let revision = summary.revision;
             let result = (*doc).clone().apply_indexed(&tx)
                 .map_err(|(operation, source)| sheet_db::DbError::Apply { design: design.into(), operation, source })?;
@@ -1193,6 +1202,9 @@ impl Call<'_> {
             let mut out = json!({ "applied": false, "dryRun": true, "valid": true, "checked": "syntax and document",
                 "expectedRevision": expected, "revision": revision, "fresh": expected == revision, "changedNodeIds": changed });
             crate::component_tools::override_effects(&tx, &doc, &result.document, &mut out);
+            if let Some(frame) = frame {
+                out["frameOverflow"] = self.frame_overflow(&doc, result.document, frame)?;
+            }
             return Ok(out);
         }
         let (applied, before) = self.apply_target(design, expected, &tx, None)?;

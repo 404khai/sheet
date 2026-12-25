@@ -71,7 +71,7 @@ share links, and create a hand-off link only when the person asks for one.
 
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
-| `applyWebTransaction` | `designId`, `expectedRevision`, `transaction` | `dryRun`, `verbose` |
+| `applyWebTransaction` | `designId`, `expectedRevision`, `transaction` | `dryRun`, `checkOverflowIn`, `verbose` |
 | `writeHtml` | `designId`, `html` | `parentId`, `pageId`, `replaceId`, `label`, `expectedRevision`, `idempotencyKey`, `cssScope`, `preview` |
 | `editLayer` | `designId`, `expectedRevision`, `nodeId`, `action` | `idempotencyKey`, `mapIds`, `targetId`, `position` |
 | `setText` | `designId`, `nodeId`, `text` | `expectedRevision`, `idempotencyKey` |
