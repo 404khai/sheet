@@ -615,6 +615,8 @@
   "Import Figma file": "Figmaファイルを読み込む",
   "Import Figma link": "Figmaリンクを読み込む",
   "Import HTML": "HTMLを読み込む",
+  "Import Sketch File": "Sketchファイルを読み込む",
+  "Import Sketch File…": "Sketchファイルを読み込む…",
   "Import HTML…": "HTMLを読み込む…",
   "Import a library and a second Figma file into this design first.": "先にライブラリと2つ目のFigmaファイルをこのデザインに読み込んでください。",
   "Imported {{0}} Figma files. {{1}} failed.": "{{0}}個のFigmaファイルを読み込みました。{{1}}個は失敗しました。",

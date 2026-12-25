@@ -18,6 +18,7 @@ mod code_clipboard;
 mod figma_import;
 mod files;
 mod paper_import;
+mod sketch_import;
 mod relink;
 mod component_props;
 mod comments;

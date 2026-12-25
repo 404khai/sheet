@@ -20,6 +20,7 @@ sheet-db = { workspace = true }
 sheet-icons = { workspace = true }
 sheet-kits = { workspace = true }
 sheet-figma = { workspace = true }
+sheet-sketch = { workspace = true }
 sheet-paper = { workspace = true }
 sheet-render = { workspace = true }
 sheet-shaders = { workspace = true }

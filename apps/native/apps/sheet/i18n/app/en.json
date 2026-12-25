@@ -615,6 +615,8 @@
   "Import Figma file": "Import Figma file",
   "Import Figma link": "Import Figma link",
   "Import HTML": "Import HTML",
+  "Import Sketch File": "Import Sketch File",
+  "Import Sketch File…": "Import Sketch File…",
   "Import HTML…": "Import HTML…",
   "Import a library and a second Figma file into this design first.": "Import a library and a second Figma file into this design first.",
   "Imported {{0}} Figma files. {{1}} failed.": "Imported {{0}} Figma files. {{1}} failed.",

@@ -615,6 +615,8 @@
   "Import Figma file": "Figma 파일 가져오기",
   "Import Figma link": "Figma 링크 가져오기",
   "Import HTML": "HTML 가져오기",
+  "Import Sketch File": "Sketch 파일 가져오기",
+  "Import Sketch File…": "Sketch 파일 가져오기…",
   "Import HTML…": "HTML 가져오기…",
   "Import a library and a second Figma file into this design first.": "먼저 이 디자인에 라이브러리와 두 번째 Figma 파일을 가져오세요.",
   "Imported {{0}} Figma files. {{1}} failed.": "Figma 파일 {{0}}개를 가져왔습니다. {{1}}개 실패.",
