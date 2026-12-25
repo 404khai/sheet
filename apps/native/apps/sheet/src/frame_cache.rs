@@ -186,6 +186,16 @@ pub(crate) fn clips(style: &ComputedStyle) -> bool {
     style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible
 }
 
+/// Whether glass at `rect` visibly picks up a frame painted before `root`. Past 2.5σ a blur
+/// carries under 1% of what it samples.
+fn shows_neighbor(paint: &Paint<'_>, root: usize, [x, y, w, h]: [f32; 4], blur: f32) -> bool {
+    let reach = 2.5 * blur;
+    paint.roots().iter().take_while(|&&other| other != root).any(|&other| {
+        let [left, top, right, bottom] = paint.layout.boxes[other].paint_bounds;
+        left < x + w + reach && right > x - reach && top < y + h + reach && bottom > y - reach
+    })
+}
+
 pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
     let b = &paint.layout.boxes[root];
     let style = &paint.styled.nodes[b.styled].style;
@@ -219,6 +229,7 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
                     let [bx, by, bw, bh] = b.rect;
                     if moved || !opaque_backdrop || [bx - rx, by - ry, (rx + rw) - (bx + bw), (ry + rh) - (by + bh)]
                         .into_iter().any(|inset| inset < fx.backdrop_blur)
+                        || shows_neighbor(paint, root, b.rect, fx.backdrop_blur)
                     {
                         return false;
                     }

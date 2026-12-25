@@ -320,7 +320,7 @@ fn near(p: &image::Rgba<u8>, want: [u8; 3]) -> bool {
 
 #[test]
 fn foreground_blur_cache_requires_children_to_fit_the_group() {
-    let cached = |content| {
+    let cached = |content, moving: bool| {
         let markup = format!("<main style='position:absolute;left:-1000px;width:100px;height:100px;filter:blur(4px)'>{content}</main>");
         let empty = Document::empty("blur", "Blur", 0.0);
         let plan = empty.import_html(&markup, sheet_model::html::Target::Append { parent: None }).unwrap();
@@ -330,11 +330,17 @@ fn foreground_blur_cache_requires_children_to_fit_the_group() {
         let frames = Frames::default();
         let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
         let root = layout.boxes[0].children[0];
-        paint.boxed(root, [0.0, 0.0], &|_| None).unwrap().vis_flags.cache()
+        let mut deepest = root;
+        while let Some(&child) = layout.boxes[deepest].children.first() { deepest = child; }
+        let moved = styled.nodes[layout.boxes[deepest].styled].node_id().filter(|_| moving);
+        paint.boxed(root, [0.0, 0.0], &|id| (Some(id) == moved).then(rune::el)).unwrap().vis_flags.cache()
     };
-    assert!(cached(""));
-    assert!(cached("<div style='position:absolute;left:10px;top:10px;width:20px;height:20px;background:red'></div>"));
-    assert!(!cached("<div style='position:absolute;left:1020px;top:10px;width:20px;height:20px;background:red'></div>"));
+    assert!(cached("", false));
+    assert!(cached("<div style='position:absolute;left:10px;top:10px;width:20px;height:20px;background:red'></div>", false));
+    assert!(!cached("<div style='position:absolute;left:1020px;top:10px;width:20px;height:20px;background:red'></div>", false));
+    let nested = "<div style='width:50px;height:50px'><div style='width:20px;height:20px;background:red'></div></div>";
+    assert!(cached(nested, false));
+    assert!(!cached(nested, true), "a layer that moves or fades in must not freeze in the texture");
 }
 
 #[test]

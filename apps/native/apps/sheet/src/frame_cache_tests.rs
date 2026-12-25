@@ -60,6 +60,27 @@ fn backdrop_moved_by_a_transform_stays_live() {
 }
 
 #[test]
+fn glass_that_picks_up_a_frame_beside_it_stays_live() {
+    let glass = "<main style='position:absolute;left:400px;top:0;width:360px;height:230px;overflow:hidden;background:#d8e4f8'>\
+        <aside style='position:absolute;left:24px;top:35px;width:305px;height:172px;backdrop-filter:blur(16px)'>Glass</aside></main>";
+    let beside = |left, top| format!("<section style='position:absolute;left:{left}px;top:{top}px;width:360px;height:230px;background:#111'></section>");
+    let cached = |html: String, n: usize| {
+        let empty = Document::empty("beside", "Beside", 0.0);
+        let plan = empty.import_html(&html, Target::Append { parent: None }).unwrap();
+        let doc = empty.apply(&Transaction::new("Frames", plan.operations)).unwrap().document;
+        let images = Images::default();
+        let (styled, layout) = sheet_render::lay_out(&doc, &None, &images);
+        let frames = sheet_render::Frames::default();
+        let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images: &images, media: &frames, skip: None, scale: 1.0 };
+        eligible(&paint, layout.boxes[0].children[n])
+    };
+    assert!(cached(format!("{}{glass}", beside(20, 0)), 1), "a 20px gap is out of its sight");
+    assert!(!cached(format!("{}{glass}", beside(40, 0)), 1), "a frame touching it shows through the glass");
+    assert!(!cached(format!("{}{glass}", beside(400, 0)), 1), "so does one underneath");
+    assert!(cached(format!("{glass}{}", beside(40, 0)), 0), "a frame painted later is not behind the glass");
+}
+
+#[test]
 fn layers_that_blend_with_the_canvas_stay_live() {
     let glass = "<aside style='margin:16px;width:305px;height:172px;backdrop-filter:blur(16px)'>Glass</aside>";
     assert!(!fixture("background:#d8e4f8;mix-blend-mode:multiply", glass, false));
