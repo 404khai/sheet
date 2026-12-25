@@ -832,6 +832,9 @@ impl Call<'_> {
                 if !matches!(format, "html" | "png" | "jpg" | "webp" | "svg" | "pdf" | "json" | "tsx" | "jsx" | "effect-ui") {
                     return Err(ToolError(format!("`format` must be html, tsx, jsx, effect-ui, png, jpg, webp, svg, pdf or json, not \"{format}\". Nothing was exported.")));
                 }
+                if args.get("rootIds").is_some() && (format != "pdf" || args.get("rootId").is_some()) {
+                    return Err(ToolError("Use rootIds only for PDF and omit rootId.".into()));
+                }
                 let tailwind = match opt_str(args, "styling").unwrap_or("css") {
                     "css" => false,
                     "tailwind" => true,
@@ -866,6 +869,8 @@ impl Call<'_> {
                         let view = crate::screenshots::View::from_args(args);
                         if format == "svg" {
                             ("image/svg+xml", view.svg(db, document, &mut meta)?, None)
+                        } else if let Some(roots) = args.get("rootIds") {
+                            ("application/pdf", view.pdf_pages(db, document, roots, target.is_none(), &mut meta)?, None)
                         } else {
                             ("application/pdf", view.pdf(db, document, &mut meta)?, None)
                         }

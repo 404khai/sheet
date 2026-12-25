@@ -6,8 +6,7 @@
 //! equivalent; they are drawn as their still frame or skipped, and [`VectorExport::notes`]
 //! says which.
 //!
-//! The PDF is one page holding the capture as a JPEG at the chosen scale: exact pixels, no
-//! editable vectors.
+//! Each PDF page holds one JPEG capture at the chosen scale, with no editable vectors.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -103,16 +102,19 @@ pub fn pdf(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<Vec<u8>, Cap
 
 /// Wrap a JPEG capture, letting callers keep diagnostics from the same draw.
 pub fn pdf_from_jpeg(shot: &crate::Captured, pixel_ratio: f32) -> Vec<u8> {
-    let ratio = pixel_ratio.clamp(1.0, 3.0);
-    let (pw, ph) = (shot.width as f32 / ratio * 0.75, shot.height as f32 / ratio * 0.75);
-    jpeg_pdf(&shot.bytes, shot.width, shot.height, pw, ph)
+    pdf_from_jpegs(std::slice::from_ref(shot), pixel_ratio)
 }
 
-/// A minimal PDF 1.4 file: one page of `pw`×`ph` points showing a `w`×`h` JPEG.
-fn jpeg_pdf(jpeg: &[u8], w: u32, h: u32, pw: f32, ph: f32) -> Vec<u8> {
-    let content = format!("q {} 0 0 {} 0 0 cm /Im0 Do Q", num(pw), num(ph));
-    let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
-    let mut offsets = Vec::new();
+/// Wrap a nonempty slice of JPEG captures in order. Each page uses its own dimensions
+/// at 0.75 points per CSS pixel. Callers bound the total capture size.
+pub fn pdf_from_jpegs(shots: &[crate::Captured], pixel_ratio: f32) -> Vec<u8> {
+    let ratio = pixel_ratio.clamp(1.0, 3.0);
+    let count = shots.len();
+    // Reserve room for the page dictionaries and xref to avoid growing a large JPEG buffer.
+    let image_bytes: usize = shots.iter().map(|shot| shot.bytes.len()).sum();
+    let mut out = Vec::with_capacity(image_bytes + 512 + 640 * count);
+    out.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+    let mut offsets = Vec::with_capacity(2 + 3 * count);
     let mut object = |out: &mut Vec<u8>, head: String, stream: Option<&[u8]>| {
         offsets.push(out.len());
         out.extend_from_slice(head.as_bytes());
@@ -124,18 +126,29 @@ fn jpeg_pdf(jpeg: &[u8], w: u32, h: u32, pw: f32, ph: f32) -> Vec<u8> {
         out.extend_from_slice(b"\nendobj\n");
     };
     object(&mut out, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\n".into(), None);
-    object(&mut out, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n".into(), None);
-    object(
-        &mut out,
-        format!("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\n", num(pw), num(ph)),
-        None,
-    );
-    object(
-        &mut out,
-        format!("4 0 obj\n<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\n", jpeg.len()),
-        Some(jpeg),
-    );
-    object(&mut out, format!("5 0 obj\n<< /Length {} >>\n", content.len()), Some(content.as_bytes()));
+    // After the catalog and page tree, each page owns three consecutive objects.
+    let page_id = |i: usize| 3 + 3 * i;
+    let kids = (0..count).map(|i| format!("{} 0 R", page_id(i))).collect::<Vec<_>>().join(" ");
+    object(&mut out, format!("2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {count} >>\n"), None);
+    for (i, shot) in shots.iter().enumerate() {
+        let page = page_id(i);
+        let (image, contents) = (page + 1, page + 2);
+        let (w, h) = (shot.width, shot.height);
+        let pw = num(w as f32 / ratio * 0.75);
+        let ph = num(h as f32 / ratio * 0.75);
+        let content = format!("q {pw} 0 0 {ph} 0 0 cm /Im0 Do Q");
+        object(
+            &mut out,
+            format!("{page} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw} {ph}] /Resources << /XObject << /Im0 {image} 0 R >> >> /Contents {contents} 0 R >>\n"),
+            None,
+        );
+        object(
+            &mut out,
+            format!("{image} 0 obj\n<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\n", shot.bytes.len()),
+            Some(&shot.bytes),
+        );
+        object(&mut out, format!("{contents} 0 obj\n<< /Length {} >>\n", content.len()), Some(content.as_bytes()));
+    }
     let xref = out.len();
     let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1);
     for o in &offsets {
@@ -659,4 +672,60 @@ fn xml(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod pdf_tests {
+    use super::*;
+
+    fn jpeg(width: u32, height: u32) -> crate::Captured {
+        let format = ImageFormat::Jpeg;
+        let pixels = vec![255; (width * height * 4) as usize];
+        let bytes = encode(&pixels, width, height, format).unwrap();
+        crate::Captured { bytes, width, height, format, approximate: false }
+    }
+
+    #[test]
+    fn single_page_keeps_the_capture_scale_and_object_numbers() {
+        let shot = jpeg(16, 8);
+        let pdf = pdf_from_jpeg(&shot, 4.0);
+        assert_eq!(pdf, pdf_from_jpegs(&[shot], 3.0));
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Kids [3 0 R] /Count 1"));
+        assert!(text.contains("/MediaBox [0 0 4 2]"));
+        assert!(text.contains("/Im0 4 0 R >> >> /Contents 5 0 R"));
+        assert!(text.contains("xref\n0 6\n"));
+    }
+
+    #[test]
+    fn pages_link_to_their_own_images_and_contents_at_the_recorded_offsets() {
+        let shots = [jpeg(12, 8), jpeg(8, 16)];
+        let pdf = pdf_from_jpegs(&shots, 2.0);
+        let text = String::from_utf8_lossy(&pdf);
+        let xref: usize = text.lines().rev().nth(1).unwrap().parse().unwrap();
+        let mut lines = std::str::from_utf8(&pdf[xref..]).unwrap().lines();
+        assert_eq!(lines.next(), Some("xref"));
+        assert_eq!(lines.next(), Some("0 9"));
+        assert_eq!(lines.next(), Some("0000000000 65535 f "));
+        let mut offsets = vec![0];
+        for id in 1..=8 {
+            let offset: usize = lines.next().unwrap()[..10].parse().unwrap();
+            assert!(pdf[offset..].starts_with(format!("{id} 0 obj\n").as_bytes()));
+            offsets.push(offset);
+        }
+        offsets.push(xref);
+        assert_eq!(lines.next(), Some("trailer"));
+        assert_eq!(lines.next(), Some("<< /Size 9 /Root 1 0 R >>"));
+        let object = |id: usize| &pdf[offsets[id]..offsets[id + 1]];
+        assert!(std::str::from_utf8(object(2)).unwrap().contains("/Kids [3 0 R 6 0 R] /Count 2"));
+        for (page, shot, w, h) in [(3, &shots[0], "4.5", "3"), (6, &shots[1], "3", "6")] {
+            let dict = std::str::from_utf8(object(page)).unwrap();
+            assert!(dict.contains(&format!("/MediaBox [0 0 {w} {h}]")));
+            assert!(dict.contains(&format!("/Im0 {} 0 R >> >> /Contents {} 0 R", page + 1, page + 2)));
+            let image = object(page + 1);
+            assert!(image.windows(shot.bytes.len()).any(|window| window == shot.bytes));
+            let content = std::str::from_utf8(object(page + 2)).unwrap();
+            assert!(content.contains(&format!("q {w} 0 0 {h} 0 0 cm /Im0 Do Q")));
+        }
+    }
 }

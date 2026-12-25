@@ -19,6 +19,7 @@ pub struct PreviewOptions {
     region: Option<[f32; 4]>,
     preserve_alpha: bool,
     check_nested_svg: bool,
+    pdf_pixel_budget: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -218,12 +219,17 @@ impl PreviewOptions {
     /// Full-size capture with the same layer transparency as `capture`, plus
     /// diagnostics from the frame that produced the exported bytes.
     pub fn for_export() -> Self {
-        Self { scale: 1., max_pixels: None, region: None, preserve_alpha: true, check_nested_svg: false }
+        Self { scale: 1., max_pixels: None, region: None, preserve_alpha: true, check_nested_svg: false, pdf_pixel_budget: None }
     }
 
     /// Report nested SVG images whose presence in a flattened PDF cannot be verified.
     pub fn for_pdf() -> Self {
         Self { check_nested_svg: true, ..Self::for_export() }
+    }
+
+    /// Refuse an oversized page before drawing, without reducing its resolution.
+    pub fn for_pdf_page(remaining_pixels: u64) -> Self {
+        Self { pdf_pixel_budget: Some(remaining_pixels), ..Self::for_pdf() }
     }
 
     pub fn new(scale: f32, max_pixels: Option<u32>, region: Option<[f32; 4]>) -> Result<Self, CaptureError> {
@@ -236,7 +242,7 @@ impl PreviewOptions {
         if region.is_some_and(|r| r.iter().any(|n| !n.is_finite()) || r[2] <= 0. || r[3] <= 0.) {
             return Err(CaptureError::InvalidPreview("Use finite region coordinates and positive width and height in CSS pixels."));
         }
-        Ok(Self { scale, max_pixels, region, preserve_alpha: false, check_nested_svg: false })
+        Ok(Self { scale, max_pixels, region, preserve_alpha: false, check_nested_svg: false, pdf_pixel_budget: None })
     }
 
     fn fit(self, width: f32, height: f32, ratio: f32) -> Result<([f32; 4], f32), CaptureError> {
@@ -247,6 +253,12 @@ impl PreviewOptions {
                 .ok_or(CaptureError::InvalidPreview("Pass a positive region overlapping the root, in CSS pixels from its top left."))?,
         };
         let mut scale = self.scale * ratio.clamp(1., 3.);
+        if let Some(limit) = self.pdf_pixel_budget {
+            let pixels = |n: f32| ((n * scale).ceil() as u32).max(1) as u64;
+            if pixels(region[2]) * pixels(region[3]) > limit {
+                return Err(CaptureError::InvalidPreview("PDF pixel budget exceeded. Use fewer pages or a lower pixelRatio."));
+            }
+        }
         if let Some(limit) = self.max_pixels {
             let fits = |k: f32| {
                 let pixels = |n: f32| ((n * k).ceil() as u32).max(1);
@@ -413,4 +425,10 @@ mod tests {
         let (_, empty) = crate::Images::painted(|| ());
         assert!(empty.is_empty());
     }
+}
+
+#[test]
+fn pdf_page_budget_checks_rounded_pixels_without_downscaling() {
+    assert_eq!(PreviewOptions::for_pdf_page(110).fit(5.1, 5., 2.).unwrap().1, 2.);
+    assert!(PreviewOptions::for_pdf_page(109).fit(5.1, 5., 2.).is_err());
 }

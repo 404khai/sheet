@@ -78,6 +78,56 @@ impl View {
         Ok(sheet_render::vector::pdf_from_jpeg(&shot, self.ratio))
     }
 
+    pub fn pdf_pages(&self, db: &Db, doc: Arc<Document>, roots: &Value, inline: bool, meta: &mut Value) -> Result<Vec<u8>, ToolError> {
+        let roots = roots.as_array().filter(|ids| (1..=32).contains(&ids.len()))
+            .ok_or("Pass 1 to 32 entries in rootIds. Use null for Page 1.")?;
+        let mut views = Vec::with_capacity(roots.len());
+        for (i, root) in roots.iter().enumerate() {
+            let root = match root {
+                Value::Null => None,
+                Value::String(id) if !id.trim().is_empty() && doc.nodes.contains_key(id) => Some(id.clone()),
+                _ => return Err(ToolError(format!("Invalid rootIds entry for PDF page {}. Pass an existing layer ID or null for Page 1.", i + 1))),
+            };
+            views.push(Self { root, ..self.clone() });
+        }
+
+        let images = design_images(db, &doc);
+        let mut remaining = 64_000_000_u64;
+        let limit = if inline { 8 } else { 64 } * 1024 * 1024;
+        let too_large = if inline {
+            "PDF exceeds 8 MiB inline. Pass an absolute path or export fewer pages."
+        } else {
+            "PDF exceeds 64 MiB. Use fewer pages or a lower pixelRatio."
+        };
+        let mut bytes = 0;
+        let mut pages = Vec::with_capacity(views.len());
+        let mut shots = Vec::with_capacity(views.len());
+        let mut skipped = Vec::new();
+        let mut complete = true;
+        for (i, view) in views.iter().enumerate() {
+            let shot = preview(doc.clone(), &view.options(ImageFormat::Jpeg, &images), PreviewOptions::for_pdf_page(remaining))
+                .map_err(|e| ToolError(format!("PDF page {}: {e}", i + 1)))?;
+            let (w, h) = (shot.image.width, shot.image.height);
+            remaining -= u64::from(w) * u64::from(h);
+            bytes += shot.image.bytes.len();
+            if bytes > limit { return Err(ToolError(too_large.into())); }
+            let mut page = json!({"page": i + 1, "rootId": view.root, "width": w, "height": h});
+            add_diagnostics(&mut page, &shot);
+            complete &= page["complete"] == true;
+            if let Some(items) = page["skippedImages"].as_array() { skipped.extend(items.iter().cloned()); }
+            if let Some(note) = page.get("limitation") { meta["limitation"] = note.clone(); }
+            pages.push(page);
+            shots.push(shot.image);
+        }
+        let pdf = sheet_render::vector::pdf_from_jpegs(&shots, self.ratio);
+        if pdf.len() > limit { return Err(ToolError(too_large.into())); }
+        meta["pageCount"] = json!(pages.len());
+        meta["pages"] = Value::Array(pages);
+        meta["complete"] = json!(complete);
+        meta["skippedImages"] = Value::Array(skipped);
+        Ok(pdf)
+    }
+
     pub fn export(&self, db: &Db, doc: Arc<Document>, format: ImageFormat, meta: &mut Value) -> Result<Captured, ToolError> {
         let images = design_images(db, &doc);
         let shot = preview(doc, &self.options(format, &images), PreviewOptions::for_export())?;
