@@ -3384,6 +3384,7 @@ dependencies = [
 name = "sheet-server"
 version = "1.0.5"
 dependencies = [
+ "base64 0.22.1",
  "boa_engine",
  "flate2",
  "getrandom 0.2.17",

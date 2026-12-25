@@ -5,10 +5,12 @@
 1. Use `listAssets { designId }` for this design's uploads plus shared assets.
    Omitting `designId` lists the whole library; only do that when requested.
    Use the returned `url` (`/api/asset/<id>`) rather than guessing a filename.
-2. If an image isn't available, Sheet has no MCP upload tool. The designer
-   can drop it onto the canvas or add it through the Assets tab. Recheck the
-   library and tree before placing it to avoid duplicates. Each upload
-   belongs to a design.
+2. If needed, call `uploadAsset` with the target `designId`, a display `name`
+   and raw standard base64 `data` from an authorised image. Use a still PNG,
+   JPEG or WebP up to 5 MiB, 8192px per side and 16 million pixels. Never send
+   a path or URL. Uploading creates a new asset without placing it or changing
+   the canvas revision. Check `listAssets` before retrying a lost response.
+   Use the returned `url` in `writeHtml`. For larger files use the Assets tab.
 3. For an `img`, set `alt`, reserve dimensions and choose `object-fit:cover`
    for an intentional crop or `contain` when the whole object must survive.
    Check the actual pixels. A valid box doesn't mean the intended image loaded.

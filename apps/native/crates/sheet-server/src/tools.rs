@@ -1056,6 +1056,7 @@ impl Call<'_> {
                 self.presence.finish(design, &self.agent.session);
                 Ok(json!({ "designId": design, "finished": true }))
             }
+            "uploadAsset" => crate::upload::upload(db, args),
             "listAssets" => Ok(Value::Array(
                 db.assets(opt_str(args, "designId").map_or(sheet_db::AssetScope::All, sheet_db::AssetScope::Design))?.into_iter().map(|(id, name, media, size)| json!({ "id": id, "name": name, "mediaType": media, "size": size, "url": format!("/api/asset/{id}") })).collect(),
             )),
