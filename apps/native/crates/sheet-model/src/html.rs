@@ -79,6 +79,29 @@ pub(crate) enum Raw {
 pub const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
 const DROPPED: [&str; 6] = ["script", "noscript", "template", "iframe", "object", "title"];
 
+/// Start tags that end an open `<p>`: HTML Standard 13.1.2.4 lets `</p>` be omitted before these.
+const P_CLOSERS: [&str; 32] = [
+    "address", "article", "aside", "blockquote", "details", "dialog", "div", "dl", "fieldset",
+    "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
+    "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "table", "ul",
+];
+
+/// Whether `next` ends `open` under the HTML Standard's optional end-tag rules (13.1.2.4) and
+/// the start-tag handlers that imply the same ends.
+fn implies_end_tag(open: &str, next: &str) -> bool {
+    match open {
+        "p" => P_CLOSERS.contains(&next) || matches!(next, "li" | "dt" | "dd"),
+        "li" => next == "li",
+        "dt" | "dd" => matches!(next, "dt" | "dd"),
+        "option" => matches!(next, "option" | "optgroup"),
+        "optgroup" => next == "optgroup",
+        "thead" | "tbody" => matches!(next, "tbody" | "tfoot"),
+        "tr" => next == "tr",
+        "td" | "th" => matches!(next, "td" | "th"),
+        _ => false,
+    }
+}
+
 fn expand_icon(attrs: &mut Vec<(String, String)>, children: &mut Vec<Raw>, resolve: IconResolver, remaining: &mut usize) -> Result<(), String> {
     if !children.iter().all(|c| matches!(c, Raw::Text(t) if t.trim().is_empty())) {
         return Err("Use an empty <sheet-icon name='search'/>. Place labels beside it. Nothing was imported.".into());
@@ -285,6 +308,13 @@ fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>) ->
         }
         if stack.len() > MAX_ELEMENT_DEPTH {
             return Err(format!("The markup exceeds {MAX_ELEMENT_DEPTH} nested elements. Flatten the wrappers and try again. Nothing was imported."));
+        }
+        if let Some(at) = stack.iter().rposition(|(open, _, _)| implies_end_tag(&open.to_ascii_lowercase(), &low)) {
+            while stack.len() > at {
+                if let Some((tag, attrs, children)) = stack.pop() {
+                    push(&mut stack, Raw::El { tag, attrs, children })?;
+                }
+            }
         }
         if self_closing || VOID.contains(&low.as_str()) {
             push(&mut stack, Raw::El { tag, attrs, children: Vec::new() })?;

@@ -1862,6 +1862,31 @@ fn markup_and_style_blocks_become_nodes_and_rules() {
 }
 
 #[test]
+fn moni73_import_closes_optional_end_tags() {
+    let import = |html: &str| {
+        let empty = Document::empty("d", "D", 0.0);
+        let plan = empty.import_html(html, crate::html::Target::Append { parent: None }).expect("import");
+        empty.apply(&Transaction::new("Import", plan.operations)).expect("apply").document
+    };
+    let tags = |doc: &Document, id: &str| -> Vec<String> {
+        doc.index().children(id).into_iter().filter_map(|id| doc.element(&id).map(|e| e.tag.clone())).collect()
+    };
+    let doc = import("<div><p>One<p>Two<ul><li>a<li>b</ul></div>");
+    let block = doc.ordered_roots()[0].clone();
+    assert_eq!(tags(&doc, &block), ["p", "p", "ul"], "block children are {:?}", tags(&doc, &block));
+    let list = doc.index().children(&block)[2].clone();
+    assert_eq!(tags(&doc, &list), ["li", "li"], "list items are {:?}", tags(&doc, &list));
+    let doc = import("<dl><dt>a<dd>b<dt>c</dl><select><option>x<option>y</select><table><tr><td>1<td>2<tr><td>3</table>");
+    let roots = doc.ordered_roots();
+    assert_eq!(tags(&doc, &roots[0]), ["dt", "dd", "dt"]);
+    assert_eq!(tags(&doc, &roots[1]), ["option", "option"]);
+    let index = doc.index();
+    let rows = index.children(&roots[2]);
+    assert_eq!(tags(&doc, &rows[0]), ["td", "td"]);
+    assert_eq!(tags(&doc, &rows[1]), ["td"]);
+}
+
+#[test]
 fn a_pre_keeps_its_line_breaks_indentation_and_blank_lines() {
     let empty = Document::empty("d", "Pre", 0.0);
     let html = "<pre>a\n  b\n\nc</pre><p>one\n  two</p><pre>\nlead</pre><pre>a\n<span>  b</span></pre>";
