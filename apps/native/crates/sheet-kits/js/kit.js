@@ -103,7 +103,7 @@ const components = (exports) => Object.entries(exports).filter(([k, v]) => /^[A-
 
 /// The tree `el` draws, with classes split out and parents linked.
 function draw(el, { mark = false } = {}) {
-  React.resetIds(); run.menu = false;
+  React.resetIds(); run.menu = false; run.ids = 0;
   let uses = 0;
   const locals = {};
   const hooks = {
@@ -134,6 +134,11 @@ function draw(el, { mark = false } = {}) {
   const roots = React.render(el, hooks);
   const link = (e, parent) => {
     e.classes = (e.attrs.class ?? '').split(/\s+/).filter(Boolean);
+    // Menus light up the item under the pointer through focus or an attribute of their own.
+    if (/^(option|menuitem)/.test(e.attrs.role ?? '')) for (const c of [...e.classes]) {
+      const lit = c.replace(/^(focus|data-highlighted|data-\[highlighted\]|data-\[selected='?true'?\]|aria-selected):/, 'hover:');
+      if (lit !== c && !e.classes.includes(lit)) e.classes.push(lit);
+    }
     e.parent = parent;
     // Text that came through a slot keeps the mark on its parent.
     e.children = e.children.map((c) => (typeof c !== 'string' && c.text !== undefined ? ((e.texts ??= new Set()).add(c.slot), c.text) : c));
@@ -150,9 +155,9 @@ function draw(el, { mark = false } = {}) {
 
 /// Draws something else in the middle of a drawing, and leaves that one as it was.
 const aside = (f) => {
-  const { open, menu } = run;
+  const { open, menu, ids } = run;
   run.open = false;
-  try { return React.apart(f); } finally { run.open = open; run.menu = menu; }
+  try { return React.apart(f); } finally { run.open = open; run.menu = menu; run.ids = ids; }
 };
 
 const elements = (e) => e.children.filter((c) => typeof c !== 'string');
@@ -258,7 +263,7 @@ function makeAtom(type, file, name) {
         const [r] = aside(() => draw(h(type, { ...combo, ...(Object.keys(texts).length ? { placeholder: PROBE, value: PROBE } : {}) }, ...(slots ? [PROBE] : []))));
         walk(r, (e) => { if (e.children.includes(PROBE)) { e.holds = true; e.children = e.children.filter((c) => c !== PROBE); } });
         r.holdsLive = slots === 1; walk(r, (e) => { e.holdsLive = slots === 1; });
-        state.styles.apply([r]);
+        state.styles.both([r]);
         this.drawn.set(key, r);
       }
       return this.drawn.get(key);
@@ -297,7 +302,7 @@ function when(atom, set) {
 }
 
 function writeAtom(atom, slug) {
-  const css = [], late = [], used = new Set();
+  const css = [], late = [], used = new Set(), motion = new Map();
   const trees = atom.combos.map((c) => [c, atom.look(c)]);
   const unique = (n) => { let k = n; for (let i = 2; used.has(k); i++) k = `${n}-${i}`; used.add(k); return k; };
   const rules = (list, name, map) => {
@@ -331,8 +336,9 @@ function writeAtom(atom, slug) {
     const wears = new Map();
     const wear = (set) => { const c = classFor(name, set, here); wears.set(c.cls, c.cond); return c.cls; };
     for (const g of rules(list, name, (e) => e.base)) css.push(`.${wear(g.set)} {\n${text(g.decls)}\n}`);
-    const states = new Set(list.flatMap(([, e]) => e.states.map((s) => s.selector)));
-    for (const s of [...states].sort((a, b) => a.includes(':') - b.includes(':'))) for (const g of rules(list, name, (e) => e.states.find((x) => x.selector === s)?.decls ?? {})) late.push(`${s.replaceAll('&', `.${wear(g.set)}`)} {\n${text(g.decls)}\n}`);
+    const states = new Set(list.flatMap(([, e]) => e.states.map((s) => s.selector)).filter((s) => !s.startsWith('@')));
+    for (const [, e] of list) for (const s of e.states) if (s.selector.startsWith('@')) { const [, name, at] = /^@keyframes (\S+) (.+)$/.exec(s.selector); (motion.get(name) ?? motion.set(name, new Map()).get(name)).set(at, s.decls); }
+    for (const s of [...states].sort((a, b) => flips(a) - flips(b) || a.includes(':') - b.includes(':'))) for (const g of rules(list, name, (e) => e.states.find((x) => x.selector === s)?.decls ?? {})) late.push(`${s.replaceAll('&', `.${wear(g.set)}`)} {\n${text(g.decls)}\n}`);
     const reach = new Set(list.flatMap(([, e]) => (e.reach ?? []).map((s) => s.selector)));
     for (const s of reach) for (const g of rules(list, name, (e) => Object.assign({}, ...e.reach.filter((x) => x.selector === s).map((x) => x.decls)))) late.push(`${s.replaceAll('&', `.${wear(g.set)}`)} {\n${text(g.decls)}\n}`);
     const always = [...wears].filter(([, c]) => !c).map(([n]) => n), some = [...wears].filter(([, c]) => c);
@@ -377,9 +383,12 @@ function writeAtom(atom, slug) {
   const types = [...atom.axes.map((a) => `  ${a.name}?: ${typeof a.value === 'boolean' ? 'boolean' : a.options.map(str).join(' | ')}`), ...Object.keys(atom.texts).map((k) => `  ${k}?: string`)];
   if (atom.slot) { args.push(`children = ${fragment((atom.worded ? null : atom.fallback) ?? [words(atom.symbol)])}`); types.push('  children?: React.ReactNode'); }
   const code = types.length ? `type ${atom.symbol}Props = {\n${types.join('\n')}\n}\n\nexport function ${atom.symbol}({ ${args.join(', ')} }: ${atom.symbol}Props) {\n  return (\n${body}\n  )\n}\n` : `export function ${atom.symbol}() {\n  return (\n${body}\n  )\n}\n`;
-  return { code, css: [...css, ...late].join('\n') };
+  const frames = [...motion].map(([name, steps]) => `@keyframes ${name} {\n${[...steps].map(([at, d]) => `${at} {\n${text(d)}\n}`).join('\n')}\n}`);
+  return { code, css: [...css, ...late, ...frames].join('\n') };
 }
 
+/// Whether a state is one that a press leaves behind. Those come last, over hover.
+const flips = (selector) => /\[data-(state|placeholder)/.test(selector);
 const wrap = (s) => (/\|\||&&/.test(s) ? `(${s})` : s);
 const attr = (v) => (/["\\&<>{}\n]/.test(v) ? `{${str(v)}}` : `"${v}"`);
 const camel = (k) => (k.startsWith('--') ? str(k) : k.startsWith('-') ? str(k) : k.replace(/-(\w)/g, (_, c) => c.toUpperCase()));
@@ -396,9 +405,13 @@ function fragment(nodes) {
   return `<>${nodes.map(one).join('')}</>`;
 }
 
+/// What Play reads to work a control: its state, what it opens, and where that goes.
+const WIRES = /^(id|aria-controls|data-state|data-placeholder|data-type|data-side|data-align|cmdk-(input|list|group|item))$/;
+const STATES = /^(open|closed|checked|unchecked|on|off|active|inactive)$/;
 const cleanAttrs = (e) => {
   const out = {};
   for (const [k, v] of Object.entries(e.attrs)) {
+    if (WIRES.test(k) && (k !== 'id' || e.panel) && (k !== 'aria-controls' || v.startsWith('ui-')) && (k !== 'data-state' || STATES.test(v))) { out[k] = v; continue; }
     if (/^(class|id|for|xmlns|name|value|type|for|data-.*|cmdk-.*|aria-(controls|labelledby|describedby|haspopup|owns|activedescendant))$/.test(k) && !(k === 'value' && /^(input|textarea|progress)$/.test(e.tag)) && !(k === 'type' && e.tag === 'input')) continue;
     if (k === 'src' && !/^(https:|data:image)/.test(v)) continue;
     if (k === 'href' && !e.svg) { out[k] = '#'; continue; }
@@ -456,7 +469,9 @@ function layers(roots, linked) {
         state.touched?.add(atom);
         if (kids?.length && kids.every((k) => k.t === 'text')) atom.worded = true;
         if (kids?.some((k) => k.t === 'el') && !atom.fallback && !kids.some(function hard(k) { return k.t === 'use' || k.states?.length || k.children?.some(hard); })) atom.fallback = kids;
-        return { t: 'use', symbol: atom.symbol, item: atom.item, own: !!atom.file.own, props: set, styles: collapse(styles), children: kids };
+        // A component that opens something says so on its own layer.
+        const plain = cleanAttrs(look), wired = Object.fromEntries(Object.entries(cleanAttrs(e)).filter(([k, v]) => (WIRES.test(k) || k === 'role' || k === 'aria-expanded') && plain[k] !== v));
+        return { t: 'use', symbol: atom.symbol, item: atom.item, own: !!atom.file.own, attrs: wired, props: set, styles: collapse(styles), children: kids };
       }
     }
     const slot = slotOf(e);
@@ -469,11 +484,11 @@ function layers(roots, linked) {
 function compose(el, { open = false, linked = true, loose = true } = {}) {
   run.open = open;
   const roots = draw(el, { mark: linked });
-  state.styles.apply(roots.filter((r) => typeof r !== 'string'), {});
+  state.styles.both(roots.filter((r) => typeof r !== 'string'));
   const seen = roots.filter((r) => (typeof r === 'string' ? r.trim() : !gone(r)));
-  if (!seen.length) return [];
+  if (!seen.some((r) => typeof r === 'string' || !shut(r))) return [];
   for (const r of seen) if (typeof r !== 'string') {
-    if (loose) {
+    if (loose && !shut(r)) {
       if (r.base['max-width'] === 'max-content') { delete r.base['max-width']; r.base.width = 'max-content'; }
       delete r.base.flex; delete r.base['flex-grow']; delete r.base['align-self'];
       if (/^\d+(\.\d+)?(%|vw)$/.test(r.base.width ?? '') || (r.base.width === undefined && r.base['max-width'] && /^\d/.test(r.base['max-width']) && !/inline/.test(r.base.display ?? ''))) r.base.width = /^\d+(\.\d+)?px$/.test(r.base['max-width'] ?? '') && parseFloat(r.base['max-width']) <= 1200 ? r.base['max-width'] : '360px';
@@ -485,12 +500,14 @@ function compose(el, { open = false, linked = true, loose = true } = {}) {
     }
     r.base.color ??= 'var(--foreground)';
     r.base['line-height'] ??= '1.5';
+    for (const s of r.states) if (s.decls.color === 'inherit') s.decls.color = 'var(--foreground)';
   }
   return layers(seen, linked);
 }
-const gone = (e) => e.base.display === 'none' || (e.children.length === 0 && !Object.keys(e.base).length) || (/^(1px)$/.test(e.base.width ?? '') && e.base.height === '1px');
+const shut = (e) => 'hidden' in e.attrs;
+const gone = (e) => shut(e) ? !e.panel : e.base.display === 'none' || (e.children.length === 0 && !Object.keys(e.base).length) || (/^(1px)$/.test(e.base.width ?? '') && e.base.height === '1px');
 
-const shows = (nodes) => nodes.some((n) => (n.t === 'text' ? n.text.trim() : n.t === 'use' || n.svg || /^(img|input|textarea|hr)$/.test(n.tag) || shows(n.children)));
+const shows = (nodes) => nodes.some((n) => !(n.attrs && 'hidden' in n.attrs) && (n.t === 'text' ? n.text.trim() : n.t === 'use' || n.svg || /^(img|input|textarea|hr)$/.test(n.tag) || shows(n.children)));
 const count = (nodes) => nodes.reduce((n, c) => n + 1 + count(c.children ?? []), 0);
 
 // ---- Examples ----------------------------------------------------------------------------------

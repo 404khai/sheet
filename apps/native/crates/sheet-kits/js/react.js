@@ -147,6 +147,8 @@ export function render(node, hooks = {}, svg = false, depth = 0) {
       const a = attribute(k, v, inSvg);
       if (a) attrs[a[0]] = a[1];
     }
+    // Its own name, whatever id the kit gave it, since its control points here.
+    if (props.$id) attrs.id = props.$id;
     if (tag === 'textarea' && typeof props.children === 'string') attrs.value = props.children;
     const children = VOID.has(tag) || tag === 'textarea' ? [] : inner(props.children, inSvg && tag !== 'foreignObject');
     if (tag === 'select') { // Shown as the browser draws it: the picked option's text.
@@ -157,7 +159,7 @@ export function render(node, hooks = {}, svg = false, depth = 0) {
       delete attrs.value; attrs.role = 'combobox';
       return [{ tag: 'div', svg: false, attrs, style: cssText(props.style), children: one ? [text(one)] : children }];
     }
-    return [{ tag, svg: inSvg, attrs, style: cssText(props.style), children: join(children), ...(props.$floating ? { floating: props.$floating } : {}) }];
+    return [{ tag, svg: inSvg, attrs, style: cssText(props.style), children: join(children), ...(props.$floating ? { floating: props.$floating } : {}), ...(props.$present ? { present: true } : {}), ...(props.$id ? { panel: true } : {}), ...(props.$moves ? { moves: props.$moves } : {}) }];
   }
   const taken = hooks.component?.(node, inner);
   if (taken !== undefined) return taken;

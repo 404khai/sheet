@@ -309,6 +309,7 @@ fn share(job: &str, next: &AtomicUsize, stop: &AtomicBool, say: &dyn Fn(Said)) -
 
 /// Draws every component of a kit. `progress` hears how many are done and stops it with false.
 pub fn compile(sources: &Sources, mut kit: Kit, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<Kit, String> {
+    kit.drawing = crate::DRAWING;
     let job = job(sources, None)?;
     let (next, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
     let parts = sources.items.iter().filter(|i| i["type"] != "registry:example").count();

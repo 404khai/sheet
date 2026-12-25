@@ -107,7 +107,7 @@ impl Editor {
         }
         scope.extend(path.iter().map(String::as_str).filter(|id| self.layout.by_node.contains_key(*id)));
         if scope.iter().any(|&id| self.doc.element(id).is_some_and(|e| {
-            (text_field(e) && !e.attributes.contains_key("readonly") && focusable(&self.doc, id)) || toggle(e) || link(e).is_some()
+            (text_field(e) && !e.attributes.contains_key("readonly") && focusable(&self.doc, id)) || toggle(e) || link(e).is_some() || sheet_model::controls::is_control(e)
                 || !self.doc.interactions(id).is_empty()
         })) {
             return true;

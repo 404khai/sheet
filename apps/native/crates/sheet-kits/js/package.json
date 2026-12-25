@@ -13,6 +13,7 @@
     "sucrase": "3.35.1",
     "tailwind-merge": "3.7.3",
     "tailwind-variants": "4.2.0",
-    "tailwindcss": "4.3.5"
+    "tailwindcss": "4.3.5",
+    "tw-animate-css": "1.5.0"
   }
 }
