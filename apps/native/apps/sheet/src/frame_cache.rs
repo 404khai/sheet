@@ -186,17 +186,23 @@ pub(crate) fn clips(style: &ComputedStyle) -> bool {
     style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible
 }
 
-/// Whether glass at `rect` visibly picks up a frame painted before `root`. Past 2.5σ a blur
-/// carries under 1% of what it samples.
-fn shows_neighbor(paint: &Paint<'_>, root: usize, [x, y, w, h]: [f32; 4], blur: f32) -> bool {
+/// Whether glass at `rect` visibly picks up a frame painted before `root`, or could while the
+/// `moving` frames follow the pointer. Past 2.5σ a blur carries under 1% of what it samples.
+fn shows_neighbor(paint: &Paint<'_>, root: usize, moving: &[usize], [x, y, w, h]: [f32; 4], blur: f32) -> bool {
     let reach = 2.5 * blur;
     paint.roots().iter().take_while(|&&other| other != root).any(|&other| {
         let [left, top, right, bottom] = paint.layout.boxes[other].paint_bounds;
-        left < x + w + reach && right > x - reach && top < y + h + reach && bottom > y - reach
+        moving.contains(&root) || moving.contains(&other)
+            || left < x + w + reach && right > x - reach && top < y + h + reach && bottom > y - reach
     })
 }
 
-pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
+/// Whether an effect on the box itself can let through what is behind its fill.
+fn cuts_through(style: &ComputedStyle) -> bool {
+    style.effects.as_deref().is_some_and(|fx| fx.clip.is_some() || !fx.mask_images.is_empty() || !fx.color_filters.is_empty())
+}
+
+pub(crate) fn eligible(paint: &Paint<'_>, root: usize, moving: &[usize]) -> bool {
     let b = &paint.layout.boxes[root];
     let style = &paint.styled.nodes[b.styled].style;
     let blends = |style: &ComputedStyle| style.effects.as_deref().is_some_and(|fx| fx.blend != Blend::Normal);
@@ -206,7 +212,7 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
     }
     let [rx, ry, rw, rh] = b.rect;
     let opaque_backdrop = clips(style) && style.background_color.a >= 0.999 && style.opacity >= 0.999
-        && style.radius.iter().all(|r| r.fixed() == Some(0.0));
+        && style.radius.iter().all(|r| r.fixed() == Some(0.0)) && !cuts_through(style);
     let (mut backdrop, mut blur, mut image) = (false, false, false);
     let mut stack = vec![(root, false)];
     while let Some((i, mut moved)) = stack.pop() {
@@ -229,7 +235,7 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
                     let [bx, by, bw, bh] = b.rect;
                     if moved || !opaque_backdrop || [bx - rx, by - ry, (rx + rw) - (bx + bw), (ry + rh) - (by + bh)]
                         .into_iter().any(|inset| inset < fx.backdrop_blur)
-                        || shows_neighbor(paint, root, b.rect, fx.backdrop_blur)
+                        || shows_neighbor(paint, root, moving, b.rect, fx.backdrop_blur)
                     {
                         return false;
                     }
