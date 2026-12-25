@@ -4,6 +4,8 @@
 import { __unstable__loadDesignSystem as loadDesignSystem } from 'tailwindcss';
 import theme from 'tailwindcss/theme.css';
 import shadcn from 'shadcn/tailwind.css';
+import animate from './node_modules/tw-animate-css/dist/tw-animate.css';
+import { align, keyframesIn, made, make } from './motion.js';
 import { describe, index, matches, specificity, split } from './select.js';
 
 const COLORS = ['background', 'foreground', 'card', 'card-foreground', 'popover', 'popover-foreground', 'primary', 'primary-foreground', 'secondary', 'secondary-foreground', 'muted', 'muted-foreground', 'accent', 'accent-foreground', 'destructive', 'destructive-foreground', 'border', 'input', 'ring', 'chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5', 'sidebar', 'sidebar-foreground', 'sidebar-primary', 'sidebar-primary-foreground', 'sidebar-accent', 'sidebar-accent-foreground', 'sidebar-border', 'sidebar-ring'];
@@ -14,7 +16,7 @@ const block = (o) => Object.entries(o).map(([k, v]) => (v && typeof v === 'objec
 export async function designSystem({ vars = {}, css = [], sheets = [] }) {
   const names = new Set(COLORS);
   for (const [k, v] of Object.entries({ ...vars.light, ...vars.dark })) if (!/radius|font|spacing|shadow|tracking|leading/.test(k) && /^(#|oklch|hsl|rgb|var\(--(?!font)|color-mix|lab|lch|[a-z]+$|[\d.]+ [\d.]+% [\d.]+%)/.test(String(v).trim())) names.add(k);
-  let source = `${theme}\n@custom-variant dark (&:is([data-theme="dark"] *));\n${shadcn}\n@theme inline{${[...names].map((n) => `--color-${n}:var(--${n});`).join('')}--radius-sm:calc(var(--radius) - 4px);--radius-md:calc(var(--radius) - 2px);--radius-lg:var(--radius);--radius-xl:calc(var(--radius) + 4px);--radius-2xl:calc(var(--radius) + 8px);--radius-3xl:calc(var(--radius) + 12px);--radius-4xl:calc(var(--radius) + 16px);}`;
+  let source = `${theme}\n@custom-variant dark (&:is([data-theme="dark"] *));\n${animate}\n${shadcn}\n@theme inline{${[...names].map((n) => `--color-${n}:var(--${n});`).join('')}--radius-sm:calc(var(--radius) - 4px);--radius-md:calc(var(--radius) - 2px);--radius-lg:var(--radius);--radius-xl:calc(var(--radius) + 4px);--radius-2xl:calc(var(--radius) + 8px);--radius-3xl:calc(var(--radius) + 12px);--radius-4xl:calc(var(--radius) + 16px);}`;
   const extra = [];
   const own = Object.entries(vars.theme ?? {}).filter(([k]) => !(names.has(k.replace(/^color-/, '')) && k.startsWith('color-') === false && COLORS.includes(k)));
   if (own.length) extra.push(`@theme inline{${own.map(([k, v]) => `--${k}:${v};`).join('')}}`);
@@ -35,7 +37,9 @@ export async function designSystem({ vars = {}, css = [], sheets = [] }) {
     }
   };
   await add(extra);
-  return new Styles(system ?? await loadDesignSystem(source));
+  const frames = keyframesIn([theme, animate, shadcn, ...sheets, ...extra].join('\n'));
+  for (const o of css) keyframesIn(block(o ?? {}), frames);
+  return new Styles(system ?? await loadDesignSystem(source), frames);
 }
 
 /// The plain class rules of a stylesheet, also those in a layer, as utilities.
@@ -108,7 +112,7 @@ function calc(source) {
     ws();
     if (s.startsWith('calc(', i)) { i += 5; const v = sum(); ws(); if (s[i++] !== ')') throw 0; return v; }
     if (s[i] === '(') { i++; const v = sum(); ws(); if (s[i++] !== ')') throw 0; return v; }
-    const m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?|infinity)(px|%)?/.exec(s.slice(i));
+    const m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?|infinity)(px|%|ms|s|deg)?(?![\w])/.exec(s.slice(i));
     if (!m) throw 0;
     i += m[0].length;
     return [m[1] === 'infinity' ? Infinity : +m[1], m[2] ?? ''];
@@ -162,8 +166,9 @@ const KEEP = /^(group|peer)(\/|$)/;
 export const keepClass = (c) => KEEP.test(c);
 
 export class Styles {
-  constructor(system) {
+  constructor(system, frames = new Map()) {
     this.system = system;
+    this.frames = frames;
     this.initial = {};
     this.rules = new Map();
     this.ranked = new Set();
@@ -268,16 +273,56 @@ export class Styles {
     for (const [k, raw, important, inline] of decls) {
       if (k.startsWith('--')) continue;
       if (!inline && /^(-webkit-|-moz-|-ms-)/.test(k) && !/^-webkit-(line-clamp|box-orient|background-clip|text-fill-color)/.test(k)) continue;
-      if (!inline && /^(animation|will-change|container-type|container-name|field-sizing|transform-style|backface-visibility|scrollbar-|touch-action|contain|isolation|interpolate-size|user-select|scroll-)/.test(k)) continue;
+      if (!inline && /^(will-change|container-type|container-name|field-sizing|transform-style|backface-visibility|scrollbar-|touch-action|contain|isolation|interpolate-size|user-select|scroll-)/.test(k)) continue;
       let v = this.value(raw, env);
       if (v === null || v === '') continue;
       if (k === 'box-shadow') { v = split(v, ',').map((s) => s.trim()).filter((s) => s && !/^(inset )?0 0 (0 0 )?(#0000|transparent)$|^(inset )?0 0 0 0(px)? /.test(s)).join(', ') || 'none'; }
+      if (k === 'animation') v = this.animation(v, env);
+      else if (k === 'animation-name' && v !== 'none') continue;
       if (k === 'opacity' && v.endsWith('%')) v = num(parseFloat(v) / 100);
       if (/^(transform|filter|backdrop-filter)$/.test(k) && !v) continue;
       if (k === 'translate') v = v.replace(/ 0$/, ' 0px').replace(/^0 /, '0px ');
       for (const [p, x] of expand(k, v)) { delete out[p]; out[p] = important ? `${x} !important` : x; }
     }
     return out;
+  }
+
+  /// An `animation` with its keyframes settled for this element, whose variables say how far
+  /// it moves. One whose keyframes nobody wrote is left out.
+  animation(value, env) {
+    const kept = split(value, ',').flatMap((one) => {
+      const parts = split(one.trim(), ' ').filter(Boolean);
+      const at = parts.findIndex((w) => made.has(w) || this.frames.has(w));
+      if (at < 0) return [];
+      if (made.has(parts[at])) return [parts.join(' ')];
+      const frames = this.frames.get(parts[at]).map(([offset, decls]) => {
+        const out = {};
+        for (const [k, raw] of decls) {
+          if (k.startsWith('--')) continue;
+          let v = this.value(raw.replace(/\s*!important$/, ''), { ...env, ...Object.fromEntries(decls.filter(([n]) => n.startsWith('--'))) });
+          // How tall a panel opens is measured when it does.
+          if (v === null && /^(height|width)$/.test(k)) v = 'auto';
+          if (!v) continue;
+          if (k === 'transform') v = v.replace(/translate3d\(([^,()]+|[^,]*calc\([^()]*\)), *([^,()]+|calc\([^()]*\)), *[^,()]+\)/g, 'translate($1, $2)').replace(/scale3d\(([^,()]+), *([^,()]+), *[^,()]+\)/g, 'scale($1, $2)');
+          if (k === 'transform' && decls.length && /^translate\(.*\) scale\(.*\) rotate\([^)]*\)$/.test(v) && this.frames.get(parts[at]).length === 1) v = v.replace(/translate\(0(px)?, 0(px)?\) ?|scale\(1, 1\) ?| ?rotate\(0(deg)?\)/g, '').trim();
+          if (k === 'opacity' && v.endsWith('%')) v = num(parseFloat(v) / 100);
+          if (v) out[k] = v;
+        }
+        return [offset, out];
+      });
+      for (const k of new Set(frames.flatMap(([, d]) => Object.keys(d)))) {
+        const has = frames.filter(([, d]) => k in d);
+        align(has.map(([, d]) => d[k])).forEach((v, i) => { has[i][1][k] = v; });
+        // What stays as it was all along is not part of the motion.
+        if (has.every(([, d]) => d[k] === { opacity: '1', filter: 'blur(0)' }[k])) for (const [, d] of has) delete d[k];
+      }
+      if (frames.every(([, d]) => !Object.keys(d).length)) return [];
+      parts[at] = make(parts[at], frames);
+      // Only what differs from CSS's own start values is worth reading.
+      const times = parts.filter((w) => /^[\d.]+m?s$/.test(w));
+      return [parts.filter((w) => !/^(normal|none|1)$/.test(w) && !(/^0m?s$/.test(w) && w === times[1])).join(' ')];
+    });
+    return kept.join(', ') || 'none';
   }
 
   /// Sets `base` and `states` on every element of `roots`. A state is `{ selector, decls }`,
@@ -355,6 +400,100 @@ export class Styles {
     }
   }
 
+  /// `apply`, then again with every control the other way round, so that each element also has
+  /// the rules for the state it is not drawn in.
+  both(roots) {
+    this.apply(roots);
+    const list = [];
+    const walk = (e) => { list.push(e); e.$elements.forEach(walk); };
+    roots.forEach(walk);
+    // A display of its own would keep a hidden layer in sight.
+    for (const e of list) if (e.panel || 'cmdk-item' in e.attrs || 'cmdk-group' in e.attrs) e.states.push({ selector: '&[hidden]', decls: { display: 'none' } });
+    for (const { turn, test } of TURNS) {
+      const turned = new Map();
+      for (const e of list) { const next = e.panel ? null : turn(e.attrs); if (next) turned.set(e, next); }
+      if (!turned.size) continue;
+      const kept = list.map((e) => ({ attrs: { ...e.attrs }, base: e.base, states: e.states, reach: e.reach, env: e.env }));
+      for (const [e, next] of turned) e.attrs = next;
+      this.apply(roots);
+      const other = list.map((e) => ({ base: e.base, states: e.states }));
+      list.forEach((e, i) => Object.assign(e, kept[i]));
+      list.forEach((e, i) => {
+        let owner = e;
+        while (owner && !turned.has(owner)) owner = owner.parent;
+        if (!owner) return;
+        const then = other[i], on = test(turned.get(owner));
+        const base = {}, dark = {};
+        for (const k of new Set([...Object.keys(e.base), ...Object.keys(then.base)])) if (e.base[k] !== then.base[k]) base[k] = then.base[k] ?? unset(k);
+        const at = (x) => x.states.find((s) => s.selector === DARK)?.decls ?? {}, was = at(e), now = at(then);
+        for (const k of new Set([...Object.keys(was), ...Object.keys(now)])) {
+          const value = now[k] ?? then.base[k] ?? unset(k);
+          if (k in base ? value !== base[k] || k in was : value !== (was[k] ?? e.base[k])) dark[k] = value;
+        }
+        if (!Object.keys(base).length && !Object.keys(dark).length) return;
+        let self = `&${on}`;
+        if (owner !== e) {
+          const mark = `group/st-${(owner.attrs['data-slot'] ?? owner.attrs.role ?? owner.tag).replace(/[^\w-]/g, '')}`;
+          if (!owner.classes.includes(mark)) owner.classes.push(mark);
+          self = `.${escape(mark)}${on} &`;
+        }
+        e.states = [...e.states];
+        if (Object.keys(base).length) e.states.push({ selector: self, decls: base });
+        if (Object.keys(dark).length) e.states.push({ selector: `[data-theme="dark"] ${self}`, decls: dark });
+      });
+    }
+    this.passages(roots, list.filter((e) => e.panel && e.attrs['data-state'] === 'open'));
+    for (const e of list) {
+      if (e.moves) {
+        if (e.moves.hover) e.states.push({ selector: '&:hover', decls: e.moves.hover });
+        if (e.moves.tap) e.states.push({ selector: '&:active', decls: e.moves.tap });
+      }
+      const used = new Set([e.base, ...e.states.map((s) => s.decls)].flatMap((d) => (d.animation ?? '').match(/[\w-]+/g) ?? []).filter((w) => made.has(w)));
+      if ([...used].some((name) => made.get(name).some(([, d]) => d.height === 'auto' || d.width === 'auto'))) e.base['interpolate-size'] = 'allow-keywords';
+      for (const name of used) for (const [offset, decls] of made.get(name)) e.states.push({ selector: `@keyframes ${name} ${offset}`, decls });
+    }
+  }
+
+  /// How what opens comes and goes: the animation of its closed state, or the transition from
+  /// and to the looks Base UI gives it for a moment, as keyframes.
+  passages(roots, panels) {
+    if (!panels.length) return;
+    const list = [];
+    const walk = (e) => { list.push(e); e.$elements.forEach(walk); };
+    roots.forEach(walk);
+    const seen = (change) => {
+      const kept = list.map((e) => ({ attrs: e.attrs, base: e.base, states: e.states, reach: e.reach, env: e.env, whole: e.whole }));
+      for (const e of panels) e.attrs = change(e.attrs);
+      this.apply(roots);
+      const out = panels.map((e) => e.whole);
+      list.forEach((e, i) => Object.assign(e, kept[i]));
+      return out;
+    };
+    const closed = ({ 'data-open': _, ...attrs }) => ({ ...attrs, 'data-state': 'closed', 'data-closed': '' });
+    const starts = seen((attrs) => ({ ...attrs, 'data-starting-style': '' }));
+    const ends = seen((attrs) => ({ ...closed(attrs), 'data-ending-style': '' }));
+    panels.forEach((e, i) => {
+      const was = e.whole;
+      const moved = (now, end) => {
+        const over = parseFloat(was['transition-duration'] ?? '0') > 0;
+        if (!over) return null;
+        const there = {}, rest = {};
+        for (const k of ['opacity', 'transform', 'scale', 'rotate', 'filter', 'height', 'width']) if ((now[k] ?? '') !== (was[k] ?? '')) {
+          there[k] = now[k] ?? unset(k);
+          if (/^(height|width)$/.test(k)) rest[k] = 'auto';
+        }
+        // Play puts what floats in place with `translate`, so a slide goes on `transform`.
+        if ((now.translate ?? '') !== (was.translate ?? '') && now.translate && !there.transform) there.transform = `translate(${split(now.translate, ' ').filter(Boolean).join(', ')})`;
+        if (!Object.keys(there).length) return null;
+        const frames = end ? [['from', rest], ['to', there]] : [['from', there], ['to', rest]];
+        return `${make(end ? 'close' : 'open', frames.filter(([, d]) => Object.keys(d).length))} ${split(was['transition-duration'], ',')[0].trim()} ${was['transition-timing-function'] ?? 'ease'} both`;
+      };
+      if (!e.base.animation) { const enter = moved(starts[i], false); if (enter) e.base.animation = enter; }
+      const leave = ends[i].animation && ends[i].animation !== was.animation ? ends[i].animation : moved(ends[i], true);
+      if (leave) e.states.push({ selector: '&[data-state="closed"]', decls: { animation: leave } });
+    });
+  }
+
   /// The states in which `selector`, a rule of `owner`, reaches `e`: `&:hover`, `&:hover:not(:focus)`,
   /// or `.group\/card:hover &` when an element around or beside `e` carries the state.
   waits(selector, e, owner, states, mark) {
@@ -427,15 +566,42 @@ export class Styles {
     if (/^(table|thead|tbody|tfoot|tr|td|th)$/.test(tag) && /^table/.test(out.display)) out.display = 'flex';
     // A share of a parent as wide as its content is its own content's width.
     if (/^1( 1 0(%|px)?)?$/.test(out.flex ?? '') && e.parent && (/^(fit|max)-content$/.test(e.parent.base.width ?? e.parent.base['max-width'] ?? '') || /inline/.test(e.parent.base.display ?? ''))) out.flex = '1 1 auto';
+    if (e.panel) e.whole = { ...out };
     if (e.floating) for (const k of ['position', ...SIDES, 'translate', 'transform', 'z-index']) delete out[k];
-    if (e.floating === 'below') Object.assign(out, { position: 'absolute', top: '100%', left: '0px', 'margin-top': '8px', 'z-index': '10' });
+    if (e.floating && 'hidden' in e.attrs) Object.assign(out, { position: 'absolute', 'z-index': '50' });
+    else if (e.floating === 'below') Object.assign(out, { position: 'absolute', top: '100%', left: '0px', 'margin-top': '8px', 'z-index': '10' });
+    if (e.present) out.display = /^(checked|indeterminate|on)$/.test(e.attrs['data-state']) ? base.display ?? 'inline' : 'none';
     for (const s of SIDES) if (out[`border-${s}-width`] === '0px') { delete out[`border-${s}-style`]; delete out[`border-${s}-color`]; }
     if (out['outline-style'] === 'none' || (!out['outline-width'] && !out['outline-style'])) for (const k of Object.keys(out)) if (k.startsWith('outline')) delete out[k];
+    if (out.animation === 'none') for (const k of Object.keys(out)) if (k.startsWith('animation')) delete out[k];
     if (out['pointer-events']) delete out['pointer-events'];
     if (out.position === 'fixed') out.position = 'absolute';
     return out;
   }
 }
+
+const DARK = '[data-theme="dark"] &';
+const OTHER = { open: 'closed', closed: 'open', checked: 'unchecked', unchecked: 'checked', on: 'off', off: 'on', active: 'inactive', inactive: 'active' };
+/// The attributes that say the same as each `data-state`.
+const SAYS = { open: ['open', 'panel-open', 'popup-open'], closed: ['closed'], checked: ['checked', 'selected'], unchecked: ['unchecked'], on: ['pressed'], off: [], active: ['active', 'selected'], inactive: [] };
+const TURNS = [
+  {
+    turn(attrs) {
+      const was = attrs['data-state'], now = OTHER[was];
+      if (!now) return null;
+      const next = { ...attrs, 'data-state': now }, item = 'cmdk-item' in attrs;
+      for (const n of item ? [] : SAYS[was]) delete next[`data-${n}`];
+      for (const n of item ? [] : SAYS[now]) next[`data-${n}`] = '';
+      for (const n of item ? [] : ['aria-checked', 'aria-pressed', 'aria-selected', 'aria-expanded']) if (n in next) next[n] = String(/^(open|checked|on|active)$/.test(now));
+      return next;
+    },
+    test: (attrs) => `[data-state="${attrs['data-state']}"]`,
+  },
+  // A field shows its placeholder until something is picked.
+  { turn: ({ 'data-placeholder': held, ...next }) => (held === undefined ? null : next), test: () => ':not([data-placeholder])' },
+];
+/// What a property is when nothing sets it.
+const unset = (k) => (/^(color|font-|line-height|letter-spacing|text-align|white-space)/.test(k) ? 'inherit' : /^border-.*-color$/.test(k) ? 'currentcolor' : k === 'background-color' ? 'transparent' : /^(padding|margin)-|-width$|-radius$/.test(k) && !/^(min|max)-/.test(k) ? '0px' : k === 'opacity' ? '1' : /^(max-|box-shadow|transform|translate|rotate|scale|filter|backdrop-filter|text-decoration-line|background-image|border-.*-style)/.test(k) ? 'none' : /^(width|height|top|right|bottom|left|z-index|min-|align-self|flex-basis)/.test(k) ? 'auto' : /^overflow/.test(k) ? 'visible' : k === 'position' ? 'static' : 'initial');
 
 const hash = (s) => { let n = 5381; for (let i = 0; i < s.length; i++) n = (n * 33 ^ s.charCodeAt(i)) >>> 0; return n.toString(36); };
 const push = (map, key, rule) => { if (map.has(key)) map.get(key).push(rule); else map.set(key, [rule]); };

@@ -53,6 +53,22 @@ fn a_stuck_component_costs_only_itself() {
     assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
 }
 
+fn an_older_drawing_is_drawn_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = sheet_kits::store::Store::beside(&dir.path().join("sheet.db"));
+    let (sources, old) = (sources(named(3)), blank());
+    store.save(&old, &sources).expect("save");
+    store.redraw("t").expect("redraw");
+    let kit = store.get("t").expect("kit");
+    assert_eq!((kit.items.len(), kit.drawing), (3, sheet_kits::DRAWING));
+}
+
+fn what_a_control_opens_is_kept() {
+    let drawn = Value::from(draw(&[], r#"<Popover open={false}><PopoverTrigger>More</PopoverTrigger><PopoverContent>Inside</PopoverContent></Popover>"#));
+    assert_eq!(drawn[0]["attrs"]["aria-controls"], drawn[1]["attrs"]["id"], "{drawn}");
+    assert_eq!((&drawn[0]["attrs"]["data-state"], &drawn[1]["attrs"]["hidden"]), (&json!("closed"), &json!("")));
+}
+
 fn stop_adds_nothing() {
     let asked = AtomicUsize::new(0);
     let made = engine::compile(&sources(named(40)), blank(), &mut |_, _| asked.fetch_add(1, Ordering::Relaxed) < 3);
@@ -86,7 +102,8 @@ fn styles_settle_as_a_browser_would() {
     assert_eq!(at(r#"<div className="hover:not-focus:bg-red-500 p-1">x</div>"#, "/0/states/0/selector"), "&:hover:not(:focus)");
     assert_eq!(at(r#"<select value="Banana"><option>Apple</option><option>Banana</option></select>"#, "/0/children/0/text"), "Banana");
     let shut = r#"<Collapsible open={false}><CollapsibleTrigger>More</CollapsibleTrigger><CollapsibleContent>Hidden</CollapsibleContent></Collapsible>"#;
-    let shown = |code: &str| Value::from(draw(&[], code)).to_string().contains("Hidden");
+    // What is closed is kept out of sight for Play to open.
+    let shown = |code: &str| !Value::from(draw(&[], code)).to_string().contains("\"hidden\"");
     assert!(!shown(shut), "an explicit false stays closed");
     assert!(shown(&shut.replace(" open={false}", "")), "otherwise it is drawn open");
 }
@@ -110,11 +127,63 @@ fn components_link_only_when_props_say_everything() {
     assert_eq!(border.and_then(|t| t.dark.as_deref()), Some("blue"), "a variable only dark mode sets is kept");
 }
 
+/// Every declaration of `name` in the component `item` becomes, with the selector it is under.
+fn declared(item: Value, name: &str) -> Vec<(String, String)> {
+    let kit = engine::compile(&sources(vec![item]), blank(), &mut |_, _| true).expect("kit");
+    let mut css: String = kit.atoms.values().map(|a| a.css.as_str()).collect();
+    let mut stack: Vec<Layer> = if css.is_empty() { kit.items.iter().flat_map(|i| i.examples.iter().take(1)).flat_map(|e| e.nodes.clone()).collect() } else { Vec::new() };
+    stack.reverse();
+    while let Some(layer) = stack.pop() {
+        let Layer::El { styles, states, children, .. } = layer else { continue };
+        for (selector, decls) in std::iter::once(("&".to_owned(), styles)).chain(states.into_iter().map(|s| (s.selector.rsplit_once("@keyframes ").map_or(s.selector.clone(), |(_, k)| k.split_once(' ').expect("step").1.to_owned()), s.decls))) {
+            css += &format!("{selector} {{\n{}}}\n", decls.iter().map(|(k, v)| format!("{k}: {v};\n")).collect::<String>());
+        }
+        stack.extend(children.into_iter().rev());
+    }
+    let (mut out, mut at) = (Vec::new(), String::new());
+    for line in css.lines() {
+        if let Some(selector) = line.strip_suffix(" {") { at = selector.to_owned(); }
+        if let Some(value) = line.trim().strip_prefix(name).and_then(|l| l.strip_prefix(": ")) { out.push((at.clone(), value.trim_end_matches(';').to_owned())); }
+    }
+    out
+}
+
+fn motion_comes_along() {
+    // A kit's own keyframes, with the variables that set how far and how fast.
+    let mut marquee = part("marquee", "export function Marquee() { return <div className=\"[--gap:1rem] [--duration:12s]\"><p className=\"animate-marquee\" style={{ animationDelay: '2s' }}>Hi</p></div> }");
+    marquee["cssVars"] = json!({ "theme": { "animate-marquee": "marquee var(--duration) infinite linear" } });
+    marquee["css"] = json!({ "@keyframes marquee": { "from": { "transform": "translateX(0)" }, "to": { "transform": "translateX(calc(-100% - var(--gap)))" } } });
+    let animations = declared(marquee.clone(), "animation");
+    let animation = &animations.first().expect("animation").1;
+    assert!(animation.starts_with("marquee-") && animation.ends_with(" 12s infinite linear"), "{animation}");
+    assert_eq!(declared(marquee.clone(), "animation-delay")[0].1, "2s");
+    let steps: Vec<_> = declared(marquee, "transform").into_iter().map(|(_, v)| v).collect();
+    assert_eq!(steps, ["translateX(calc(0% - 0px))", "translateX(calc(-100% - 16px))"], "both ends have one shape, so they mix");
+
+    // Base UI opens and closes with a transition from looks it gives for a moment.
+    let fade = part("fade", "import { Popover } from '@base-ui/react/popover'\nexport function Fade() { return <Popover.Root><Popover.Trigger>Go</Popover.Trigger><Popover.Portal><Popover.Positioner><Popover.Popup className=\"transition-all duration-300 data-starting-style:opacity-0 data-ending-style:scale-90\">Hi</Popover.Popup></Popover.Positioner></Popover.Portal></Popover.Root> }");
+    let animations = declared(fade, "animation");
+    assert!(animations.iter().any(|(s, v)| !s.contains("data-state") && v.starts_with("open-") && v.contains(" 300ms ")), "{animations:?}");
+    assert!(animations.iter().any(|(s, v)| s.ends_with("[data-state=\"closed\"]") && v.starts_with("close-")), "{animations:?}");
+
+    // The motion package's props, staggered through named looks.
+    let list = part("list", "import { motion } from 'motion/react'\nconst item = { hidden: { opacity: 0, y: 20 }, show: { opacity: 1, y: 0, transition: { duration: 0.4, ease: 'easeOut' } } }\nexport function List() { return <motion.ul initial=\"hidden\" animate=\"show\" variants={{ hidden: {}, show: { transition: { staggerChildren: 0.1 } } }}><motion.li variants={item}>a</motion.li><motion.li variants={item} whileHover={{ scale: 1.1 }}>b</motion.li><motion.li animate={{ rotate: [0, 180, 360] }} transition={{ repeat: Infinity, duration: 2, ease: 'linear' }}>c</motion.li></motion.ul> }");
+    let animations: Vec<_> = declared(list.clone(), "animation").into_iter().map(|(_, v)| v.split_once(' ').expect("timing").1.to_owned()).collect();
+    assert_eq!(animations, ["0.4s ease-out 0s both", "0.4s ease-out 0.1s both", "2s linear 0s infinite both"]);
+    let transforms = declared(list, "transform");
+    assert!(transforms.iter().any(|(s, v)| s.ends_with(":hover") && v == "scale(1.1)"), "{transforms:?}");
+    assert!(transforms.iter().any(|(s, v)| s == "50%" && v == "rotate(180deg)"), "{transforms:?}");
+    assert!(transforms.iter().any(|(s, v)| s == "0%" && v == "translateY(20px)"), "{transforms:?}");
+}
+
 fn main() {
     if std::env::args().any(|a| a == engine::WORKER) {
         std::process::exit(engine::worker());
     }
-    let checks: [(&str, fn()); 6] = [
+    let checks: [(&str, fn()); 9] = [
+        ("an_older_drawing_is_drawn_again", an_older_drawing_is_drawn_again),
+        ("what_a_control_opens_is_kept", what_a_control_opens_is_kept),
+        ("motion_comes_along", motion_comes_along),
         ("workers_agree", workers_agree),
         ("a_stuck_component_costs_only_itself", a_stuck_component_costs_only_itself),
         ("stop_adds_nothing", stop_adds_nothing),

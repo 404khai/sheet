@@ -6,11 +6,15 @@ import { cva as realCva } from 'class-variance-authority';
 import { twMerge, extendTailwindMerge } from 'tailwind-merge';
 import { tv as realTv, createTV } from 'tailwind-variants';
 import * as React from './react.js';
+import { animation, look, timing } from './motion.js';
 
 const { createElement: h, Fragment, createContext, useContext, Children, isValidElement, cloneElement } = React;
 
 /// `open`: whether overlays show what they hold. `variants`: every cva a file defines.
-export const run = { open: false, variants: [] };
+export const run = { open: false, variants: [], ids: 0 };
+/// Names what a control opens. Play follows `aria-controls` to it.
+const wire = () => `ui-${++run.ids}`;
+const slug = (id, value) => `${id}-${String(value).replace(/[^\w-]+/g, '-')}`;
 
 const cn = (...a) => twMerge(clsx(a));
 const cva = (base, config) => { run.variants.push(config ?? {}); return realCva(base, config); };
@@ -104,6 +108,16 @@ const TAGS = {
 const DROP = ['asChild', 'defaultOpen', 'open', 'defaultValue', 'modal', 'delayDuration', 'delay', 'closeDelay', 'openDelay', 'skipDelayDuration', 'sideOffset', 'alignOffset', 'align', 'side', 'position', 'collapsible', 'collisionPadding', 'avoidCollisions', 'forceMount', 'textValue', 'shouldFilter', 'loop', 'decorative', 'defaultChecked', 'checked', 'indeterminate', 'pressed', 'defaultPressed', 'multiple', 'items', 'itemToStringValue', 'autoHighlight', 'positionMethod', 'anchor', 'alignItemWithTrigger', 'openOnHover', 'thumbAlignment', 'getValueLabel', 'locale', 'format', 'pressedKeys'];
 const without = (props) => { const out = { ...props }; for (const k of DROP) if (k !== 'asChild') delete out[k]; return out; };
 
+/// What an overlay holds. A closed one is drawn too, but hidden, so that Play can open it.
+const popup = (own, rest, props) => draw('div', {
+  ...rest, $id: own.id, hidden: !own.open, $floating: own.kind === 'Menubar' && !own.sub ? 'below' : true,
+  ...(own.bare ? { style: { padding: 8, background: 'var(--popover)', color: 'var(--popover-foreground)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', boxShadow: '0 4px 6px rgba(0, 0, 0, 0.1)', width: 'max-content', ...props.style } } : {}),
+}, {
+  role: /^(Tooltip|HoverCard|PreviewCard)$/.test(own.kind) ? 'tooltip' : /^(Select|Combobox|Autocomplete)$/.test(own.kind) ? 'listbox' : /Menu/.test(own.kind) ? 'menu' : /Dialog|Drawer|Popover|Sheet/.test(own.kind) ? 'dialog' : undefined,
+  ...(/^(Dialog|AlertDialog|Drawer|Sheet|Modal)$/.test(own.kind) ? { 'aria-modal': 'true' } : {}),
+  'data-state': 'open', 'data-open': '', 'data-side': props.side ?? (own.sub ? 'right' : own.kind === 'Tooltip' ? 'top' : 'bottom'), 'data-align': props.align ?? (/^(Popover|HoverCard|PreviewCard|Tooltip)$/.test(own.kind) ? 'center' : 'start'),
+});
+
 function part(kind, name) {
   const P = (props) => {
     const outer = useContext(Kind), group = useContext(Group), on = useContext(On);
@@ -118,7 +132,7 @@ function part(kind, name) {
     if (name === 'Root' || name === kind) {
       if (kind === 'Slot') return h(Slot, props);
       const open = props.open ?? props.defaultOpen ?? run.open;
-      const wrap = (value, el) => h(Kind.Provider, { value: { kind, open, props } }, el);
+      const wrap = (value, el) => h(Kind.Provider, { value: { kind, open, props, id: wire() } }, el);
       if (OVERLAY.test(kind)) {
         const value = props.value ?? props.defaultValue ?? (props.selectedKey ?? undefined);
         return wrap(null, h(Group.Provider, { value: { kind, value: list(value), all: children, props } }, typeof children === 'function' ? children({}) : children));
@@ -127,7 +141,8 @@ function part(kind, name) {
         let value = props.value ?? props.defaultValue;
         if (list(value).length === 0 && /^(Tabs|Accordion)$/.test(kind)) value = firstValue(children);
         const orientation = props.orientation ?? (kind === 'Accordion' ? 'vertical' : 'horizontal');
-        return h(Group.Provider, { value: { kind, value: list(value), all: children, disabled: props.disabled } }, draw('div', { ...rest, value: undefined, type: undefined, disabled: undefined }, { ...(kind === 'RadioGroup' ? { role: 'radiogroup' } : kind === 'ToggleGroup' ? { role: 'group' } : {}), 'data-orientation': orientation }));
+        const single = kind === 'Accordion' || kind === 'ToggleGroup' ? !(props.type === 'multiple' || props.multiple) : null;
+        return h(Group.Provider, { value: { kind, value: list(value), all: children, disabled: props.disabled, id: wire() } }, draw('div', { ...rest, value: undefined, type: undefined, disabled: undefined }, { ...(single === null ? {} : { 'data-type': single ? 'single' : 'multiple' }), ...(kind === 'RadioGroup' ? { role: 'radiogroup' } : kind === 'ToggleGroup' ? { role: 'group' } : {}), 'data-orientation': orientation }));
       }
       if (TOGGLES.test(kind)) {
         const checked = !!(props.checked ?? props.defaultChecked ?? props.pressed ?? props.defaultPressed ?? props.selected ?? (kind === 'Radio' && group?.value.includes(props.value)));
@@ -136,7 +151,7 @@ function part(kind, name) {
         const data = { type: 'button', ...(kind === 'Toggle' ? { 'aria-pressed': checked } : { role: kind === 'Radio' ? 'radio' : kind.toLowerCase(), 'aria-checked': mixed ? 'mixed' : checked }), 'data-state': state, ...flag(checked, kind === 'Toggle' ? 'pressed' : 'checked'), ...flag(!checked && kind !== 'Toggle', 'unchecked'), ...flag(props.disabled, 'disabled') };
         return h(On.Provider, { value: { state, checked: checked || mixed } }, draw('button', { ...rest, value: undefined, name: undefined, required: undefined }, data));
       }
-      if (kind === 'Collapsible') return h(On.Provider, { value: { open } }, draw('div', rest, { 'data-state': open ? 'open' : 'closed' }));
+      if (kind === 'Collapsible') return h(On.Provider, { value: { open, id: wire() } }, draw('div', rest, { 'data-state': open ? 'open' : 'closed' }));
       if (kind === 'Slider') {
         const max = props.max ?? 100, min = props.min ?? 0, value = list(props.value ?? props.defaultValue ?? [50]);
         const at = value.map((v) => ((v - min) / (max - min)) * 100);
@@ -162,15 +177,17 @@ function part(kind, name) {
       if (kind === 'ContextMenu' && name === 'Trigger' && run.open) return null;
       const sub = name === 'SubTrigger' || name === 'SubmenuTrigger';
       const empty = kind === 'Select' && !group?.value.length;
-      return draw(sub ? 'div' : 'button', rest, { ...(sub ? { role: 'menuitem' } : { type: 'button' }), 'data-state': own.open && !sub ? 'open' : 'closed', ...flag(own.open && !sub, 'popup-open'), ...flag(empty, 'placeholder') });
+      const wired = own.id ? { 'aria-controls': own.id, 'aria-expanded': !!own.open && !sub, ...(/^(Select|Combobox|Autocomplete)$/.test(kind) ? { role: 'combobox' } : {}) } : {};
+      return draw(sub ? 'div' : 'button', rest, { ...wired, ...(sub ? { role: 'menuitem' } : { type: 'button' }), 'data-state': own.open && !sub ? 'open' : 'closed', ...flag(own.open && !sub, 'popup-open'), ...flag(empty, 'placeholder') });
     }
     if (/^(Content|Popup)$/.test(name) && (OVERLAY.test(kind) || kind === 'Menubar' || kind === 'NavigationMenu')) {
-      if (!own.open || kind === 'NavigationMenu') return null;
-      return draw('div', { ...rest, $floating: kind === 'Menubar' ? 'below' : true }, { role: /Menu/.test(kind) ? 'menu' : /Dialog|Drawer|Popover|Sheet/.test(kind) ? 'dialog' : undefined, 'data-state': 'open', 'data-open': '', ...side });
+      return popup(kind === 'NavigationMenu' ? { kind, id: on?.id, bare: true } : own, rest, props);
     }
-    if (/^Sub(menu)?(Root)?$/.test(name)) return h(Fragment, null, children);
-    if (name === 'SubContent' || (name === 'Viewport' && kind === 'NavigationMenu')) return null;
-    if (kind === 'Menubar' && name === 'Menu') return h(Kind.Provider, { value: { kind, open: run.open && !run.menu && (run.menu = true) } }, h('div', { style: { position: 'relative', display: 'flex' } }, children));
+    if (/^Sub(menu)?(Root)?$/.test(name)) return h(Kind.Provider, { value: { kind, open: false, sub: true, id: wire() } }, children);
+    if (name === 'SubContent') return popup(own, rest, props);
+    if (name === 'Viewport' && kind === 'NavigationMenu') return null;
+    if (kind === 'NavigationMenu' && name === 'Item') return h(On.Provider, { value: { id: wire() } }, draw('div', { ...rest, value: undefined }));
+    if (kind === 'Menubar' && name === 'Menu') return h(Kind.Provider, { value: { kind, id: wire(), open: run.open && !run.menu && (run.menu = true) } }, h('div', { style: { position: 'relative', display: 'flex' } }, children));
     if (name === 'Viewport' || name === 'List' && kind === 'Select') return kind === 'ScrollArea' ? draw('div', rest) : className ? draw('div', rest) : h(Fragment, null, children);
     if (kind === 'ScrollArea' || /^Scrollbar|Corner$/.test(name)) return name === 'Content' ? draw('div', rest) : null;
 
@@ -193,32 +210,32 @@ function part(kind, name) {
 
     if (/Indicator$/.test(name) && kind !== 'Tabs' && kind !== 'NavigationMenu') {
       const shown = on?.checked ?? false;
-      return shown || props.keepMounted ? draw('span', rest, { 'data-state': on?.state ?? 'checked', ...flag(shown, 'checked') }) : null;
+      return draw('span', { ...rest, ...(props.keepMounted ? {} : { $present: true }) }, { 'data-state': on?.state ?? 'checked', ...flag(shown, 'checked') });
     }
     if (name === 'Thumb') return draw('span', rest, { 'data-state': on?.state, ...flag(on?.checked, 'checked'), ...flag(!on?.checked, 'unchecked') });
 
     const chosen = props.value !== undefined && (group?.value.includes(props.value) || on?.value === props.value);
     if (/^(CheckboxItem|RadioItem)$/.test(name)) {
       const checked = !!(props.checked ?? props.defaultChecked ?? chosen);
-      return h(On.Provider, { value: { state: checked ? 'checked' : 'unchecked', checked } }, draw('div', { ...rest, value: undefined }, { role: 'menuitem', 'data-state': checked ? 'checked' : 'unchecked', ...flag(checked, 'checked'), ...flag(props.disabled, 'disabled') }));
+      return h(On.Provider, { value: { state: checked ? 'checked' : 'unchecked', checked } }, draw('div', { ...rest, value: undefined }, { role: name === 'RadioItem' ? 'menuitemradio' : 'menuitemcheckbox', 'aria-checked': checked, 'data-state': checked ? 'checked' : 'unchecked', ...flag(checked, 'checked'), ...flag(props.disabled, 'disabled') }));
     }
-    if (name === 'RadioGroup') return h(Group.Provider, { value: { kind, value: list(props.value ?? props.defaultValue) } }, draw('div', { ...rest, value: undefined }));
+    if (name === 'RadioGroup') return h(Group.Provider, { value: { kind, value: list(props.value ?? props.defaultValue) } }, draw('div', { ...rest, value: undefined }, { role: 'group' }));
     if (/^(Item|Tab|Radio)$/.test(name) || (name === 'Trigger' && kind === 'Tabs')) {
-      if (kind === 'Accordion') return h(On.Provider, { value: { open: chosen, value: props.value } }, draw('div', { ...rest, value: undefined }, { 'data-state': chosen ? 'open' : 'closed', ...flag(chosen, 'open'), 'data-orientation': 'vertical' }));
+      if (kind === 'Accordion') return h(On.Provider, { value: { open: chosen, value: props.value, id: slug(group?.id, props.value) } }, draw('div', { ...rest, value: undefined }, { 'data-state': chosen ? 'open' : 'closed', ...flag(chosen, 'open'), 'data-orientation': 'vertical' }));
       if (kind === 'RadioGroup' || name === 'Radio') return h(On.Provider, { value: { state: chosen ? 'checked' : 'unchecked', checked: chosen } }, draw('button', { ...rest, value: undefined }, { type: 'button', role: 'radio', 'aria-checked': chosen, 'data-state': chosen ? 'checked' : 'unchecked', ...flag(chosen, 'checked') }));
       if (kind === 'ToggleGroup') return draw('button', { ...rest, value: undefined }, { type: 'button', 'aria-pressed': chosen, 'data-state': chosen ? 'on' : 'off', ...flag(chosen, 'pressed') });
-      if (kind === 'Tabs') return draw('button', { ...rest, value: undefined }, { type: 'button', role: 'tab', 'aria-selected': chosen, 'data-state': chosen ? 'active' : 'inactive', ...flag(chosen, 'active'), ...flag(chosen, 'selected'), 'data-orientation': 'horizontal' });
+      if (kind === 'Tabs') return draw('button', { ...rest, value: undefined }, { type: 'button', role: 'tab', 'aria-controls': slug(group?.id, props.value), 'aria-selected': chosen, 'data-state': chosen ? 'active' : 'inactive', ...flag(chosen, 'active'), ...flag(chosen, 'selected'), 'data-orientation': 'horizontal' });
       const item = /^(Select|Combobox|Autocomplete)$/.test(kind);
       return h(On.Provider, { value: { state: chosen ? 'checked' : 'unchecked', checked: chosen } }, draw('div', { ...rest, value: undefined }, item ? { role: 'option', 'aria-selected': chosen, 'data-state': chosen ? 'checked' : 'unchecked', ...flag(chosen, 'selected') } : kind === 'NavigationMenu' ? {} : { role: 'menuitem', ...flag(props.disabled, 'disabled') }));
     }
     if (kind === 'Accordion' || kind === 'Collapsible') {
       const open = on?.open ?? false;
       const data = { 'data-state': open ? 'open' : 'closed', ...flag(open, 'open'), ...flag(open, 'panel-open') };
-      if (/^(Content|Panel)$/.test(name)) return open ? draw('div', rest, data) : null;
-      return draw(name === 'Trigger' || name === 'CollapsibleTrigger' ? 'button' : name === 'Header' ? 'h3' : 'div', rest, name === 'Trigger' ? { type: 'button', 'aria-expanded': open, ...data } : data);
+      if (/^(Content|Panel)$/.test(name)) return draw('div', { ...rest, $id: on?.id, hidden: !open }, { 'data-state': 'open', 'data-open': '' });
+      return draw(name === 'Trigger' || name === 'CollapsibleTrigger' ? 'button' : name === 'Header' ? 'h3' : 'div', rest, name === 'Trigger' ? { type: 'button', 'aria-controls': on?.id, 'aria-expanded': open, ...data } : data);
     }
     if (kind === 'Tabs') {
-      if (/^(Content|Panel)$/.test(name)) return chosen ? draw('div', { ...rest, value: undefined }, { role: 'tabpanel', 'data-state': 'active' }) : null;
+      if (/^(Content|Panel)$/.test(name)) return draw('div', { ...rest, value: undefined, $id: slug(group?.id, props.value), hidden: !chosen }, { role: 'tabpanel', 'data-state': 'active' });
       if (name === 'Indicator') return null;
       return draw('div', { ...rest, activateOnFocus: undefined }, name === 'List' ? { role: 'tablist', 'data-orientation': 'horizontal' } : {});
     }
@@ -227,7 +244,7 @@ function part(kind, name) {
     if (/Separator$/.test(name)) return draw('div', rest, { role: 'separator' });
     if (/^(Empty|Status|Error|Validity|Icon)$/.test(name) && (name !== 'Icon')) return name === 'Error' ? draw('p', { ...rest, match: undefined }) : null;
     if (name === 'Link') return draw('a', { ...rest, active: undefined }, flag(props.active, 'active'));
-    if (/Trigger$|^(Close|Cancel|Action|Clear|Increment|Decrement)$/.test(name)) return draw('button', rest, { type: 'button', ...(kind === 'NavigationMenu' ? { 'data-state': 'closed' } : {}) });
+    if (/Trigger$|^(Close|Cancel|Action|Clear|Increment|Decrement)$/.test(name)) return draw('button', rest, { type: 'button', ...(kind === 'NavigationMenu' ? { 'data-state': 'closed', 'aria-controls': on?.id, 'aria-expanded': false } : own.id && /^(Close|Cancel|Action)$/.test(name) ? { 'aria-controls': own.id } : {}) });
     return draw(TAGS[name] ?? (/Label$/.test(name) ? 'div' : 'div'), rest);
   };
   P.displayName = `${kind}.${name}`;
@@ -275,13 +292,34 @@ const iconSet = (library) => proxy((k) => (k === 'default' ? {} : /^[A-Z]/.test(
 
 const MOTION = ['initial', 'animate', 'exit', 'transition', 'variants', 'whileHover', 'whileTap', 'whileInView', 'whileFocus', 'whileDrag', 'viewport', 'layout', 'layoutId', 'drag', 'dragConstraints', 'dragElastic', 'dragMomentum', 'dragListener', 'dragControls', 'custom', 'inherit', 'layoutScroll', 'transformTemplate'];
 const value = (v) => ({ get: () => v, set() {}, on: () => () => {}, onChange: () => () => {}, getVelocity: () => 0, jump() {}, stop() {}, toString: () => String(v) });
+const Moving = createContext(null);
 const moving = (tag) => {
   const M = (props) => {
+    const around = useContext(Moving);
     const out = { ...props };
     for (const k of MOTION) delete out[k];
     if (out.style) out.style = Object.fromEntries(Object.entries(out.style).map(([k, v]) => [k, v?.get ? v.get() : v]).filter(([k]) => !/^(x|y|scale|rotate|rotateX|rotateY|scaleX|scaleY)$/.test(k)));
     if (out.children?.get) out.children = out.children.get();
-    return h(tag, out);
+    // A name stands for a look in `variants`, and goes for the layers inside too.
+    const { variants = {}, custom } = props;
+    const named = (v) => { const one = Array.isArray(v) ? v[v.length - 1] : v, x = typeof one === 'string' ? variants[one] : one; return typeof x === 'function' ? x(custom, {}, {}) : x; };
+    const shown = ['visible', 'show', 'animate', 'open', 'enter'].find((k) => k in variants);
+    const to = props.animate?.start ? shown : props.whileInView ?? props.animate ?? around?.to, from = props.initial === undefined ? around?.from : props.initial;
+    const [start, end] = [named(from), named(to)];
+    const t = { ...props.transition, ...end?.transition };
+    let late = 0;
+    if (around && props.animate === undefined && props.whileInView === undefined && Object.keys(variants).length) late = around.late + around.step * around.n++;
+    const moved = end && typeof end === 'object' ? animation(start, end, t, late) : null;
+    const [hover, tap] = [props.whileHover, props.whileTap].map((v) => { const x = named(v); const l = x && typeof x === 'object' ? look(x) : {}; return Object.keys(l).length ? l : undefined; });
+    if (moved) out.style = { ...out.style, animation: moved };
+    if (hover || tap) {
+      const { duration, ease } = timing(props.transition, true);
+      out.style = { ...out.style, transitionProperty: 'all', transitionDuration: `${Math.round(duration * 1000)}ms`, transitionTimingFunction: ease };
+      out.$moves = { hover, tap };
+    }
+    const label = (v) => typeof v === 'string' || Array.isArray(v);
+    const number = (v) => (typeof v === 'number' ? v : 0);
+    return h(Moving.Provider, { value: label(to) ? { from: label(from) ? from : undefined, to, late: late + number(t.delayChildren), step: number(t.staggerChildren), n: 0 } : null }, h(tag, out));
   };
   return M;
 };
@@ -291,7 +329,7 @@ const motionPackage = proxy((k) => {
   if (k === 'motion' || k === 'm' || k === 'default') return motion;
   if (/^(AnimatePresence|LazyMotion|MotionConfig|LayoutGroup)$/.test(k)) return ({ children }) => children;
   if (k === 'useInView') return () => true;
-  if (k === 'useReducedMotion') return () => true;
+  if (k === 'useReducedMotion') return () => false;
   if (k === 'useMotionValue' || k === 'useSpring' || k === 'useVelocity') return (v) => value(v?.get ? v.get() : v ?? 0);
   if (k === 'useTransform') return (v, a, b) => value(typeof v === 'function' ? v() : typeof a === 'function' ? a(Array.isArray(v) ? v.map((x) => x.get()) : v?.get?.() ?? 0) : b?.[0] ?? 0);
   if (k === 'useMotionTemplate') return (s, ...v) => value(s.reduce((a, x, i) => a + x + (v[i] !== undefined ? v[i].get?.() ?? v[i] : ''), ''));
@@ -311,7 +349,13 @@ const cmdk = (name) => ({ children, className, heading, value: _, shouldFilter, 
   if (name === 'empty' || name === 'loading') return null;
   if (name === 'group') return h('div', { ...key, role: 'presentation', ...base }, heading && h('div', { 'cmdk-group-heading': '' }, heading), h('div', { 'cmdk-group-items': '', role: 'group' }, children));
   if (name === 'list') return h('div', { ...key, role: 'listbox', ...base }, h('div', { 'cmdk-list-sizer': '' }, children));
-  if (name === 'item') return h('div', { ...key, role: 'option', 'data-disabled': String(!!disabled), 'data-selected': 'false', 'aria-selected': 'false', ...base }, children);
+  if (name === 'item') {
+    // Kits mark the picked item with an icon they fade in themselves.
+    const kids = Children.toArray(children), faded = (c) => (isValidElement(c) && typeof c.props.className === 'string' ? /(^|\s)opacity-(0|100)(?=\s|$)/.exec(c.props.className)?.[2] : undefined);
+    const picked = kids.some((c) => faded(c) === '100');
+    const drawn = kids.map((c) => (faded(c) ? cloneElement(c, { className: `${c.props.className} [[data-state=checked]_&]:opacity-100 [[data-state=unchecked]_&]:opacity-0` }) : c));
+    return h('div', { ...key, role: 'option', 'data-disabled': String(!!disabled), 'data-selected': 'false', 'aria-selected': 'false', ...(kids.some(faded) ? { 'data-state': picked ? 'checked' : 'unchecked' } : {}), ...base }, drawn);
+  }
   if (name === 'dialog') return run.open ? h('div', { ...key, $floating: true, ...base }, children) : null;
   return h('div', { ...key, ...base }, children);
 };

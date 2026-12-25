@@ -147,6 +147,20 @@ impl Store {
         std::fs::remove_file(self.file(id)?).map_err(|e| format!("{id} could not be removed ({e})."))
     }
 
+    /// Draws a kit an older Sheet saved again, from the source kept with it. A kit that changed
+    /// or went away meanwhile is left alone.
+    pub fn redraw(&self, id: &str) -> Result<(), String> {
+        let was = self.load(id)?;
+        let old = self.get(id)?;
+        if old.drawing >= crate::DRAWING {
+            return Ok(());
+        }
+        let sources = self.sources(id)?;
+        let blank = Kit { tokens: Default::default(), items: Vec::new(), atoms: Default::default(), skipped: Vec::new(), ..old };
+        let kit = crate::engine::compile(&sources, blank, &mut |_, _| true)?;
+        if self.load(id)? == was { self.save(&kit, &sources) } else { Ok(()) }
+    }
+
     /// Reads a kit from the web, draws it and saves it. `progress` hears a fraction of the
     /// whole and stops it with false.
     pub fn add(&self, input: &str, local: bool, progress: &(dyn Fn(f32) -> bool + Sync)) -> Result<Kit, String> {

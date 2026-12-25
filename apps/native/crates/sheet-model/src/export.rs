@@ -302,7 +302,7 @@ impl Document {
     }
 
     pub fn has_interactions(&self) -> bool {
-        self.nodes.values().any(|node| node.as_element().is_some_and(|e| e.attributes.contains_key(interactions::ATTRIBUTE)))
+        self.nodes.values().any(|node| node.as_element().is_some_and(|e| e.attributes.contains_key(interactions::ATTRIBUTE) || crate::controls::is_control(e)))
     }
 
     fn page(&self, tailwind: bool) -> String {

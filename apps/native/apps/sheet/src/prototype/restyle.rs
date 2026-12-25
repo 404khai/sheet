@@ -109,7 +109,7 @@ impl Prototype {
                 previous.entry(input).or_default().extend(subjects);
             }
         }
-        self.update_tracks(&doc, fresh.declarations, clock, self.viewport(ed), false);
+        self.update_tracks(&doc, fresh.declarations, clock, self.viewport(ed), false, &layout);
         self.basis = Some((doc, styled, layout));
         self.sample(ed, clock);
         Some(true)

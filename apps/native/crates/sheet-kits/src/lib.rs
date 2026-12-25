@@ -28,6 +28,8 @@ pub use plan::{Place, Planned, plan, stage};
 pub const DEFAULT: &str = "shadcn";
 /// How much of adding a kit is downloading it.
 pub const FETCH: f32 = 0.8;
+/// Which kit reader drew a kit. Raise it when saved kits should be drawn again.
+pub const DRAWING: u32 = 1;
 
 /// A kit somebody added to a library, and when it was saved in milliseconds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +71,9 @@ pub struct Kit {
     /// Where it was read from, to read it again.
     #[serde(default)]
     pub url: String,
+    /// The [`DRAWING`] it was drawn with.
+    #[serde(default)]
+    pub drawing: u32,
     #[serde(default)]
     pub tokens: BTreeMap<String, Token>,
     #[serde(default)]
@@ -173,6 +178,9 @@ pub enum Layer {
         /// Of this kit, rather than of the shadcn it builds on.
         #[serde(default)]
         own: bool,
+        /// What it opens, and its state, for Play.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        attrs: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         props: BTreeMap<String, PropValue>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -235,7 +243,9 @@ impl Kit {
             });
         }
         fn alone(mut layer: Layer) -> Layer {
-            if let Layer::Use { styles, .. } = &mut layer {
+            if let Layer::Use { attrs, styles, .. } = &mut layer {
+                // What it opened in the example is not coming along.
+                attrs.clear();
                 styles.retain(|k, v| !k.starts_with("margin") && !(k == "width" && v.ends_with('%')));
             }
             layer
@@ -272,14 +282,14 @@ impl Kit {
                 });
             }
             if let Some(found) = found {
-                let Layer::Use { symbol, item, own, styles, .. } = self.instance(atom, BTreeMap::new()) else { return Vec::new() };
-                return vec![Layer::Use { symbol, item, own, styles, props: [(prop.to_owned(), value.clone())].into(), children: Some(found) }];
+                let Layer::Use { symbol, item, own, attrs, styles, .. } = self.instance(atom, BTreeMap::new()) else { return Vec::new() };
+                return vec![Layer::Use { symbol, item, own, attrs, styles, props: [(prop.to_owned(), value.clone())].into(), children: Some(found) }];
             }
         }
         match <[Layer; 1]>::try_from(self.standard(item)) {
-            Ok([Layer::Use { symbol, item, own, mut props, styles, children }]) if symbol == atom.symbol => {
+            Ok([Layer::Use { symbol, item, own, attrs, mut props, styles, children }]) if symbol == atom.symbol => {
                 props.insert(prop.to_owned(), value.clone());
-                vec![Layer::Use { symbol, item, own, props, styles, children }]
+                vec![Layer::Use { symbol, item, own, attrs, props, styles, children }]
             }
             _ => vec![self.instance(atom, [(prop.to_owned(), value.clone())].into())],
         }
@@ -289,7 +299,7 @@ impl Kit {
         // A field alone on the canvas has no parent to fill.
         let vertical = matches!(props.get("orientation"), Some(PropValue::Text(o)) if o == "vertical");
         let styles = if vertical { [("height".into(), "80px".into())].into() } else { BTreeMap::new() };
-        Layer::Use { symbol: atom.symbol.clone(), item: atom.item.clone(), own: atom.kit == self.id, props, styles, children: None }
+        Layer::Use { symbol: atom.symbol.clone(), item: atom.item.clone(), own: atom.kit == self.id, attrs: BTreeMap::new(), props, styles, children: None }
     }
 }
 

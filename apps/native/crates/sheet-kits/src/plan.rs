@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sheet_model::component_sync::digest;
 use sheet_model::jsx::Import;
-use sheet_model::{Document, ElementNode, NAME_ATTRIBUTE, Namespace, Node, NodeId, Operation, Override, PropKind, StyleRule, StyleSheet, TextNode, Transaction, new_id};
+use sheet_model::{Condition, Document, ElementNode, NAME_ATTRIBUTE, Namespace, Node, NodeId, Operation, Override, PropKind, StyleRule, StyleSheet, TextNode, Transaction, new_id};
 
 use crate::{Atom, DEFAULT, Kit, Layer, State};
 
@@ -29,7 +29,7 @@ impl Planned {
                     if left { e.styles.remove("left"); }
                     if top { e.styles.remove("top"); }
                 }
-                Operation::InstanceSetOverride { id, value: Override::CustomProperties { properties }, .. } if self.roots.contains(id) => {
+                Operation::InstanceSetOverride { id, value: Override::CustomProperties { properties } | Override::Attributes { properties, .. }, .. } if self.roots.contains(id) => {
                     if left { properties.remove("left"); }
                     if top { properties.remove("top"); }
                 }
@@ -49,6 +49,8 @@ struct Planner<'a> {
     /// `kit/Symbol` → component id.
     components: BTreeMap<String, String>,
     rules: Vec<(String, Vec<StyleRule>)>,
+    /// Tells what this placing's controls open from what the same component placed before does.
+    mark: String,
 }
 
 fn px(v: f64) -> String {
@@ -78,7 +80,7 @@ pub fn plan(doc: &Document, kit: &Kit, layers: &[Layer], place: &Place) -> Resul
     if layers.is_empty() {
         return Err("This component has nothing to place.".into());
     }
-    let mut p = Planner { kit, doc: doc.clone(), out: Planned::default(), components: BTreeMap::new(), rules: Vec::new() };
+    let mut p = Planner { kit, doc: doc.clone(), out: Planned::default(), components: BTreeMap::new(), rules: Vec::new(), mark: new_id("ui") };
     let mut atoms: Vec<(String, &Atom)> = Vec::new();
     let mut read = BTreeSet::new();
     let mut missing = None;
@@ -145,6 +147,11 @@ pub fn stage(kit: &Kit, layers: &[Layer], dark: bool) -> Result<Document, String
     doc.apply_owned(&Transaction::new("Stage", planned.operations)).map(|a| a.document).map_err(|e| e.to_string())
 }
 
+/// The attributes a linked component may be given: how it works, never what it loads.
+fn wire(name: &str) -> bool {
+    name == "role" || name.starts_with("aria-") || matches!(name, "data-state" | "data-placeholder" | "data-type" | "data-side" | "data-align")
+}
+
 fn put(styles: &mut BTreeMap<String, String>, place: &Place) {
     if let Some((x, y)) = place.at {
         styles.insert("position".into(), "absolute".into());
@@ -200,8 +207,18 @@ impl Planner<'_> {
         let id = if let Some(c) = existing {
             c.id.clone()
         } else {
+            // Keyframes belong to the whole design, so they go with the kit's rules.
+            let (css, frames) = atom.css.find("@keyframes ").map_or((atom.css.as_str(), ""), |at| atom.css.split_at(at));
+            for block in frames.split("@keyframes ").skip(1) {
+                let Some((name, body)) = block.split_once('{') else { continue };
+                for step in body.split('}') {
+                    let Some((offset, decls)) = step.split_once('{') else { continue };
+                    let decls = decls.split(';').filter_map(|d| d.split_once(':')).map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())).collect();
+                    self.keyframe(name.trim(), offset.trim(), &decls);
+                }
+            }
             let plan = self.doc.import_component(&Import {
-                symbol: atom.symbol.clone(), code: atom.code.clone(), css: Some(atom.css.clone()),
+                symbol: atom.symbol.clone(), code: atom.code.clone(), css: Some(css.to_owned()),
                 repository: Some(atom.kit.clone()), path: Some(path), ..Default::default()
             }).map_err(|e| format!("{} could not be added: {e}", atom.symbol))?;
             self.apply("Add kit component", plan.operations)?;
@@ -230,15 +247,20 @@ impl Planner<'_> {
                 Layer::El { tag, .. } if UNSAFE.iter().any(|u| tag.eq_ignore_ascii_case(u)) => {}
                 Layer::El { tag, svg, name, attrs, styles, states, keep, children } => {
                     let id = new_id("element");
-                    let mut attributes = attrs.clone();
+                    let mut attributes = self.wires(attrs);
                     // A design is only layers, so nothing a kit drew may run in it.
                     attributes.retain(|k, _| !k.get(..2).is_some_and(|on| on.eq_ignore_ascii_case("on")));
                     if let Some(name) = name {
                         attributes.insert(NAME_ATTRIBUTE.into(), name.clone());
                     }
                     let mut classes = keep.clone();
+                    let (frames, states): (Vec<_>, Vec<_>) = states.iter().partition(|s| s.selector.starts_with("@keyframes "));
+                    for frame in frames {
+                        let mut parts = frame.selector.splitn(3, ' ').skip(1);
+                        if let (Some(name), Some(offset)) = (parts.next(), parts.next()) { self.keyframe(name, offset, &frame.decls); }
+                    }
                     if !states.is_empty() {
-                        classes.push(self.class(name.as_deref().unwrap_or(tag), states));
+                        classes.push(self.class(name.as_deref().unwrap_or(tag), &states));
                     }
                     if !classes.is_empty() {
                         attributes.insert("class".into(), classes.join(" "));
@@ -256,7 +278,7 @@ impl Planner<'_> {
                     self.layers(children, Some(&id), None)?;
                     roots.push(id);
                 }
-                Layer::Use { symbol, own, props, styles, children, .. } => {
+                Layer::Use { symbol, own, attrs, props, styles, children, .. } => {
                     let key = self.kit.atom_key(symbol, *own);
                     let component = self.components.get(&key).and_then(|id| self.doc.components.get(id)).ok_or_else(|| format!("{symbol} is missing from the design."))?;
                     let slot = component.props.iter().find_map(|p| match &p.kind {
@@ -280,10 +302,12 @@ impl Planner<'_> {
                             styles.entry("width".into()).or_insert_with(|| "320px".into());
                         }
                     }
-                    if !styles.is_empty() {
+                    let attributes: BTreeMap<_, _> = self.wires(attrs).into_iter().filter(|(k, _)| wire(k)).map(|(k, v)| (k, Some(v))).collect();
+                    if !styles.is_empty() || !attributes.is_empty() {
+                        let properties = styles.into_iter().map(|(k, v)| (k, Some(v))).collect();
                         self.out.operations.push(Operation::InstanceSetOverride {
                             instance_id: instance, id: id.clone(),
-                            value: Override::CustomProperties { properties: styles.into_iter().map(|(k, v)| (k, Some(v))).collect() },
+                            value: if attributes.is_empty() { Override::CustomProperties { properties } } else { Override::Attributes { attributes, properties } },
                         });
                     }
                     if let (Some((children, _)), Some(inside)) = (fill, inside) {
@@ -296,8 +320,16 @@ impl Planner<'_> {
         Ok(roots)
     }
 
+    /// `attrs` with the ids a control and what it opens share made this placing's own.
+    fn wires(&self, attrs: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        attrs.iter().map(|(k, v)| (k.clone(), match v.strip_prefix("ui-") {
+            Some(name) if matches!(k.as_str(), "id" | "aria-controls") => format!("{}-{name}", self.mark),
+            _ => v.clone(),
+        })).collect()
+    }
+
     /// The class carrying `states`. Named by content, so placing a component twice shares it.
-    fn class(&mut self, name: &str, states: &[State]) -> String {
+    fn class(&mut self, name: &str, states: &[&State]) -> String {
         let name: String = name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let content = states.iter().map(|s| format!("{}{:?}", s.selector, s.decls)).collect::<String>();
         let class = format!("{}-{name}-{}", self.kit.id, &digest(&content)[..6]);
@@ -313,6 +345,19 @@ impl Planner<'_> {
             self.rules.push((class.clone(), rules));
         }
         class
+    }
+
+    /// Adds a step of `@keyframes name`. The kit reader names them by content, so one name is
+    /// always the same motion.
+    fn keyframe(&mut self, name: &str, offset: &str, decls: &BTreeMap<String, String>) {
+        let id = format!("keyframes-{name}-{}", offset.replace(|c: char| !c.is_ascii_alphanumeric() && c != '.', "-"));
+        if self.rules.iter().any(|(c, _)| *c == id) { return; }
+        self.rules.push((id.clone(), vec![StyleRule {
+            id, selector: offset.to_owned(),
+            declarations: decls.iter().map(|(k, v)| (k.as_str().into(), v.clone())).collect(),
+            conditions: vec![Condition::Keyframes { name: name.to_owned(), definition: Some(format!("keyframes-{name}")) }],
+            order: 0.0,
+        }]));
     }
 
     fn styles(&mut self) {

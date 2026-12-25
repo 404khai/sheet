@@ -39,6 +39,9 @@ pub struct Kits {
     store: Option<sheet_kits::store::Store>,
     #[cfg(not(target_arch = "wasm32"))]
     stamp: Option<std::time::SystemTime>,
+    /// Kits already drawn again in this session, so one that fails is not tried forever.
+    #[cfg(not(target_arch = "wasm32"))]
+    redrawn: std::collections::HashSet<String>,
     /// Added kits, with when each was saved.
     kits: Vec<(Saved, Rc<Kit>)>,
     /// Kits on their way from the desktop.
@@ -172,6 +175,8 @@ impl Kits {
             store: database.as_deref().map(sheet_kits::store::Store::beside),
             #[cfg(not(target_arch = "wasm32"))]
             stamp: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            redrawn: Default::default(),
             kits: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             asked: Vec::new(),
@@ -196,7 +201,7 @@ impl Kits {
     /// Reads the kits on disk again when an agent or another window changed them.
     #[cfg(not(target_arch = "wasm32"))]
     fn refresh(&mut self) -> bool {
-        let Some(store) = &self.store else { return false };
+        let Some(store) = self.store.clone() else { return false };
         let stamp = store.stamp();
         if stamp == self.stamp {
             return false;
@@ -208,6 +213,13 @@ impl Kits {
             Err(e) => { eprintln!("[sheet] {e}"); None }
         }).collect();
         self.keep(&saved);
+        // Drawn by an older Sheet: shown as it is until its new drawing is saved.
+        let old: Vec<String> = read.iter().filter(|(k, kit)| kit.drawing < sheet_kits::DRAWING && self.redrawn.insert(k.id.clone())).map(|(k, _)| k.id.clone()).collect();
+        if !old.is_empty() {
+            std::thread::spawn(move || for id in old {
+                if let Err(e) = store.redraw(&id) { eprintln!("[sheet] {e}"); }
+            });
+        }
         for (k, kit) in read { self.put(k, kit); }
         true
     }

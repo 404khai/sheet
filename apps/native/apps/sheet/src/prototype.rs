@@ -7,6 +7,7 @@ use std::time::Duration;
 use rune::{Drag, Key, KeyEvent, Phase, Tx};
 use sheet_css::cascade::{DynamicState, LiveInputs};
 use sheet_css::style::Overflow;
+use sheet_model::controls::{Change, Controls};
 use sheet_model::interactions::{Action, Transition, Trigger, web_url};
 use sheet_model::{Document, Node, NodeId, PageId};
 
@@ -40,6 +41,13 @@ pub(crate) struct Prototype {
     transitions: HashMap<NodeId, crate::playback::LiveTransition>,
     attrs: HashMap<NodeId, BTreeMap<String, Option<String>>>,
     animation_names: HashMap<NodeId, String>,
+    texts: HashMap<NodeId, String>,
+    /// Where the menus and dialogs opened in this session go.
+    placed: HashMap<NodeId, Vec<(&'static str, String)>>,
+    /// What is closing, and when its last animation is over and it can go.
+    leaving: HashMap<NodeId, Option<f64>>,
+    /// Tooltips and submenus, by what opens them.
+    hovers: Vec<(NodeId, NodeId)>,
     fields: HashMap<NodeId, rune::TextEdit>,
     animating: bool,
     scroll: HashMap<NodeId, [f32; 2]>,
@@ -173,6 +181,10 @@ impl Prototype {
             transitions: HashMap::new(),
             attrs: HashMap::new(),
             animation_names: HashMap::new(),
+            texts: HashMap::new(),
+            placed: HashMap::new(),
+            leaving: HashMap::new(),
+            hovers: Vec::new(),
             fields: HashMap::new(),
             animating: false,
             scroll: HashMap::new(),
@@ -199,6 +211,7 @@ impl Prototype {
     }
 
     fn reset_frame(&mut self, doc: &Document, clock: f64) {
+        for id in std::mem::take(&mut self.leaving).into_keys() { self.set(id, "hidden", Some(String::new())); }
         self.hovered = None;
         self.focused = None;
         self.active = None;
@@ -258,6 +271,25 @@ impl Prototype {
                 }
             }
         }
+        for (id, text) in &self.texts {
+            if let Some(Node::Text(node)) = live.nodes.get_mut(id) {
+                node.text.clone_from(text);
+            }
+        }
+        for (id, styles) in &self.placed {
+            let Some(Node::Element(node)) = live.nodes.get_mut(id) else { continue };
+            node.styles.extend(styles.iter().map(|(key, value)| ((*key).into(), value.clone())));
+            if node.attributes.contains_key("hidden") { continue; }
+            // `z-index` orders siblings only, so what holds an open popup goes over the rest too.
+            for id in parent_chain(doc, Some(id), &self.current).iter().skip(1).filter(|id| **id != self.current) {
+                if let Some(Node::Element(node)) = live.nodes.get_mut(id) {
+                    node.styles.insert("z-index".into(), "50".into());
+                    if node.styles.get("position").is_none_or(|p| p == "static") {
+                        node.styles.insert("position".into(), "relative".into());
+                    }
+                }
+            }
+        }
         for (id, name) in &self.animation_names {
             if let Some(Node::Element(node)) = live.nodes.get_mut(id) {
                 node.styles.insert("animation-name".into(), name.clone());
@@ -313,6 +345,11 @@ impl Prototype {
         let env = sheet_css::Env { viewport };
         let sizes = sheet_render::container_sizes(&styled, &layout);
         let elements = tree_ids(&doc, &self.current);
+        let hovers = if elements.iter().any(|id| doc.element(id).is_some_and(|e| e.attributes.contains_key("aria-expanded"))) {
+            Controls::new(&doc, &self.current).hovers()
+        } else {
+            Vec::new()
+        };
         let scroll_triggers = elements.iter().filter(|id| {
             doc.interactions(id).iter().any(|item| item.trigger == Trigger::ScrollInto)
         }).cloned().collect();
@@ -328,21 +365,49 @@ impl Prototype {
         let live = sheet_css::StyledTree::live_styles(&doc, &roots, env, &sizes, state, &ids);
         self.local = local;
         self.scroll_triggers = scroll_triggers;
+        self.hovers = hovers;
         self.inputs = live.inputs;
-        self.update_tracks(&doc, live.declarations, clock, viewport, true);
+        // What is not shown has no motion, and starts it over when it comes back.
+        let mut declarations = live.declarations;
+        declarations.retain(|id, _| layout.by_node.contains_key(id) || doc.element(id).is_some_and(|e| e.namespace != sheet_model::Namespace::Html));
+        self.update_tracks(&doc, declarations, clock, viewport, true, &layout);
+        if self.leave(clock) {
+            return self.refresh(ed, clock);
+        }
         self.basis = Some((Arc::new(doc), Arc::new(styled), Arc::new(layout)));
         self.revision = ed.revision();
         self.canvas_version = ed.version;
         self.sample(ed, clock);
     }
 
-    fn update_tracks(&mut self, doc: &Document, declarations: Declarations, clock: f64, viewport: (f32, f32), full: bool) {
+    /// Hides what has finished closing, and says whether anything was.
+    fn leave(&mut self, clock: f64) -> bool {
+        let mut gone = Vec::new();
+        for (id, until) in &mut self.leaving {
+            if until.is_none() {
+                *until = self.animations.get(id).filter(|track| track.start == clock).and_then(Playback::ends);
+            }
+            if until.is_none_or(|at| at <= clock) { gone.push(id.clone()); }
+        }
+        for id in &gone {
+            self.leaving.remove(id);
+            self.set(id.clone(), "hidden", Some(String::new()));
+        }
+        !gone.is_empty()
+    }
+
+    fn update_tracks(&mut self, doc: &Document, declarations: Declarations, clock: f64, viewport: (f32, f32), full: bool, layout: &sheet_layout::Layout) {
         if full {
             self.animations.retain(|id, _| declarations.contains_key(id));
             self.transitions.retain(|id, _| declarations.contains_key(id));
             self.declarations.retain(|id, _| declarations.contains_key(id));
         }
+        let first = self.declarations.is_empty();
         for (id, values) in declarations {
+            // A panel already open when Play starts, such as an accordion's, did not just open.
+            let settled = first && doc.element(&id).is_some_and(|e| {
+                e.attributes.get("data-state").is_some_and(|s| s == "open") && e.attributes.contains_key("id") && !e.attributes.contains_key("data-side")
+            });
             let previous = self.declarations.get(&id);
             if previous == Some(&values) { continue; }
             let animation_changed = previous.is_none_or(|old| {
@@ -354,8 +419,8 @@ impl Prototype {
             });
             if animation_changed {
                 self.animations.remove(&id);
-                if values.keys().any(|key| key.starts_with("animation"))
-                    && let Ok(track) = Playback::new_in(
+                if !settled && values.keys().any(|key| key.starts_with("animation"))
+                    && let Ok(mut track) = Playback::new_in(
                         doc,
                         &id,
                         values.clone(),
@@ -364,6 +429,10 @@ impl Prototype {
                         viewport,
                     )
                 {
+                    if let Some(&i) = layout.by_node.get(&id) {
+                        let [_, _, w, h] = layout.boxes[i].rect;
+                        track.measure([w, h]);
+                    }
                     self.animations.insert(id.clone(), track);
                 }
             }
@@ -528,6 +597,76 @@ impl Prototype {
 
     fn set(&mut self, id: NodeId, key: impl Into<String>, value: Option<String>) {
         self.attrs.entry(id).or_default().insert(key.into(), value);
+    }
+
+    fn press(&mut self, hit: Option<&str>) {
+        let changes = self.render.as_ref().map(|(doc, ..)| Controls::new(doc, &self.current).press(hit)).unwrap_or_default();
+        self.change(changes);
+    }
+
+    /// Makes a control's changes part of the session.
+    fn change(&mut self, changes: Vec<Change>) {
+        for change in changes {
+            match change {
+                // Its closing animation plays first.
+                Change::Attribute { id, name, value: Some(_) } if name == "hidden" && self.closes(&id) => { self.leaving.entry(id).or_default(); }
+                Change::Attribute { id, name, value } => {
+                    if name == "hidden" { self.leaving.remove(&id); }
+                    self.set(id, name, value);
+                }
+                Change::Text { id, text } => { self.texts.insert(id, text); }
+                Change::Place { trigger, target } => if let Some(styles) = self.beside(&trigger, &target) { self.placed.insert(target, styles); },
+            }
+        }
+    }
+
+    fn closes(&self, id: &str) -> bool {
+        self.render.as_ref().and_then(|(doc, ..)| doc.element(id))
+            .is_some_and(|e| !e.attributes.contains_key("hidden") && e.attributes.contains_key("data-state"))
+    }
+
+    /// The styles that put `target`, which was hidden until now, beside `trigger`, or in the
+    /// middle of the screen when it is a dialog. One laid out in the design's flow stays there.
+    fn beside(&self, trigger: &str, target: &str) -> Option<Vec<(&'static str, String)>> {
+        let (doc, _, layout) = self.render.as_ref()?;
+        let e = doc.element(target).filter(|e| e.styles.get("position").is_some_and(|p| p.starts_with("absolute")))?;
+        let rect = |id: &str| Some(layout.boxes[*layout.by_node.get(id)?].rect);
+        let frame = rect(&self.current)?;
+        // Layout measures an absolute box from its parent, positioned or not.
+        let [bx, by, bw, bh] = parent_chain(doc, Some(target), &self.current).iter().skip(1)
+            .find_map(|id| rect(id)).unwrap_or(frame);
+        let attr = |name: &str| e.attributes.get(name).map_or("", String::as_str);
+        let modal = attr("aria-modal") == "true";
+        let [x, y, w, h] = if modal { frame } else { rect(trigger)? };
+        let px = |v: f32| format!("{v}px");
+        let list = matches!(attr("role"), "listbox" | "menu");
+        let align = if list { "start" } else { attr("data-align") };
+        let (mut left, mut right, mut top, mut bottom) = ("auto".to_owned(), "auto".to_owned(), "auto".to_owned(), "auto".to_owned());
+        let (mut dx, mut dy) = ("0px", "0px");
+        let side = if modal { "" } else { attr("data-side") };
+        if matches!(side, "left" | "right") {
+            if side == "right" { left = px(x + w - bx) } else { right = px(bx + bw - x) }
+            match align {
+                "center" => { top = px(y + h / 2.0 - by); dy = "-50%"; }
+                "end" => bottom = px(by + bh - y - h),
+                _ => top = px(y - by),
+            }
+        } else {
+            match side {
+                "" => { top = px(y + h / 2.0 - by); dy = "-50%"; }
+                "top" => bottom = px(by + bh - y + 4.0),
+                _ => top = px(y + h - by + 4.0),
+            }
+            match align {
+                "center" => { left = px(x + w / 2.0 - bx); dx = "-50%"; }
+                "end" if !modal => right = px(bx + bw - x - w),
+                _ if modal => { left = px(x + w / 2.0 - bx); dx = "-50%"; }
+                _ => left = px(x - bx),
+            }
+        }
+        let mut styles = vec![("left", left), ("right", right), ("top", top), ("bottom", bottom), ("translate", format!("{dx} {dy}"))];
+        if attr("role") == "listbox" { styles.push(("min-width", px(w))); }
+        Some(styles)
     }
 
     fn can_activate(&self, doc: &Document, id: &str) -> bool {
@@ -874,8 +1013,12 @@ impl Editor {
                 actions.extend(play.actions(&self.doc, Some(id), &Trigger::HoverIn, false));
                 changed.push(id.clone());
             }
+            let opened = play.render.as_ref().filter(|_| !play.hovers.is_empty())
+                .map(|(doc, ..)| Controls::new(doc, &play.current).hover(&play.hovers, hit.as_deref())).unwrap_or_default();
+            let still = opened.is_empty();
+            play.change(opened);
             play.hovered = hit;
-            let painted = if actions.is_empty() && let Some(painted) = play.update_hover(self, changed.into_iter(), tx.clock()) {
+            let painted = if still && actions.is_empty() && let Some(painted) = play.update_hover(self, changed.into_iter(), tx.clock()) {
                 painted
             } else {
                 self.play_actions(&mut play, actions, tx.clock(), Some(tx));
@@ -935,6 +1078,12 @@ impl Editor {
         } else {
             let same = hit.is_some() && play.active == hit;
             play.active = None;
+            // A dialog that is the whole frame comes back once it has been closed.
+            if hit.is_none() && drag.dx.hypot(drag.dy) <= 6.0 {
+                let frame = play.current.clone();
+                if play.attrs.get(&frame).is_some_and(|attrs| attrs.get("hidden").is_some_and(Option::is_some)) { play.set(frame, "hidden", None); }
+                else { play.press(None); }
+            }
             if same && drag.dx.hypot(drag.dy) <= 6.0
                 && hit.as_deref().is_some_and(|id| play.can_activate(&self.doc, id))
             {
@@ -998,6 +1147,7 @@ impl Editor {
                 return;
             }
         }
+        play.press(Some(hit));
     }
 
     pub(crate) fn prototype_wheel(&mut self, at: [f32; 2], movement: [f32; 2], clock: f64) -> bool {
@@ -1087,6 +1237,9 @@ impl Editor {
                     edit.key(event, None);
                 }
                 let text = edit.text.clone();
+                let found = play.render.as_ref().filter(|_| text != value)
+                    .map(|(doc, ..)| Controls::new(doc, &play.current).search(&id, &text)).unwrap_or_default();
+                play.change(found);
                 play.set(id, "value", Some(text));
             } else if named == "Enter" || named == " " {
                 let click = play.actions(&self.doc, Some(&id), &Trigger::Click, true);
@@ -1142,7 +1295,7 @@ impl Editor {
             play.refresh(self, clock);
             changed = true;
         }
-        let mut rebuild = false;
+        let mut rebuild = play.leaving.values().flatten().any(|at| *at <= clock);
         let previous_frame = play.current.clone();
         for action in play.visible_actions() {
             self.play_actions(&mut play, vec![action], clock, Some(tx));
@@ -1183,6 +1336,9 @@ impl Editor {
         }
         if let Some(delay) = play.transitions.values().filter_map(|track| track.next_wake(clock)).min() {
             tx.wake_after(delay);
+        }
+        if let Some(at) = play.leaving.values().flatten().copied().reduce(f64::min) {
+            tx.wake_after(Duration::from_secs_f64((at - clock).max(0.0)));
         }
         if play.animating {
             for track in play.animations.values() {

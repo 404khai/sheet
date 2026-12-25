@@ -13,6 +13,7 @@ pub mod code;
 pub mod effect_ui;
 mod component_edits;
 pub mod components;
+pub mod controls;
 pub mod relink;
 pub mod diff;
 mod export;

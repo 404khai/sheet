@@ -418,7 +418,7 @@ impl Playback {
                 return None;
             }
             props.retain(|key, points| {
-                let fallback = initial(key);
+                let fallback = if matches!(key.as_str(), "height" | "width") { "auto".to_owned() } else { initial(key) };
                 let (base, important) = rest.get(key).map_or((fallback.as_str(), false), |value| priority(value));
                 if !important {
                     fill_endpoints(points, base);
@@ -568,6 +568,26 @@ impl Playback {
         std::time::Duration::try_from_secs_f32(wait).unwrap_or_default()
     }
 
+    /// When the last animation is over, or `None` when there is none or it never is.
+    pub(crate) fn ends(&self) -> Option<f64> {
+        self.animations.iter().map(|a| match a.repeat {
+            Repeat::Times(n) => Some(self.start + f64::from(a.timing.delay + a.timing.duration * n)),
+            Repeat::Forever => None,
+        }).collect::<Option<Vec<_>>>()?.into_iter().reduce(f64::max)
+    }
+
+    /// Reads `auto` as the size the layer has, so a panel can grow to its content.
+    pub(crate) fn measure(&mut self, [w, h]: [f32; 2]) {
+        for track in &mut self.animations {
+            for (key, size) in [("width", w), ("height", h)] {
+                let Some(points) = track.props.get_mut(key).filter(|p| p.iter().any(|(_, v, _)| v == "auto")) else { continue };
+                for (_, value, _) in points {
+                    if value == "auto" { *value = format!("{size}px") } else if value == "0" { *value = "0px".into() }
+                }
+            }
+        }
+    }
+
     /// Whether this playback loops until stopped.
     pub fn forever(&self) -> bool {
         self.animations.iter().any(|a| a.repeat == Repeat::Forever)
@@ -594,7 +614,8 @@ impl LiveTransition {
         let layers = Motion::Transition.effective_layers(to);
         self.properties.retain(|key, property| property.running(clock) && Self::timing(&layers, key).is_some());
         for key in previous.keys().chain(to.keys()).collect::<std::collections::BTreeSet<_>>() {
-            if key.starts_with("transition") || key.starts_with("animation") || key.starts_with("--") {
+            // `transition: all` leaves out what cannot be mixed, so what closes goes at once.
+            if key == "display" || key.starts_with("transition") || key.starts_with("animation") || key.starts_with("--") {
                 continue;
             }
             let fallback = initial(key);
