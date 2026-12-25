@@ -197,7 +197,7 @@ fn layers(t: &Theme, s: &App, ed: &Editor, width: f32, layout: &Layout) -> El {
         .unwrap_or_else(|| el().size(28., 28.).center().child(crate::icons::icon("file", 14., t.muted_fg)));
     let body = col()
         .child(header)
-        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, &s.prefs.shortcuts, width, s.prefs.components_h, Some(page))));
+        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, &s.kits, &s.prefs.shortcuts, width, s.prefs.components_h, Some(page))));
     panel(t, Sidebar::Layers, width, body)
 }
 

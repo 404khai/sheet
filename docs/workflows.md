@@ -37,6 +37,16 @@ Every layer in Sheet is a real web element styled with authored CSS — there is
 - **Assets:** Drag and drop images onto the canvas or manage uploads in the **Assets** tab. Agents can add a still PNG, JPEG or WebP with `uploadAsset` and place the returned URL separately. Enable **Shared assets** in **Settings → General** to show uploads from every design in the Assets tab without changing design ownership.
 - **Artwork placement:** Newly inserted icons, SVGs, and assets without an explicit target land clear of existing designs and the camera follows to reveal them; intentional canvas drops and explicit slot or paste targets are respected.
 
+## UI kits
+
+The **UI kits** tab in the left panel holds component libraries. [shadcn/ui](https://ui.shadcn.com) is there from the start.
+
+- **Browse:** Pick a component to see its variants, sizes and available examples drawn live. Click one to add it, or drag it onto the canvas.
+- **Edit:** What you place is ordinary layers. Buttons, badges and other simple pieces stay linked, so you can switch their variant in the Design tab.
+- **Add a kit:** Press **+** to search shadcn's directory, or paste a registry link. Sheet reads the kit once and keeps it in your library. Components that need a browser, such as cursor effects, are left out.
+- **Remove a kit:** Press the trash button beside the kit's name, or **Remove** in the list of kits. Designs keep the components they use. shadcn/ui is built in and stays.
+- **In a browser:** The web version shows the same kits. Adding or removing one there changes the library on your computer, which must be running.
+
 ## Components and linked JSX/TSX code sync
 
 ### Visual components

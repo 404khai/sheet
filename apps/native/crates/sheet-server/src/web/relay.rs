@@ -270,7 +270,8 @@ impl RequestHead {
     fn allowed(&self) -> bool {
         let parts: Vec<_> = self.path.split('/').collect();
         match (self.method.as_str(), parts.as_slice()) {
-            ("GET", ["", "library" | "image"]) | ("POST", ["", "pair" | "designs"]) => true,
+            ("GET", ["", "library" | "image" | "kits"]) | ("POST", ["", "pair" | "designs" | "kits"]) => true,
+            ("GET", ["", "kit", id]) | ("POST", ["", "kit", id, "delete"]) => valid_id(id),
             ("GET", ["", "public", id, "live" | "image"]) |
             ("GET", ["", "design", id, "live" | "picture" | "thumbnail"]) |
             ("POST", ["", "design", id, "edit" | "export" | "visibility" | "delete"]) => valid_id(id),
@@ -333,6 +334,8 @@ mod tests {
         assert!(request("/public/test/live", "GET").allowed());
         assert!(!request("/public/test/live", "POST").allowed());
         assert!(request("/design/test/visibility", "POST").allowed());
+        assert!(request("/kit/magicui", "GET").allowed() && request("/kit/magicui/delete", "POST").allowed());
+        assert!(!request("/kit/magicui/delete", "GET").allowed() && !request("/kit/..%2fsheet", "GET").allowed());
     }
 
     #[test]

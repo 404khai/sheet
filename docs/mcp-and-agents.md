@@ -47,11 +47,11 @@ Connecting the MCP server and installing the design skill are separate steps. Cl
 
 If any managed guide file was modified locally, Sheet shows the changed paths and backs them up outside skill discovery before updating.
 
-## MCP tool catalog (60 tools)
+## MCP tool catalog (63 tools)
 
 ### Code mode (opt-in)
 
-Code mode lists two tools, `search` and `execute`, in place of all 60. The agent looks up the operations it needs, then writes JavaScript that calls them as `sheet.<name>(args)`. Turn it on with `sheet mcp --stdio --code` (or `sheet-mcp --stdio --code`), or point an HTTP client at `http://127.0.0.1:4100/mcp?mode=code`.
+Code mode lists two tools, `search` and `execute`, in place of all 63. The agent looks up the operations it needs, then writes JavaScript that calls them as `sheet.<name>(args)`. Turn it on with `sheet mcp --stdio --code` (or `sheet-mcp --stdio --code`), or point an HTTP client at `http://127.0.0.1:4100/mcp?mode=code`.
 
 - A script can be a function body or an async arrow function. `await` is optional, since calls finish at once. What it logs with `console` comes back with the result (up to 4 KB), and a failed promise nothing caught fails the script.
 - Scripts run in a separate process with no filesystem or network access of their own. It is stopped after 5 seconds of computing, and on Linux and macOS above 512 MB.
@@ -66,6 +66,7 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 | **Pages, frames & editing** | `listPages`, `createPage`, `listFramePresets`, `createFrame`, `writeHtml`, `editLayer`, `setText`, `styleTextRange`, `applyWebTransaction`, `captureWebsite` |
 | **Variables & prototypes** | `listVariables`, `setVariables`, `setInteractions`, `getPlayState` |
 | **Components & code sync** | `listComponents`, `getComponent`, `importComponent`, `linkComponentUsage`, `previewComponentSync`, `confirmComponentSync`, `resetInstance` |
+| **UI kits** | `listUiKits`, `addUiKit`, `insertUiKit` |
 | **Icons, shaders & assets** | `listIconLibraries`, `searchIcons`, `previewIcons`, `insertIcon`, `insertSvg`, `styleIcon`, `replaceIcon`, `listShaders`, `insertShader`, `styleShader`, `listAssets`, `uploadAsset` |
 | **Comments & multi-agent** | `listComments`, `waitForComments`, `getCommentContext`, `createComment`, `replyToComment`, `editCommentMessage`, `reactToComment`, `claimComment`, `resolveComment`, `listAgents`, `finishWork` |
 | **Screenshots & exports** | `getWebScreenshot`, `exportDesign`, `exportCode` |
@@ -79,6 +80,15 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 - **Compact native primitives:** Use [`<sheet-icon>` and `data-sheet-repeat`](../skills/sheet-design-guide/references/web-authoring.md#write-html-into-a-design) for bundled SVGs and repeated editable layers; use inline `<svg>` or rotated/rounded CSS boxes for geometric artwork (avoid `clip-path` and CSS border-triangle hacks).
 - **Separate frames:** Omit `parentId`, `replaceId` and root insets on `writeHtml` (or call `createFrame` omitting `left`/`top`) so Sheet places the frame in free space, and pass `cssScope:"local"` for frame-specific rules.
 - **Inline previews:** `preview:"frame"` returns the enclosing frame PNG (capped at 1.6 MP without changing layout) alongside the receipt; `preview:"final"` also ends presence on a complete capture. Inspect the image, `preview.complete`, and `preview.skippedImages`, and fix any real visual defect in at most one targeted call. If a saved edit reports `preview.error`, request `getWebScreenshot` at the current revision — the edit is intact.
+
+### Using a UI kit
+
+shadcn/ui is built in. `listUiKits` names the kits in the library. With `kit` it lists that kit's components and variants, and with `component` too it returns props, exports and the kit's own example code.
+
+- `insertUiKit` with `code` takes the kit's JSX, such as `<Card><Button variant="outline">Save</Button></Card>`. It can use any component the kit exports, lucide icons and Tailwind classes. Pass `open:true` to draw dialogs, menus and popovers open, and `width` to pick which `sm:`/`md:` classes apply.
+- With `component` it places one component, optionally with `props` or a named `example`.
+- Everything arrives as ordinary layers. Simple pieces such as Button and Badge are linked components, so later variant changes are prop changes on the instance. Colours are the kit's variables (`--primary`, `--border`), with dark values under `[data-theme="dark"]`.
+- `addUiKit` adds a kit from shadcn's directory or a registry URL. It takes a few seconds, depending on the connection, and changes the person's library, so call it only when asked. `notDrawable` lists components that need a browser or data the kit has no example of.
 
 ### Upload an image
 
@@ -135,7 +145,8 @@ Everything Sheet saves lives in your OS application-data folder:
 ### Files in the data directory
 
 - `sheet.db` — SQLite database holding designs, canvas transactions, comments, inline assets (≤ 8 MiB), and layer/view state.
-- `assets/` — Content-addressed (SHA-256) files for binary assets larger than 8 MiB (up to 1 GiB each). **Always back up both `sheet.db` and `assets/` together.**
+- `assets/` — Content-addressed (SHA-256) files for binary assets larger than 8 MiB (up to 1 GiB each). **Always back up `sheet.db`, `assets/` and `ui-kits/` together.**
+- `ui-kits/` — The UI kits you added, one `.kit` file each. Without them, designs keep the components they already use, but you must add the kits again to place more.
 - `settings.json` — UI preferences (theme, accent, interface size, vibrancy, shared assets, onboarding state).
 - `handoff.key` — Random 32-byte local secret created on demand to sign hand-off and browser Play tokens.
 - `thumbnails*` — Cached Home grid thumbnails (safe to regenerate).

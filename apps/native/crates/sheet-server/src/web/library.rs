@@ -64,8 +64,10 @@ impl State {
     pub(super) fn refresh_library(&self, db: &Db) -> Result<(), u16> {
         let designs = db.design_heads(sheet_db::Listing::Active).map_err(|_| 503u16)?;
         let public = db.public_designs().map_err(|_| 503u16)?;
+        let kits = self.kit_heads();
         let mut listed = lock(&self.library.0);
-        if listed.turn > 0 && listed.library.designs == designs && listed.library.public == public { return Ok(()); }
+        if listed.turn > 0 && listed.library.designs == designs && listed.library.public == public && listed.library.kits == kits { return Ok(()); }
+        listed.library.kits = kits;
         listed.library.designs = designs;
         listed.library.public = public;
         listed.turn += 1;

@@ -98,8 +98,8 @@ export default {
       return room(env, guest[1]).fetch(`${url.origin}/public/${guest[2]}/${guest[3]}`, { headers })
     }
     if (!owner) return reply(403)
-    const allowed = get ? /^\/(library|image|design\/[\w-]{1,80}\/(live|picture|thumbnail|recovery))$/ :
-      /^\/(designs|design\/[\w-]{1,80}\/(edit|export|delete|visibility))$/
+    const allowed = get ? /^\/(library|image|kits|kit\/[\w-]{1,80}|design\/[\w-]{1,80}\/(live|picture|thumbnail|recovery))$/ :
+      /^\/(designs|kits|kit\/[\w-]{1,80}\/delete|design\/[\w-]{1,80}\/(edit|export|delete|visibility))$/
     if (!allowed.test(path)) return reply(404)
     if (Number(request.headers.get('Content-Length')) > maxUpload) return reply(413)
     headers.set('Authorization', `Bearer ${owner[2]}`)
@@ -169,7 +169,7 @@ export class Relay extends DurableObject {
     const socket = this.ctx.getWebSockets().find(ws => ws.readyState === 1)
     const key = cacheKey(path, request.headers.get('X-Sheet-Image') || '')
     if (!socket || this.replaying || (this.sync && !socket.deserializeAttachment().ready && (session || this.sync.next()))) {
-      if (request.method === 'POST' && (!session || path.endsWith('/export'))) {
+      if (request.method === 'POST' && (!session || path.endsWith('/export') || path.startsWith('/kit'))) {
         if (request.body) for await (const _ of request.body) {}
         return reply(503)
       }
@@ -418,7 +418,7 @@ export class Relay extends DurableObject {
     const status = Number.isInteger(msg.status) && msg.status >= 200 && msg.status <= 599 ? msg.status : 502
     if (entry.hash && status === 200 && !msg.stale) {
       if (entry.path.endsWith('/live') && this.sync.hasConflict(entry.path.split('/')[2])) headers.set('X-Sheet-Conflict', '1')
-      if (mime === 'text/event-stream' || mime.startsWith('image/')) {
+      if (mime === 'text/event-stream' || mime.startsWith('image/') || /^\/kit\/[\w-]+$/.test(entry.path)) {
         entry.capture = this.sync.capture(entry.key, mime, entry.hash, socket.deserializeAttachment().epoch)
       }
     }

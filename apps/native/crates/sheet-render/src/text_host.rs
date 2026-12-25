@@ -682,6 +682,11 @@ impl Host for RuneHost<'_> {
             // Lines a limit hides count too, or a narrower box would never have more.
             (0..layout.len()).filter_map(|i| layout.get(i)).map(|line| line.text_range().end).collect::<Vec<_>>()
         });
+        // Boxes sit on whole pixels, so one that fits its text can be up to half a pixel short.
+        // Only the fit allows for that: the lines are drawn at the box's own width.
+        if ends(width + 0.5).len() < 2 {
+            return None;
+        }
         let wrapped = ends(width);
         if !(2..=MOST_LINES).contains(&wrapped.len()) {
             return None;

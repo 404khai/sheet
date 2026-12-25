@@ -50,6 +50,29 @@ impl Rig {
     }
 }
 
+#[test]
+fn a_page_sees_and_removes_the_kits_the_owner_added() {
+    let rig = Rig::new();
+    let store = sheet_kits::store::Store::beside(&rig.path);
+    let kit = sheet_kits::Kit { id: "acme".into(), name: "Acme".into(), ..Default::default() };
+    store.save(&kit, sheet_kits::store::shadcn_sources().expect("sources")).expect("save");
+    rig.web.state.refresh_library(&rig.db).expect("refresh");
+    assert_eq!(lock(&rig.web.state.library.0).library.kits.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["acme"]);
+
+    let (status, mut reader) = request(&rig.web, "GET", "/kit/acme", &rig.token, 0, "", b"");
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).expect("kit");
+    assert_eq!((status, sheet_kits::Kit::unpack(&bytes)), (200, Some(kit)));
+    assert_eq!(rig.get("/kit/other", ""), 404);
+    assert_eq!(request(&rig.web, "GET", "/kit/acme", "wrong", 0, "", b"").0, 403);
+    assert_eq!(request(&rig.web, "POST", "/kit/acme/delete", "wrong", 0, "", b"").0, 403);
+
+    assert_eq!(rig.post("/kit/shadcn/delete", b"").0, 409);
+    assert_eq!(rig.post("/kit/acme/delete", b"").0, 200);
+    assert_eq!(rig.post("/kit/acme/delete", b"").0, 200);
+    assert!(store.ids().is_empty() && lock(&rig.web.state.library.0).library.kits.is_empty());
+}
+
 /// The answer to `send`, sent again while the desktop is busy: tests run together and share its limits.
 fn admitted(send: impl Fn() -> (u16, BufReader<TcpStream>)) -> (u16, String) {
     for _ in 0..200 {

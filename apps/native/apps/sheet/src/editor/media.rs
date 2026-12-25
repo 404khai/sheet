@@ -31,7 +31,7 @@ impl Editor {
         self.layout.by_node.get(id).map(|&i| self.media_bounds(i))
     }
 
-    pub(super) fn media_spot(&self, width: f64, height: f64) -> Result<(PageId, f64, f64), String> {
+    pub(crate) fn media_spot(&self, width: f64, height: f64) -> Result<(PageId, f64, f64), String> {
         let parent = self.page.clone();
         let index = parent.as_ref().and_then(|id| self.layout.by_node.get(id)).copied().unwrap_or(0);
         let page = &self.layout.boxes[index];
@@ -105,7 +105,7 @@ impl Editor {
         self.select_media(id)
     }
 
-    pub(super) fn select_media(&mut self, id: NodeId) -> bool {
+    pub(crate) fn select_media(&mut self, id: NodeId) -> bool {
         if !self.doc.nodes.contains_key(&id) {
             return false;
         }

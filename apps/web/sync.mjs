@@ -210,8 +210,12 @@ export class Sync {
       const heads = new Map(message.designs.map(d => [d.id, d]))
       const prior = this.copy(path)
       if (prior) {
-        for (const head of JSON.parse(decoder.decode(prior.bytes)).designs) {
+        const { designs, kits = [] } = JSON.parse(decoder.decode(prior.bytes))
+        for (const head of designs) {
           if (heads.get(head.id)?.revision !== head.revision) this.forget(`/design/${head.id}/thumbnail`)
+        }
+        for (const { id, at } of kits) {
+          if (!message.kits?.some(kit => kit.id === id && kit.at === at)) this.forget(`/kit/${id}`)
         }
       }
       for (const { path } of this.sql.exec("SELECT path FROM copies WHERE path LIKE '/design/%'").toArray()) {

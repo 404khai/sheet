@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 
 use rune::text::LazyFont;
 use rune::{AppHandle, AppSpec, El, Tx};
@@ -286,6 +287,59 @@ async fn send(handle: Handle, access: Access, design: String, body: Vec<u8>) {
     handle.update(move |s, _| s.answered(&design, answer));
 }
 
+/// Fetches a kit the owner added. One that never comes is asked for again when the list next arrives.
+async fn bring_kit(handle: Handle, access: Access, kit: sheet_kits::Saved) {
+    for delay in [RETRY_MS, 4 * RETRY_MS, 0] {
+        match get(&access, &format!("/kit/{}", kit.id), None).await {
+            Ok((200, bytes)) if let Some(read) = sheet_kits::Kit::unpack(&bytes) => return handle.update(move |s, _| s.kits.supply(&kit, read)),
+            Ok((200 | 404, _)) => break,
+            _ => wait(delay).await,
+        }
+    }
+    handle.update(move |s, _| s.kits.missed(&kit));
+}
+
+const NO_ANSWER: &str = "Sheet on your computer isn’t answering. Check that it is open and try again.";
+
+fn said(answer: Result<(u16, Vec<u8>), JsValue>) -> Result<Vec<u8>, String> {
+    match answer {
+        Ok((200, bytes)) => Ok(bytes),
+        Ok((409 | 502, reason)) if !reason.is_empty() => Err(String::from_utf8_lossy(&reason).into_owned()),
+        _ => Err(NO_ANSWER.into()),
+    }
+}
+
+/// shadcn's directory of kits, as the desktop read it.
+pub fn kit_directory(s: &App, send: Sender<Result<&'static [sheet_kits::Listing], String>>) {
+    let Some((handle, access)) = s.page.as_ref().map(|p| (p.handle.clone(), p.access.clone())) else { return };
+    spawn_local(async move {
+        let list = said(get(&access, "/kits", None).await)
+            .and_then(|bytes| serde_json::from_slice::<Vec<sheet_kits::Listing>>(&bytes).map_err(|_| NO_ANSWER.into()));
+        // Read once while the page is open.
+        let _ = send.send(list.map(|list| &*list.leak()));
+        handle.wake();
+    });
+}
+
+/// Has the desktop add the kit `asked` names to the library.
+pub fn add_kit(s: &App, asked: String, send: Sender<Result<sheet_kits::Kit, String>>) {
+    let Some((handle, access)) = s.page.as_ref().map(|p| (p.handle.clone(), p.access.clone())) else { return };
+    spawn_local(async move {
+        let answer = post(&access, "/kits", asked.as_bytes(), EXPORT_MS).await.map(|(response, bytes)| (response.status(), bytes));
+        let _ = send.send(said(answer).and_then(|bytes| sheet_kits::Kit::unpack(&bytes).ok_or_else(|| NO_ANSWER.into())));
+        handle.wake();
+    });
+}
+
+/// Has the desktop forget a kit, which the list then leaves out.
+pub fn remove_kit(s: &App, id: String, done: impl FnOnce(&mut App, Result<(), String>) + Send + 'static) {
+    let Some((handle, access)) = s.page.as_ref().map(|p| (p.handle.clone(), p.access.clone())) else { return };
+    spawn_local(async move {
+        let answer = post(&access, &format!("/kit/{id}/delete"), b"", EDIT_MS).await.map(|(response, bytes)| (response.status(), bytes));
+        handle.update(move |s, _| done(s, said(answer).map(drop)));
+    });
+}
+
 fn recover(s: &mut App, design: &str) {
     let Some(page) = &s.page else { return };
     let (access, handle, id) = (page.access.clone(), page.handle.clone(), design.to_owned());
@@ -447,12 +501,14 @@ impl App {
     }
 
     fn receive_library(&mut self, mut lists: Vec<Library>, cloud: bool) -> bool {
-        let App { page: Some(page), db: Ok(db), prefs, .. } = self else { return false };
+        let App { page: Some(page), db: Ok(db), prefs, kits: shelf, .. } = self else { return false };
         let first = page.line == Line::Opening;
         let changed = std::mem::replace(&mut page.line, Line::Live) != Line::Live || page.cloud != cloud;
         page.cloud = cloud;
         let Some(library) = lists.pop() else { return changed };
         if stored(PREFS).is_none() && let Some(accent) = crate::theme::Accent::parse(&library.accent) { prefs.accent = accent; }
+        let kits = library.kits.into_iter().map(|k| sheet_kits::Saved { id: k.id, at: k.at }).collect();
+        for kit in shelf.follow(kits) { spawn_local(bring_kit(page.handle.clone(), page.access.clone(), kit)); }
         db.take_public(library.public);
         db.take_list(library.designs);
         if let Some(language) = crate::i18n::Language::parse(&library.language) {
