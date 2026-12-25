@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Sheet WASM spike</title>
+    <style>
+      html, body { margin: 0; background: #161616; overflow: hidden }
+      #sheet-canvas { display: block }
+    </style>
+  </head>
+  <body>
+    <canvas id="sheet-canvas"></canvas>
+    <script type="module">
+      import init, { mount, export_png } from './app.js'
+
+      const params = new URLSearchParams(location.search)
+      const docUrl = params.get('doc') || '/spike.json'
+      const width = Number(params.get('w') || 560)
+      const height = Number(params.get('h') || 400)
+      const canvas = document.getElementById('sheet-canvas')
+      canvas.width = width
+      canvas.height = height
+      canvas.style.width = `${width}px`
+      canvas.style.height = `${height}px`
+
+      window.sheet = { ready: false, error: null }
+      window.exportPng = () => export_png('sheet-canvas')
+      try {
+        const json = await (await fetch(docUrl)).text()
+        await init()
+        mount('sheet-canvas', json, width, height)
+        window.sheet.ready = true
+      } catch (error) {
+        window.sheet.error = String(error?.message ?? error)
+        throw error
+      }
+    </script>
+  </body>
+</html>

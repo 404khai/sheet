@@ -3446,6 +3446,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sheet-wasm"
+version = "1.0.5"
+dependencies = [
+ "image",
+ "js-sys",
+ "rune",
+ "sheet-css",
+ "sheet-layout",
+ "sheet-model",
+ "sheet-render",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "sheet-web"
 version = "1.0.5"
 dependencies = [
