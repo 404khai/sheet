@@ -35,12 +35,22 @@ pub struct VectorExport {
 /// `opts.root` (or Page 1) as an SVG. `opts.format` and `opts.pixel_ratio` only affect the
 /// images embedded in it.
 pub fn svg(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<VectorExport, CaptureError> {
+    svg_filtered(doc, opts, None).map(|(file, _)| file)
+}
+
+/// Allow callers to decline authored SVG subtrees before copying them into the file.
+/// Report missing images from this same layout without a second render.
+pub fn svg_filtered(
+    doc: Arc<Document>,
+    opts: &CaptureOptions<'_>,
+    allow: Option<fn(&Document, &str) -> bool>,
+) -> Result<(VectorExport, Vec<crate::capture::SkippedImage>), CaptureError> {
     let scene = scene(doc, opts, false)?;
     let [rx, ry, w, h] = scene.region;
     if w <= 0.0 || h <= 0.0 {
         return Err(CaptureError::NotDrawn(opts.root.unwrap_or("Page 1").to_owned()));
     }
-    let mut out = Writer { scene: &scene, images: opts.images, defs: String::new(), body: String::new(), next_id: 0, notes: Vec::new() };
+    let mut out = Writer { allow, scene: &scene, images: opts.images, defs: String::new(), body: String::new(), next_id: 0, notes: Vec::new() };
     let bg = scene.background;
     if bg.a > 0.001 {
         let encode = |linear: f32| {
@@ -72,16 +82,26 @@ pub fn svg(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<VectorExport
     let mut notes = out.notes;
     notes.sort();
     notes.dedup();
-    Ok(VectorExport { svg, width: w, height: h, notes })
+    let skipped = if allow.is_some() {
+        crate::capture::export_image_issues(&scene.styled, &scene.layout, opts.images, opts.root)
+    } else {
+        Vec::new()
+    };
+    Ok((VectorExport { svg, width: w, height: h, notes }, skipped))
 }
 
 /// `opts.root` (or Page 1) as a one-page PDF holding the capture as a JPEG. The page is the
 /// region's size in points (1 CSS px = 0.75 pt).
 pub fn pdf(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<Vec<u8>, CaptureError> {
     let shot = crate::capture::capture(doc, &CaptureOptions { format: ImageFormat::Jpeg, ..opts.clone() })?;
-    let ratio = opts.pixel_ratio.clamp(1.0, 3.0);
+    Ok(pdf_from_jpeg(&shot, opts.pixel_ratio))
+}
+
+/// Wrap a JPEG capture, letting callers keep diagnostics from the same draw.
+pub fn pdf_from_jpeg(shot: &crate::Captured, pixel_ratio: f32) -> Vec<u8> {
+    let ratio = pixel_ratio.clamp(1.0, 3.0);
     let (pw, ph) = (shot.width as f32 / ratio * 0.75, shot.height as f32 / ratio * 0.75);
-    Ok(jpeg_pdf(&shot.bytes, shot.width, shot.height, pw, ph))
+    jpeg_pdf(&shot.bytes, shot.width, shot.height, pw, ph)
 }
 
 /// A minimal PDF 1.4 file: one page of `pw`×`ph` points showing a `w`×`h` JPEG.
@@ -136,6 +156,7 @@ fn top_boxes(scene: &Scene) -> Vec<usize> {
 }
 
 struct Writer<'a> {
+    allow: Option<fn(&Document, &str) -> bool>,
     scene: &'a Scene,
     images: &'a crate::Images,
     defs: String,
@@ -335,6 +356,10 @@ impl Writer<'_> {
         let [x, y, w, h] = rect;
         match content {
             Content::Svg => {
+                if self.allow.is_some_and(|allow| !allow(&self.scene.doc, id)) {
+                    self.notes.push("Inline SVG with unsupported content or references was omitted.".into());
+                    return;
+                }
                 let inner = self.scene.doc.portable_node_html(id);
                 let _ = write!(self.body, r#"<svg x="{}" y="{}" width="{}" height="{}" overflow="visible">{}</svg>"#, num(x), num(y), num(w), num(h), strip_outer_svg(&inner));
             }

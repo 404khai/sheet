@@ -2945,3 +2945,85 @@ fn dry_run_frame_overflow_preserves_fractional_offsets() {
         {"nodeId":flush,"edge":"right","pixels":0.25}
     ]));
 }
+
+#[test]
+fn mcp_export_design_svg_and_pdf_keep_scope_and_overwrite_guards() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("sheet.db");
+    let design = sheet_db::Db::open(&path).unwrap().create("Documents").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let (written, err) = call(addr, &sid, "writeHtml", json!({
+        "designId":design,
+        "html":"<div style='width:120px;height:60px;background:red'>Hello</div><div>Neighbour</div>"
+    }));
+    assert!(!err, "{written}");
+    for (format, mime, encoding) in [("svg", "image/svg+xml", "utf8"), ("pdf", "application/pdf", "base64")] {
+        let mut args = json!({"designId":design,"rootId":written["rootIds"][0],"format":format,"pixelRatio":2});
+        let export = |args: &Value| call(addr, &sid, "exportDesign", args.clone());
+        let (inline, error) = export(&args);
+        assert!(!error, "{inline}");
+        assert_eq!(inline["mimeType"], mime);
+        assert_eq!(inline["encoding"], encoding);
+        assert_eq!(inline["revision"], written["revision"]);
+        let data = inline["data"].as_str().unwrap();
+        let bytes = if format == "svg" {
+            assert!(data.contains("viewBox=\"0 0 120 60\"") && data.contains("Hello") && !data.contains("Neighbour"));
+            data.as_bytes().to_vec()
+        } else {
+            let pdf = sheet_db::b64::decode(data).unwrap();
+            assert!(pdf.starts_with(b"%PDF-1.4") && pdf.ends_with(b"%%EOF\n"));
+            assert!(String::from_utf8_lossy(&pdf).contains("/MediaBox [0 0 90 45]"));
+            pdf
+        };
+        assert_eq!(inline["bytes"], bytes.len());
+        let file = dir.path().join(format!("frame.{format}"));
+        args["path"] = json!(file);
+        let (saved, error) = export(&args);
+        assert!(!error && saved.get("data").is_none(), "{saved}");
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        std::fs::write(&file, b"original").unwrap();
+        assert!(export(&args).1);
+        assert_eq!(std::fs::read(&file).unwrap(), b"original");
+        args["confirmed"] = json!(true);
+        assert!(!export(&args).1);
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        args["rootId"] = json!("missing");
+        assert!(export(&args).1);
+    }
+}
+
+#[test]
+fn mcp_document_exports_report_omissions_without_repeating_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let design = sheet_db::Db::open(&path).unwrap().create("References").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let (written, err) = call(addr, &sid, "writeHtml", json!({
+        "designId":design,
+        "html":r#"<div style="width:140px;height:100px">
+            <img data-name="Missing" src="file:///private/fixture.png" style="width:30px;height:30px">
+            <svg width="40" height="40"><image href="file:///private/nested.png" width="20" height="20"/></svg>
+            <svg width="10" height="10"><circle cx="5" cy="5" r="4"/></svg>
+        </div>"#
+    }));
+    assert!(!err, "{written}");
+    for format in ["svg", "pdf"] {
+        let mut args = json!({"designId":design,"format":format,"rootId":written["rootIds"][0]});
+        let (inline, err) = call(addr, &sid, "exportDesign", args.clone());
+        assert!(!err && inline["complete"] == false, "{format}");
+        assert_eq!(inline["skippedImages"][0]["nodeId"], written["namedIds"]["Missing"]);
+        assert_eq!(inline["skippedImages"][0]["reason"], "blocked");
+        assert!(!inline.to_string().contains("/private/"));
+        if format == "svg" {
+            assert!(inline["data"].as_str().unwrap().contains("<circle"));
+            assert!(inline["warnings"].as_array().unwrap().iter().any(|note| note.as_str().unwrap().contains("Inline SVG")));
+            let file = dir.path().join("safe.svg");
+            args["path"] = json!(file);
+            let (saved, err) = call(addr, &sid, "exportDesign", args);
+            assert!(!err && saved["warnings"] == inline["warnings"]);
+            assert_eq!(std::fs::read_to_string(file).unwrap(), inline["data"]);
+        }
+    }
+}

@@ -829,8 +829,8 @@ impl Call<'_> {
             "exportDesign" => {
                 let design = str_arg(args, "designId")?;
                 let format = str_arg(args, "format")?;
-                if !matches!(format, "html" | "png" | "jpg" | "webp" | "json" | "tsx" | "jsx" | "effect-ui") {
-                    return Err(ToolError(format!("`format` must be html, tsx, jsx, effect-ui, png, jpg, webp or json, not \"{format}\". Nothing was exported.")));
+                if !matches!(format, "html" | "png" | "jpg" | "webp" | "svg" | "pdf" | "json" | "tsx" | "jsx" | "effect-ui") {
+                    return Err(ToolError(format!("`format` must be html, tsx, jsx, effect-ui, png, jpg, webp, svg, pdf or json, not \"{format}\". Nothing was exported.")));
                 }
                 let tailwind = match opt_str(args, "styling").unwrap_or("css") {
                     "css" => false,
@@ -861,6 +861,15 @@ impl Call<'_> {
                 let filename = format!("{}.{ext}", slug(&document.name));
                 let mut meta = json!({ "filename": filename, "revision": revision });
                 let (mime, bytes, size) = match format {
+                    "svg" | "pdf" => {
+                        if args.get("rootId").is_some() { str_arg(args, "rootId")?; }
+                        let view = crate::screenshots::View::from_args(args);
+                        if format == "svg" {
+                            ("image/svg+xml", view.svg(db, document, &mut meta)?, None)
+                        } else {
+                            ("application/pdf", view.pdf(db, document, &mut meta)?, None)
+                        }
+                    }
                     "html" | "tsx" | "jsx" | "effect-ui" => {
                         let styling = if tailwind { sheet_model::code::Styling::Tailwind } else { sheet_model::code::Styling::Inline };
                         let target = match format {
@@ -889,6 +898,11 @@ impl Call<'_> {
                 if let Some(path) = target {
                     write_design_export(&path, &bytes, confirmed)?;
                     meta["path"] = json!(path.display().to_string());
+                    return Ok(meta);
+                }
+                if format == "pdf" {
+                    meta["encoding"] = json!("base64");
+                    meta["data"] = json!(crate::base64_encode(&bytes));
                     return Ok(meta);
                 }
                 match size {

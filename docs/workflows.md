@@ -146,8 +146,8 @@ Image and PDF exports use the artwork’s bounds on open pages. A bounded page k
 | Format | Where to use it | Behavior |
 | --- | --- | --- |
 | **PNG / JPG / WebP** | Export panel (WebP), layer presets PNG/JPG (1×/2×/3×), or MCP (`exportDesign`, `getWebScreenshot`) | GPU-rendered raster; WebP keeps alpha like PNG. Paper shaders render a still frame. |
-| **SVG** | Native Export panel / layer presets | Editable vector boxes, borders, gradients, icons, images, and text; shaders and blur require raster export. |
-| **PDF** | Native Export panel / layer presets | Single-page flattened raster at the selected scale. |
+| **SVG** | Export panel, layer presets or `exportDesign` with `svg` | Editable vector boxes, borders, gradients, icons, images, and text; shaders and blur require raster export. |
+| **PDF** | Export panel, layer presets or `exportDesign` with `pdf` | Single-page flattened raster at the selected scale. |
 | **HTML** | Export panel, right-click → **Copy as HTML**, or MCP (`exportDesign`) | Embeds local images. **Embed licensed fonts** packages supported Inter, IBM Plex Mono and Space Mono faces with notices. Agents can ask for Tailwind classes, whose browser script needs network access. |
 | **React (TSX / JSX)** | MCP (`exportCode`, `exportDesign`) | CSS or Tailwind styling; keeps component props; embeds local images. |
 | **JSON** | Export panel or MCP (`exportDesign`) | Exports the entire document (all pages); local assets stay references. |

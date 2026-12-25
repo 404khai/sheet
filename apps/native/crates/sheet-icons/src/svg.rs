@@ -451,3 +451,21 @@ fn collect(doc: &Document, index: &sheet_model::Index, id: &str, inherited: &she
         collect(doc, index, c, &here, out);
     }
 }
+
+/// An authored subtree is copied verbatim on vector export. Unlike import,
+/// reject the whole subtree if it would need any active content stripped.
+pub fn portable_subtree(doc: &Document, root: &str) -> bool {
+    let ids = doc.descendants(&doc.index(), root);
+    std::iter::once(root).chain(ids.iter().map(String::as_str)).all(|id| {
+        let Some(e) = doc.element(id) else { return false };
+        KEPT.contains(&e.tag.as_str()) && e.attributes.iter().chain(&e.styles).all(|(name, value)| {
+            let key = name.as_str();
+            if key == "xmlns" && value == "http://www.w3.org/2000/svg" { return true; }
+            if key == "xmlns:xlink" && value == "http://www.w3.org/1999/xlink" { return true; }
+            key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && (key == "xlink:href" || key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+                && !value.contains('\\') && !value.contains("/*")
+                && keep_attribute(key, &value.to_ascii_lowercase())
+        })
+    })
+}
