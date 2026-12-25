@@ -1800,6 +1800,42 @@ fn a_pi_session_claims_the_comment_that_mentions_it() {
 }
 
 #[test]
+fn grok_and_prime_sessions_claim_the_comments_that_mention_them() {
+    use sheet_db::comments::{Anchor, NewComment, mention};
+    let temp = tempfile::tempdir().expect("temp");
+    let path = temp.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("db");
+    let addr = crate::spawn("127.0.0.1:0", path, crate::Presence::default()).expect("server");
+    let open = |route: &str, client: &str| {
+        let body = json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"clientInfo":{"name":client}}});
+        ureq::post(&format!("http://{addr}{route}")).send_string(&body.to_string()).expect("initialize")
+            .header("Mcp-Session-Id").expect("session").to_owned()
+    };
+    let grok = open("/mcp", "grok-build");
+    // Prime Agent introduces itself as "mcp", the default of the SDK it uses.
+    let (prime, unnamed) = (open("/mcp?client=prime-agent", "mcp"), open("/mcp", "mcp"));
+    let design = db.create("Review").expect("design").id;
+    let post = |body: &str, assign: Option<&str>| db.create_comment_thread(&design, NewComment {
+        anchor: Anchor::Canvas { page_id: None, at: [10.0, 20.0] },
+        label: "Canvas", body, author: "user", assign, markup: Vec::new(),
+    }).expect("comment").id;
+    for (body, assign, session, other, name) in [
+        ("Tighten this @grok", mention("Tighten this @grok"), &grok, &prime, "Grok"),
+        ("Tighten this @cursor", mention("Tighten this @cursor"), &grok, &prime, "Grok"),
+        ("Assigned before the rename", Some("cursor"), &grok, &prime, "Grok"),
+        ("Tighten this @prime-agent.", mention("Tighten this @prime-agent."), &prime, &unnamed, "Prime"),
+        ("Tighten this @prime", mention("Tighten this @prime"), &prime, &grok, "Prime"),
+    ] {
+        let id = post(body, assign);
+        let claim = json!({"designId":design, "commentId":id});
+        assert!(call(addr, other, "claimComment", claim.clone()).1, "{body}: not theirs");
+        let (claimed, err) = call(addr, session, "claimComment", claim);
+        assert!(!err, "{body}: {claimed}");
+        assert_eq!(db.comment(&design, &id).expect("comment").status.agent(), Some(name));
+    }
+}
+
+#[test]
 fn a_batch_of_comments_resolves_only_when_its_shared_fix_is_applied() {
     use sheet_db::comments::{Anchor, NewComment};
     let temp = tempfile::tempdir().expect("temp");

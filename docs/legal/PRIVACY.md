@@ -34,7 +34,7 @@ You can back this data up, move it, or delete it by copying or removing that fol
 
 The app starts a local server bound to `127.0.0.1`. It serves the editor, the MCP endpoint, and handoff links. It is not reachable from other machines unless you expose it yourself.
 
-When you point an MCP client (for example Claude or Cursor) at it, that client can read and change your designs through the tools you allow. The client receives the design context those tools return. What it does with that data is governed by the client's own terms and privacy policy, not ours.
+When you point an MCP client (for example Claude or Grok Build) at it, that client can read and change your designs through the tools you allow. The client receives the design context those tools return. What it does with that data is governed by the client's own terms and privacy policy, not ours.
 
 Handoff links package design data and token-scoped asset URLs. They work only while the app is running on your machine and can reach the recipient.
 

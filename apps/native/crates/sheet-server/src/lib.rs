@@ -299,7 +299,7 @@ fn serve_stdio_as(db_path: PathBuf, presence: Presence, input: impl std::io::Buf
         if line.trim().is_empty() {
             continue;
         }
-        let (_, reply, opened) = mcp(&shared, &db, &line, session.as_ref(), code);
+        let (_, reply, opened) = mcp(&shared, &db, &line, session.as_ref(), code, None);
         if opened.is_some() {
             session = opened;
         }
@@ -465,8 +465,11 @@ fn handle(shared: &Shared, db: &Db, bound: SocketAddr, mut request: Request) {
                 }
             };
             // `/mcp?mode=code` offers `search` and `execute` in place of every tool.
-            let code = url.split_once('?').is_some_and(|(_, query)| query.split('&').any(|p| p == "mode=code"));
-            let (status, out, opened) = mcp(shared, db, &body, session.as_ref(), code);
+            let query = url.split_once('?').map_or("", |(_, query)| query);
+            let code = query.split('&').any(|p| p == "mode=code");
+            // `/mcp?client=<name>` names a client whose own `initialize` does not.
+            let client = query.split('&').find_map(|p| p.strip_prefix("client="));
+            let (status, out, opened) = mcp(shared, db, &body, session.as_ref(), code, client);
             let extra = opened.and_then(|a| header("Mcp-Session-Id", &a.session)).into_iter().collect();
             match out {
                 Some(v) => respond(request, status, v.to_string(), extra),
@@ -556,9 +559,9 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-/// One JSON-RPC message (or batch). Returns the HTTP status, the response (none for
+/// One JSON-RPC message (or batch). `named` is who the address says is calling. Returns the HTTP status, the response (none for
 /// notifications), and the new session after `initialize`.
-fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>, code: bool) -> (u16, Option<Value>, Option<Arc<Agent>>) {
+fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>, code: bool, named: Option<&str>) -> (u16, Option<Value>, Option<Arc<Agent>>) {
     static ANONYMOUS: std::sync::LazyLock<Agent> = std::sync::LazyLock::new(|| Agent {
         session: String::new(), kind: AgentKind::Other, name: "Agent".into(),
     });
@@ -578,7 +581,7 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>, code:
                 if let Some(existing) = session {
                     new_session = Some(existing.clone());
                 } else if new_session.is_none() {
-                    let client = params.pointer("/clientInfo/name").and_then(Value::as_str).unwrap_or("agent");
+                    let client = named.or_else(|| params.pointer("/clientInfo/name").and_then(Value::as_str)).unwrap_or("agent");
                     let mut bytes = [0; 16];
                     if getrandom::getrandom(&mut bytes).is_err() {
                         return Some(rpc_error(id, -32603, "Unable to open a new session. Retry initialize."));

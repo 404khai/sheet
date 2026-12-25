@@ -126,7 +126,7 @@
 .participants { gap: .88em; padding: 0 .65em; }
 .participants img { width: 1.4em; height: 1.4em; }
 .participants [data-agent="Codex"] { scale: 1.3; }
-.dark .participants :is([data-agent="Cursor"], [data-agent="OpenCode"], [data-agent="GitHub Copilot"]) { filter: invert(1); }
+.dark .participants :is([data-agent="Grok Build"], [data-agent="Prime Agent"], [data-agent="OpenCode"], [data-agent="GitHub Copilot"]) { filter: invert(1); }
 .zoom { gap: 1.2em; color: var(--text); font-weight: 550; }
 .zoom .glyph { width: 1.1em; color: var(--quiet); }
 .thread .app-tile { --tile-size: 1.75em; }

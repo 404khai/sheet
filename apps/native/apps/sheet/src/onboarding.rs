@@ -487,7 +487,7 @@ fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
     };
     let mut grid = col().items_center().gap(8.);
     let choices = [
-        Agent::ClaudeCode, Agent::Codex, Agent::Cursor, Agent::VsCode, Agent::OpenCode, Agent::Antigravity, Agent::Pi,
+        Agent::ClaudeCode, Agent::Codex, Agent::GrokBuild, Agent::VsCode, Agent::OpenCode, Agent::Antigravity, Agent::Pi, Agent::PrimeAgent,
     ];
     for pair in choices.chunks(2) {
         grid = grid.child(row().gap(8.).children(pair.iter().map(|agent| slot(*agent))));

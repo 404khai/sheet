@@ -34,7 +34,7 @@ fn a_broken_config_is_left_alone() {
     let h = home();
     let _ = std::fs::create_dir_all(h.join(".cursor"));
     std::fs::write(h.join(".cursor/mcp.json"), "{ not json").ok();
-    assert!(matches!(install_agent(Agent::Cursor, URL, &h), Err(InstallError::Unreadable { .. })));
+    assert!(matches!(install_agent(Agent::GrokBuild, URL, &h), Err(InstallError::Unreadable { .. })));
     assert_eq!(std::fs::read_to_string(h.join(".cursor/mcp.json")).unwrap_or_default(), "{ not json");
 }
 
@@ -89,19 +89,41 @@ fn pi_reads_the_sheet_server_from_its_agent_folder() {
 }
 
 #[test]
+fn grok_build_keeps_the_entry_cursor_had() {
+    let h = tempfile::tempdir().expect("home");
+    write_atomic(&h.path().join(".cursor/mcp.json"), &format!(r#"{{"mcpServers":{{"sheet":{{"url":"{URL}"}}}}}}"#)).expect("write");
+    assert_eq!(configuration(Agent::GrokBuild, URL, h.path()), Configuration::Current);
+}
+
+#[test]
+fn prime_agent_settings_keep_the_rest_and_name_the_client() {
+    let h = tempfile::tempdir().expect("home");
+    let path = h.path().join(".prime/agent/settings.json");
+    write_atomic(&path, r#"{"theme":"dark","mcpServers":{"docs":{"type":"http","url":"x"}}}"#).expect("write");
+    assert_eq!(configuration(Agent::PrimeAgent, URL, h.path()), Configuration::Missing);
+    assert_eq!(install_agent(Agent::PrimeAgent, URL, h.path()), Ok((path.clone(), Installed::Installed)));
+    let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
+    assert_eq!(cfg, serde_json::json!({ "theme": "dark", "mcpServers": {
+        "docs": { "type": "http", "url": "x" },
+        "sheet": { "type": "http", "url": format!("{URL}?client=prime-agent") },
+    } }));
+    assert_eq!(configuration(Agent::PrimeAgent, URL, h.path()), Configuration::Current);
+}
+
+#[test]
 fn updating_a_json_endpoint_keeps_agent_options_and_refuses_malformed_maps() {
     let h = tempfile::tempdir().expect("home");
-    let path = Agent::Cursor.config_path(h.path());
+    let path = Agent::GrokBuild.config_path(h.path());
     write_atomic(&path, r#"{"mcpServers":{"sheet":{"url":"old","disabled":true,"timeout":30}}}"#).expect("write");
-    assert_eq!(configuration(Agent::Cursor, URL, h.path()), Configuration::NeedsUpdate);
-    install_agent(Agent::Cursor, URL, h.path()).expect("update");
+    assert_eq!(configuration(Agent::GrokBuild, URL, h.path()), Configuration::NeedsUpdate);
+    install_agent(Agent::GrokBuild, URL, h.path()).expect("update");
     let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
     assert_eq!(cfg["mcpServers"]["sheet"]["timeout"], 30);
     assert_eq!(cfg["mcpServers"]["sheet"]["disabled"], false);
-    assert_eq!(configuration(Agent::Cursor, URL, h.path()), Configuration::Current);
+    assert_eq!(configuration(Agent::GrokBuild, URL, h.path()), Configuration::Current);
     for bad in [r#"{"mcpServers":[]}"#, r#"{"mcpServers":{"sheet":"other"}}"#] {
         write_atomic(&path, bad).expect("write");
-        assert!(install_agent(Agent::Cursor, URL, h.path()).is_err());
+        assert!(install_agent(Agent::GrokBuild, URL, h.path()).is_err());
         assert_eq!(std::fs::read_to_string(&path).expect("preserved"), bad);
     }
 }

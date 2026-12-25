@@ -168,22 +168,24 @@ pub fn agent_logo(agent: sheet_setup::Agent, size: f32, ink: Color) -> El {
 
     static CLAUDE_CODE: Icon = Icon::svg("claude-code", include_str!("../icons/agents/claude-code.svg"));
     static CODEX: Icon = Icon::svg("codex", include_str!("../icons/agents/codex.svg"));
-    static CURSOR: Icon = Icon::svg("cursor", include_str!("../icons/agents/cursor.svg"));
+    static GROK_BUILD: Icon = Icon::svg("grok-build", include_str!("../icons/agents/grok-build.svg"));
     static VS_CODE: Icon = Icon::svg("vscode", include_str!("../icons/agents/vscode.svg"));
     static GITHUB_COPILOT: Icon = Icon::svg("github-copilot", include_str!("../icons/agents/github-copilot.svg"));
     static OPEN_CODE: Icon = Icon::svg("opencode", include_str!("../icons/agents/opencode.svg"));
     static ANTIGRAVITY: Icon = Icon::svg("antigravity", include_str!("../icons/agents/antigravity.svg"));
     static PI: Icon = Icon::svg("pi", include_str!("../icons/agents/pi.svg"));
+    static PRIME_AGENT: Icon = Icon::svg("prime-agent", include_str!("../icons/agents/prime-agent.svg"));
 
     let logo = match agent {
         Agent::ClaudeCode => &CLAUDE_CODE,
         Agent::Codex => &CODEX,
-        Agent::Cursor => &CURSOR,
+        Agent::GrokBuild => &GROK_BUILD,
         Agent::VsCode => &VS_CODE,
         Agent::GithubCopilot => &GITHUB_COPILOT,
         Agent::OpenCode => &OPEN_CODE,
         Agent::Antigravity => &ANTIGRAVITY,
         Agent::Pi => &PI,
+        Agent::PrimeAgent => &PRIME_AGENT,
     };
     rune::icon(logo, size).color(ink)
 }
@@ -198,19 +200,20 @@ pub fn presence_mark(kind: sheet_server::AgentKind, size: f32, ink: Color) -> El
     let (agent, color) = match kind {
         AgentKind::Claude => (Agent::ClaudeCode, ink),
         AgentKind::Codex => (Agent::Codex, ink),
-        AgentKind::Cursor => (Agent::Cursor, tint("#398de8")),
+        AgentKind::Grok => (Agent::GrokBuild, tint("#398de8")),
         AgentKind::VsCode => (Agent::VsCode, ink),
         AgentKind::Copilot => (Agent::GithubCopilot, tint("#8e74ee")),
         AgentKind::Opencode => (Agent::OpenCode, tint("#19a399")),
         AgentKind::Antigravity => (Agent::Antigravity, ink),
         AgentKind::Pi => (Agent::Pi, ink),
+        AgentKind::Prime => (Agent::PrimeAgent, tint("#d9822b")),
         AgentKind::Other => return icon("bot", size, tint("#608cf6")),
     };
     agent_logo_color(agent, size, color)
 }
 
 /// An agent's logo in its own brand colours where it has them (Claude Code, Codex, VS Code,
-/// Antigravity, Pi). Cursor, GitHub Copilot and OpenCode are single-colour marks and draw in `ink`.
+/// Antigravity, Pi). The others are single-colour marks and draw in `ink`.
 pub fn agent_logo_color(agent: sheet_setup::Agent, size: f32, ink: Color) -> El {
     use sheet_setup::Agent;
 
@@ -226,7 +229,7 @@ pub fn agent_logo_color(agent: sheet_setup::Agent, size: f32, ink: Color) -> El 
         Agent::VsCode => &VS_CODE,
         Agent::Antigravity => &ANTIGRAVITY,
         Agent::Pi => &PI,
-        Agent::Cursor | Agent::GithubCopilot | Agent::OpenCode => return agent_logo(agent, size, ink),
+        Agent::GrokBuild | Agent::GithubCopilot | Agent::OpenCode | Agent::PrimeAgent => return agent_logo(agent, size, ink),
     };
     // Codex's blossom fills only the middle of its box (its tile is dropped); match the others.
     let size = if agent == Agent::Codex { size * 1.3 } else { size };

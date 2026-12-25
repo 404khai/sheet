@@ -2,10 +2,11 @@ import type { ReactNode } from 'react'
 import type { Platform } from './download'
 import claude from './marks/claude.svg?inline'
 import codex from '../../native/apps/sheet/icons/agents/codex.svg?inline'
-import cursor from '../../native/apps/sheet/icons/agents/cursor.svg?inline'
+import grokBuild from '../../native/apps/sheet/icons/agents/grok-build.svg?inline'
 import copilot from '../../native/apps/sheet/icons/agents/github-copilot.svg?inline'
 import opencode from '../../native/apps/sheet/icons/agents/opencode.svg?inline'
 import pi from '../../native/apps/sheet/icons/agents/color/pi.svg?inline'
+import primeAgent from '../../native/apps/sheet/icons/agents/prime-agent.svg?inline'
 import vscode from '../../native/apps/sheet/icons/agents/vscode.svg?inline'
 import antigravity from '../../native/apps/sheet/icons/agents/color/antigravity.svg?inline'
 import claudeColor from '../../native/apps/sheet/icons/agents/color/claude-code.svg?inline'
@@ -59,10 +60,11 @@ const agents = {
   'GitHub Copilot': copilot,
   Codex: codex,
   'Claude Code': claude,
-  Cursor: cursor,
+  'Grok Build': grokBuild,
   OpenCode: opencode,
   Antigravity: antigravity,
   Pi: pi,
+  'Prime Agent': primeAgent,
 }
 
 export type Agent = keyof typeof agents

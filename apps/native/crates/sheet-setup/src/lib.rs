@@ -18,27 +18,29 @@ pub const SKILL_NAME: &str = "sheet-design-guide";
 pub enum Agent {
     ClaudeCode,
     Codex,
-    Cursor,
+    GrokBuild,
     VsCode,
     GithubCopilot,
     OpenCode,
     Antigravity,
     Pi,
+    PrimeAgent,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 8] = [Agent::ClaudeCode, Agent::Codex, Agent::Cursor, Agent::VsCode, Agent::GithubCopilot, Agent::OpenCode, Agent::Antigravity, Agent::Pi];
+    pub const ALL: [Agent; 9] = [Agent::ClaudeCode, Agent::Codex, Agent::GrokBuild, Agent::VsCode, Agent::GithubCopilot, Agent::OpenCode, Agent::Antigravity, Agent::Pi, Agent::PrimeAgent];
 
     pub fn id(self) -> &'static str {
         match self {
             Agent::ClaudeCode => "claude-code",
             Agent::Codex => "codex",
-            Agent::Cursor => "cursor",
+            Agent::GrokBuild => "grok-build",
             Agent::VsCode => "vscode",
             Agent::GithubCopilot => "github-copilot",
             Agent::OpenCode => "opencode",
             Agent::Antigravity => "antigravity",
             Agent::Pi => "pi",
+            Agent::PrimeAgent => "prime-agent",
         }
     }
 
@@ -46,33 +48,38 @@ impl Agent {
         match self {
             Agent::ClaudeCode => "Claude Code",
             Agent::Codex => "Codex",
-            Agent::Cursor => "Cursor",
+            Agent::GrokBuild => "Grok Build",
             Agent::VsCode => "VS Code",
             Agent::GithubCopilot => "GitHub Copilot",
             Agent::OpenCode => "OpenCode",
             Agent::Antigravity => "Antigravity",
             Agent::Pi => "Pi",
+            Agent::PrimeAgent => "Prime Agent",
         }
     }
 
-    /// The config file this agent reads its MCP servers from.
+    /// The config file this agent reads its MCP servers from. Grok Build was Cursor until
+    /// November 2026; its app and its terminal client both still read Cursor's file.
     pub fn config_path(self, home: &Path) -> PathBuf {
         match self {
             Agent::ClaudeCode => home.join(".claude.json"),
             Agent::Codex => home.join(".codex").join("config.toml"),
-            Agent::Cursor => home.join(".cursor").join("mcp.json"),
+            Agent::GrokBuild => home.join(".cursor").join("mcp.json"),
             Agent::VsCode | Agent::GithubCopilot => vscode_user_dir(home).join("mcp.json"),
             Agent::OpenCode => home.join(".config").join("opencode").join("opencode.json"),
             Agent::Antigravity => home.join(".gemini").join("antigravity").join("mcp_config.json"),
             Agent::Pi => home.join(".pi").join("agent").join("mcp.json"),
+            Agent::PrimeAgent => home.join(".prime").join("agent").join("settings.json"),
         }
     }
 
     /// The JSON key holding the server map, and Sheet's entry in it.
     fn json_entry(self, url: &str) -> (&'static str, Json) {
         match self {
-            Agent::Cursor | Agent::Pi => ("mcpServers", Json::object(&[("url", Json::str(url))])),
+            Agent::GrokBuild | Agent::Pi => ("mcpServers", Json::object(&[("url", Json::str(url))])),
             Agent::ClaudeCode => ("mcpServers", Json::object(&[("type", Json::str("http")), ("url", Json::str(url))])),
+            // Prime Agent's client gives no name of its own, so the address says who is calling.
+            Agent::PrimeAgent => ("mcpServers", Json::object(&[("type", Json::str("http")), ("url", Json::str(&format!("{url}?client=prime-agent")))])),
             Agent::VsCode | Agent::GithubCopilot => ("servers", Json::object(&[("type", Json::str("http")), ("url", Json::str(url))])),
             Agent::OpenCode => ("mcp", Json::object(&[("type", Json::str("remote")), ("url", Json::str(url)), ("enabled", Json::Bool(true))])),
             Agent::Antigravity | Agent::Codex => ("mcpServers", Json::object(&[("serverUrl", Json::str(url))])),
@@ -276,9 +283,9 @@ pub struct SkillResult {
 
 fn skill_targets(home: &Path) -> impl Iterator<Item = (&'static str, PathBuf, bool)> {
     [
-        ("Shared agents folder (Codex, OpenCode, Copilot, Cursor, Pi)", home.join(".agents").join("skills"), None),
+        ("Shared agents folder (Codex, OpenCode, Copilot, Grok Build, Pi, Prime Agent)", home.join(".agents").join("skills"), None),
         ("Claude Code", home.join(".claude").join("skills"), Some(home.join(".claude"))),
-        ("Cursor", home.join(".cursor").join("skills"), Some(home.join(".cursor"))),
+        ("Grok Build", home.join(".cursor").join("skills"), Some(home.join(".cursor"))),
         ("Codex", home.join(".codex").join("skills"), Some(home.join(".codex"))),
         ("OpenCode", home.join(".config").join("opencode").join("skills"), Some(home.join(".config").join("opencode"))),
         ("Copilot", home.join(".copilot").join("skills"), Some(home.join(".copilot"))),
