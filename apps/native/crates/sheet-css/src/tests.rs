@@ -882,3 +882,12 @@ fn initial_wrapping_inherited_outlines_and_clear_hues_resolve() {
     assert!((hue(mixed) - hue(solid)).abs() < 3.0, "{} and {}", hue(mixed), hue(solid));
     assert_eq!(mixed.a, 0.5);
 }
+
+#[test]
+fn transform_origin_keeps_its_depth_apart_from_its_position() {
+    let origin = |value: &str| style_of(&format!("<div style='transform:rotate(9deg);transform-origin:{value}'></div>")).transform_origin();
+    assert_eq!(origin("50% 50% 0"), origin("center"));
+    assert_eq!(origin("top left 4px"), origin("0% 0%"));
+    assert_eq!(origin("10px 20px 0"), origin("10px 20px"));
+    assert_eq!(origin("10px 20px 30%"), origin("center"), "a percentage is not a depth");
+}

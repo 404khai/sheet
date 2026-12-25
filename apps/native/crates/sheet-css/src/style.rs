@@ -1417,7 +1417,12 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                 }
             }
             "transform-origin" => {
-                let o = parse_position(v, &u);
+                // A third value is the depth of the origin, which a flat transform doesn't use.
+                let o = match split_ws(v).as_slice() {
+                    [_] | [_, _] => parse_position(v, &u),
+                    [x, y, z] if len(z).is_some_and(|z| z.fixed().is_some()) => parse_position(&format!("{x} {y}"), &u),
+                    _ => continue,
+                };
                 if o != [Length::pct(50.0); 2] || s.effects.is_some() {
                     s.effects_mut().transform_origin = o;
                 }

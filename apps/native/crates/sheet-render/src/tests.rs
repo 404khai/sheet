@@ -2272,7 +2272,6 @@ fn a_supplied_store_asks_once_and_lays_out_with_the_size_it_is_given() {
     assert_eq!(images.get("asset:0").map(|(_, size)| size), Some((40., 20.)));
 }
 
-
 fn moni60_import(html: &str) -> Document {
     let doc = Document::empty("moni60", "MONI-60", 0.);
     let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
@@ -2297,4 +2296,27 @@ fn moni60_transform_origin_zero_rotates_about_the_top_left() {
     assert!(ink[..3].iter().all(|c| *c < 60), "rotated about 0 0, ink covers x 0..20, y 20..220 (got {ink:?})");
     let empty = img.get_pixel(120, 100).0;
     assert!(empty[..3].iter().all(|c| *c > 200), "nothing paints at x 120 (got {empty:?})");
+}
+
+/// A box with an empty side still pivots about a pixel origin, for both ways of painting a transform.
+#[test]
+fn moni60_transform_origin_pixels_hold_on_an_empty_side() {
+    for (size, origin, transform, inside, outside) in [
+        ("width:0;height:40px", "10px 0", "scale(2)", (95, 110), (125, 110)),
+        ("width:40px;height:0", "0 10px", "scale(2)", (110, 95), (110, 125)),
+        ("width:0;height:40px", "10px 0", "scale(2,1)", (95, 110), (125, 110)),
+    ] {
+        let doc = moni60_import(&format!(
+            "<div style='position:relative;width:300px;height:300px;background:#fff'>\
+             <div style='position:absolute;left:100px;top:100px;{size};transform-origin:{origin};transform:{transform}'>\
+             <div style='position:absolute;left:0;top:0;width:15px;height:15px;background:#000'></div></div></div>",
+        ));
+        let root = doc.roots[0].clone();
+        let o = CaptureOptions { root: Some(&root), width: 300., pixel_ratio: 1.0, format: ImageFormat::Png, images: no_images() };
+        let Some(cap) = capture_or_skip(doc, &o) else { return };
+        let img = decode(&cap);
+        let (ink, empty) = (img.get_pixel(inside.0, inside.1).0, img.get_pixel(outside.0, outside.1).0);
+        assert!(ink[0] < 60, "{size} {transform}: ink starts 10px before the box (got {ink:?})");
+        assert!(empty[0] > 200, "{size} {transform}: ink ends 20px after the box (got {empty:?})");
+    }
 }

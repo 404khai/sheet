@@ -27,6 +27,8 @@ pub struct BoxTransform {
     pub(crate) pivot: [f32; 2],
     /// The resolved origin as fractions of the box, for Rune's `origin`.
     pub(crate) origin: [f32; 2],
+    /// The part of the origin, in pixels, that no fraction of an empty side can express.
+    pub(crate) beyond: [f32; 2],
     /// `[a, b, c, d, e, f]`, mapping `(x, y)` relative to `pivot` to `(a x + c y + e, b x + d y + f)`.
     pub(crate) matrix: [f32; 6],
 }
@@ -64,14 +66,14 @@ impl BoxTransform {
         Self {
             pivot: [x + resolved[0], y + resolved[1]],
             origin: [if w != 0.0 { resolved[0] / w } else { 0.5 }, if h != 0.0 { resolved[1] / h } else { 0.5 }],
+            beyond: [if w != 0.0 { 0.0 } else { resolved[0] }, if h != 0.0 { 0.0 } else { resolved[1] }],
             matrix: if matrix.iter().all(|v| v.is_finite()) { matrix } else { Self::IDENTITY },
         }
     }
 
     /// The transform as translate, rotate and uniform scale, when it is exactly that. Rune
     /// draws these crisply without an offscreen layer.
-    pub(crate) fn similarity(&self) -> Option<Similarity> {
-        let [a, b, c, d, e, f] = self.matrix;
+    pub(crate) fn similarity([a, b, c, d, e, f]: [f32; 6]) -> Option<Similarity> {
         let scale = a.hypot(b);
         let close = |p: f32, q: f32| (p - q).abs() <= 1e-5 * scale.max(1.0);
         (scale > 1e-6 && close(a, d) && close(b, -c)).then(|| Similarity { offset: [e, f], scale, rotation: b.atan2(a) })
@@ -79,9 +81,12 @@ impl BoxTransform {
 
     /// Applies this transform to a rune element.
     pub(crate) fn apply(&self, e: El) -> El {
-        let e = match self.similarity() {
+        let [a, b, c, d, tx, ty] = self.matrix;
+        let [x, y] = self.beyond;
+        let matrix = [a, b, c, d, tx + x - a * x - c * y, ty + y - b * x - d * y];
+        let e = match Self::similarity(matrix) {
             Some(s) => e.scale(s.scale).rotate(s.rotation).offset(s.offset[0], s.offset[1]),
-            None => e.transform_matrix(self.matrix),
+            None => e.transform_matrix(matrix),
         };
         e.origin(self.origin[0], self.origin[1])
     }
