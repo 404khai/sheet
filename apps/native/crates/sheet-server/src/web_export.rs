@@ -240,15 +240,30 @@ fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling,
     if target.is_component_code() {
         // Hidden layers are left out of the projection, and so out of component code.
         let nodes = &out.nodes;
-        for i in out.instances.values_mut().filter(|i| nodes.contains_key(&i.root_id)) {
-            if let Some(component) = out.components.get(&i.component_id) {
-                for prop in &component.props {
-                    if let PropKind::Attribute { attribute, target } = &prop.kind
-                        && !i.bindings.iter().any(|(live, t)| t == target && !nodes.contains_key(live))
-                        && let Some(PropValue::Text(value)) = i.props.get_mut(&prop.name)
-                    {
-                        inline.attr(attribute, value)?;
+        let mut bindings = HashMap::<_, Vec<_>>::new();
+        for component in out.components.values_mut() {
+            if let Some(program) = &component.program {
+                for (target, attribute, name) in program.attribute_bindings() {
+                    if !nodes.contains_key(target) { continue }
+                    let Some(prop) = component.props.iter_mut().find(|p| p.name == name) else { continue };
+                    if let PropKind::String { default } = &mut prop.kind {
+                        inline.attr(attribute, default)?;
+                        bindings.entry(component.id.as_str()).or_default().push((target, attribute, name));
                     }
+                }
+            }
+            for prop in &component.props {
+                if let PropKind::Attribute { attribute, target } = &prop.kind {
+                    bindings.entry(component.id.as_str()).or_default().push((target.as_str(), attribute.as_str(), prop.name.as_str()));
+                }
+            }
+        }
+        for i in out.instances.values_mut().filter(|i| nodes.contains_key(&i.root_id)) {
+            for &(target, attribute, name) in bindings.get(i.component_id.as_str()).into_iter().flatten() {
+                if !i.bindings.iter().any(|(live, t)| t == target && !nodes.contains_key(live))
+                    && let Some(PropValue::Text(value)) = i.props.get_mut(name)
+                {
+                    inline.attr(attribute, value)?;
                 }
             }
             for value in i.overrides.iter_mut().filter(|(live, _)| nodes.contains_key(*live)).map(|(_, value)| value) {

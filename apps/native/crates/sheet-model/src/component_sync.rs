@@ -146,11 +146,8 @@ impl FilePatch {
                 self.replace(code, range.clone(), format!("{prop_key}: {val}"));
             } else {
                 // Remove property and any immediate trailing comma/whitespace.
-                let mut end = range.end;
-                let rest = &code[end..];
-                if let Some(after_comma) = rest.strip_prefix(',') {
-                    end += 1 + (after_comma.len() - after_comma.trim_start().len());
-                }
+                let rest = code[range.end..].trim_start();
+                let end = rest.strip_prefix(',').map_or(range.end, |after| code.len() - after.trim_start().len());
                 self.replace(code, range.start..end, String::new());
             }
         } else if let Some(val) = value {
@@ -164,13 +161,17 @@ impl FilePatch {
         }
         let at = usage.insert_at;
         let joined = inserted.join(", ");
-        let call = &code[usage.range.clone()];
-        if call.contains('{') {
-            let before = code[..at].trim_end();
-            let sep = if before.ends_with('{') || before.ends_with(',') { " " } else { ", " };
-            self.replace(code, at..at, format!("{sep}{joined} "));
-        } else {
+        if !code[at..].starts_with('}') {
             self.replace(code, at..at, format!(", {{ {joined} }}"));
+            return;
+        }
+        let removed: BTreeSet<_> = self.edits.iter().filter(|edit| edit.after.is_empty()).map(|edit| edit.start_byte).collect();
+        let last = usage.attrs.values().filter(|range| !removed.contains(&range.start)).map(|range| range.end).max();
+        if let Some(end) = last {
+            self.replace(code, end..end, format!(", {joined}"));
+        } else {
+            let start = usage.attrs.values().map(|range| range.start).min().unwrap_or(at);
+            self.replace(code, start..start, joined);
         }
     }
 
@@ -378,7 +379,7 @@ impl Document {
     fn patch_usage(&self, inst: &Instance, link: &UsageLink, code: &str, request: &Sync) -> Result<FilePatch, String> {
         let mut file = FilePatch::new(&link.path, &link.revision, code)?;
         let usage = link.locate(code)?;
-        let is_effect_ui = !code[usage.range.clone()].trim_start().starts_with('<');
+        let is_effect_ui = usage.effect_helper.is_some();
         let mut inserted_effect_props = Vec::new();
         let component = &self.components[&inst.component_id];
         if request.scope == Scope::Variant {
@@ -418,8 +419,8 @@ impl Document {
             }
             let Some(PropKind::Slot { target }) = component.prop(&name).map(|p| &p.kind) else { continue };
             let live = self.bound_clone(&inst.id, target).ok_or("Missing slot target.")?;
-            if is_effect_ui {
-                let body = self.slot_effect_ui(&live)?;
+            if let Some(helper) = &usage.effect_helper {
+                let body = self.slot_effect_ui(&live, helper)?;
                 file.effect_prop(code, &usage, &name, Some(body), &mut inserted_effect_props);
             } else {
                 let body = self.slot_jsx(&live)?;

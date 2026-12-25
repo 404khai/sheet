@@ -351,6 +351,7 @@ pub(super) fn location(source: &str, node: Node<'_>) -> Result<(Usage, Option<St
     Ok((
         Usage {
             range: node.byte_range(),
+            effect_helper: None,
             attrs,
             literals,
             insert_at,
@@ -368,10 +369,9 @@ pub(super) fn effect_call_location(source: &str, node: Node<'_>) -> Result<(Usag
     let mut literals = BTreeMap::new();
     let mut key = None;
     let args = field(node, "arguments")?;
-    let mut arg_iter = children(args);
-    let _helper = arg_iter.next();
-    let mut insert_at = args.end_byte().saturating_sub(1);
-    if let Some(props_arg) = arg_iter.next() {
+    let helper = first(args)?;
+    let mut insert_at = helper.end_byte();
+    if let Some(props_arg) = children(args).nth(1) {
         let props_obj = unwrap_expr(props_arg)?;
         if props_obj.kind() != "object" {
             return Err(error(
@@ -389,23 +389,29 @@ pub(super) fn effect_call_location(source: &str, node: Node<'_>) -> Result<(Usag
                             Value::Text(s) => s,
                             _ => continue,
                         }
-                    } else {
+                    } else if k.kind() == "property_identifier" && !text(source, k).contains('\\') {
                         text(source, k).to_owned()
+                    } else {
+                        return Err(error(k, "Use a simple, explicit Effect UI property name"));
                     };
                     (name, Some(field(pair, "value")?))
                 }
-                "shorthand_property_identifier" => (text(source, pair).to_owned(), None),
-                _ => continue,
-            };
-            attrs.insert(name.clone(), pair.byte_range());
-            if let Some(vnode) = value_node
-                && let Ok(val) = literal(source, vnode)
-            {
-                if name == "key" {
-                    if let Value::Text(_) | Value::Number(_) = &val {
-                        key = Some(val.clone().string());
-                    }
+                "shorthand_property_identifier" if !text(source, pair).contains('\\') => {
+                    (text(source, pair).to_owned(), None)
                 }
+                _ => return Err(error(pair, "List each Effect UI prop explicitly; spreads and methods can override props")),
+            };
+            if attrs.insert(name.clone(), pair.byte_range()).is_some() {
+                return Err(error(pair, format!("Duplicate Effect UI property {name}; keep just one value")));
+            }
+            let value = value_node.and_then(|v| literal(source, v).ok());
+            if name == "key" {
+                let Some(v @ (Value::Text(_) | Value::Number(_))) = &value else {
+                    return Err(error(pair, "Use a unique literal string or number for the Effect UI key"));
+                };
+                key = Some(v.clone().string());
+            }
+            if let Some(val) = value {
                 literals.insert(name, val);
             }
         }
@@ -413,6 +419,7 @@ pub(super) fn effect_call_location(source: &str, node: Node<'_>) -> Result<(Usag
     Ok((
         Usage {
             range: node.byte_range(),
+            effect_helper: Some(text(source, helper).to_owned()),
             attrs,
             literals,
             insert_at,
@@ -432,6 +439,11 @@ pub fn usage(source: &str, owner: &str, tag: &str, key: Option<&str>) -> Result<
     }
     let tree = tree(source)?;
     let owner_fn = function(source, tree.root_node(), owner)?.node;
+    let helper = owner_fn
+        .child_by_field_name("parameters")
+        .and_then(|params| children(params).next())
+        .and_then(|param| crate::props::is_effect_helper(source, param))
+        .or_else(|| owner_fn.child_by_field_name("parameter").map(|p| text(source, p)).filter(|p| *p == "h"));
     let mut stack = vec![(field(owner_fn, "body")?, false)];
     let mut found = None;
     while let Some((node, repeated)) = stack.pop() {
@@ -475,10 +487,12 @@ pub fn usage(source: &str, owner: &str, tag: &str, key: Option<&str>) -> Result<
                 if node
                     .child_by_field_name("function")
                     .is_some_and(|f| f.kind() == "identifier" && text(source, f) == tag)
-                    && node
-                        .child_by_field_name("arguments")
-                        .and_then(|a| children(a).next())
-                        .is_some_and(|first_arg| first_arg.kind() == "identifier") =>
+                    && node.child_by_field_name("arguments").is_some_and(|args| {
+                        let mut args = children(args);
+                        args.next().is_some_and(|a| a.kind() == "identifier" && Some(text(source, a)) == helper)
+                            && args.next().is_none_or(|a| unwrap_expr(a).is_ok_and(|n| n.kind() == "object"))
+                            && args.next().is_none()
+                    }) =>
             {
                 let (usage, actual_key) = effect_call_location(source, node)?;
                 if key.is_none() || key == actual_key.as_deref() {

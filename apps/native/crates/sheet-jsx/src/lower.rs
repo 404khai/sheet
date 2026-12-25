@@ -477,7 +477,7 @@ impl<'t> Lower<'t> {
         let args_node = field(node, "arguments")?;
         let args: Vec<_> = children(args_node).collect();
         if callee.kind() == "identifier" && text(self.source, callee) == "String" && args.len() == 1 {
-            return Ok(Some(self.expr(args[0], depth)?));
+            return Ok(Some(Expr::Concat(vec![self.expr(args[0], depth)?])));
         }
         if callee.kind() == "member_expression"
             && callee.child_by_field_name("property").is_some_and(|p| text(self.source, p) == "classNames")
@@ -515,9 +515,7 @@ impl<'t> Lower<'t> {
                 }
                 Expr::If(cond, yes, no) => {
                     let branch = |b: Box<Expr>| {
-                        if matches!(*b, Expr::Literal(Value::Null | Value::Bool(false)))
-                            || *b == *cond
-                        {
+                        if matches!(*b, Expr::Literal(Value::Null | Value::Bool(false))) {
                             Expr::Literal(Value::Text(String::new()))
                         } else if matches!(&*b, Expr::Literal(Value::Text(s)) if s.is_empty()) {
                             Expr::Literal(Value::Text(String::new()))
@@ -526,7 +524,7 @@ impl<'t> Lower<'t> {
                         }
                     };
                     let y = branch(yes);
-                    let n = branch(no);
+                    let n = if no == cond { Expr::Literal(Value::Text(String::new())) } else { branch(no) };
                     parts.push(Expr::If(cond, Box::new(y), Box::new(n)));
                 }
                 other => {
@@ -735,6 +733,7 @@ impl<'t> Lower<'t> {
             children: Vec::new(),
             location: Usage {
                 range: root_node.byte_range(),
+                effect_helper: None,
                 attrs: BTreeMap::new(),
                 literals: BTreeMap::new(),
                 insert_at: root_node.end_byte(),
@@ -844,7 +843,10 @@ impl<'t> Lower<'t> {
                     if args.len() != 1 {
                         return Err(error(*call_node, "Pass a literal string or number to .key(...)"));
                     }
-                    let val = literal(self.source, args[0])?;
+                    let val @ (Value::Text(_) | Value::Number(_)) = literal(self.source, args[0])? else {
+                        return Err(error(args[0], "Pass a literal string or number to .key(...)"));
+                    };
+                    element.attrs.insert("key".into(), Expr::Literal(val.clone()));
                     element.location.literals.insert("key".into(), val);
                 }
                 "on" | "onMount" | "ref" | "prop" | "props" | "draggable" | "dropTarget" | "popover"

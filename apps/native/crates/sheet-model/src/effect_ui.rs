@@ -49,22 +49,22 @@ struct TagBuilder {
     is_custom: bool,
 }
 
-fn tag_builder(tag: &str, namespace: Namespace) -> TagBuilder {
+fn tag_builder(helper: &str, tag: &str, namespace: Namespace) -> TagBuilder {
     if namespace == Namespace::Svg || SVG_TAGS.contains(&tag) {
         if tag == "text" {
-            return TagBuilder { expr: "h.svgText".into(), is_void: false, is_custom: false };
+            return TagBuilder { expr: format!("{helper}.svgText"), is_void: false, is_custom: false };
         }
         if SVG_TAGS.contains(&tag) {
-            return TagBuilder { expr: format!("h.{tag}"), is_void: false, is_custom: false };
+            return TagBuilder { expr: format!("{helper}.{tag}"), is_void: false, is_custom: false };
         }
-        return TagBuilder { expr: format!("h.el({})", js_string(tag)), is_void: false, is_custom: true };
+        return TagBuilder { expr: format!("{helper}.el({})", js_string(tag)), is_void: false, is_custom: true };
     }
     if CONTAINER_TAGS.contains(&tag) {
-        TagBuilder { expr: format!("h.{tag}"), is_void: false, is_custom: false }
+        TagBuilder { expr: format!("{helper}.{tag}"), is_void: false, is_custom: false }
     } else if VOID_TAGS.contains(&tag) {
-        TagBuilder { expr: format!("h.{tag}"), is_void: true, is_custom: false }
+        TagBuilder { expr: format!("{helper}.{tag}"), is_void: true, is_custom: false }
     } else {
-        TagBuilder { expr: format!("h.el({})", js_string(tag)), is_void: false, is_custom: true }
+        TagBuilder { expr: format!("{helper}.el({})", js_string(tag)), is_void: false, is_custom: true }
     }
 }
 
@@ -111,8 +111,19 @@ fn patch_object(values: &BTreeMap<String, Option<String>>, key: impl Fn(&str) ->
     format!("{{ {} }}", fields.join(", "))
 }
 
+fn unique_name(taken: &mut BTreeSet<String>, base: String) -> String {
+    let mut name = base.clone();
+    let mut i = 2;
+    while !taken.insert(name.clone()) {
+        name = format!("{base}{i}");
+        i += 1;
+    }
+    name
+}
+
 struct Writer<'d> {
     doc: &'d Document,
+    helper: &'d str,
     styling: Styling,
     /// Component id -> exported TS identifier.
     names: HashMap<String, String>,
@@ -127,21 +138,15 @@ struct Writer<'d> {
 }
 
 impl<'d> Writer<'d> {
-    fn new(doc: &'d Document, styling: Styling) -> Self {
-        let mut taken = BTreeSet::new();
+    fn new(doc: &'d Document, styling: Styling, taken: &mut BTreeSet<String>) -> Self {
         let mut names = HashMap::new();
         for c in doc.components.values() {
             let base = c.source().map_or_else(|| pascal(&c.name), |s| s.symbol.clone());
-            let mut n = base.clone();
-            let mut i = 2;
-            while !taken.insert(n.clone()) {
-                n = format!("{base}{i}");
-                i += 1;
-            }
-            names.insert(c.id.clone(), n);
+            names.insert(c.id.clone(), unique_name(taken, base));
         }
         Self {
             doc,
+            helper: "h",
             styling,
             names,
             used: BTreeSet::new(),
@@ -216,15 +221,20 @@ impl<'d> Writer<'d> {
 
         let styling = if self.patched.contains(&e.id) { Styling::Inline } else { self.styling };
         let style = if is_custom {
-            match styling {
-                Styling::Tailwind if !e.styles.is_empty() => {
+            let mut declarations = Vec::new();
+            if !e.styles.is_empty() {
+                if styling == Styling::Tailwind {
                     let tw = crate::tailwind::classes(&e.styles);
                     class = if class.is_empty() { tw } else { format!("{class} {tw}") };
+                } else {
+                    declarations.push(js_string(&css_declarations_string(&e.styles)));
                 }
-                Styling::Inline if !e.styles.is_empty() => {
-                    attrs.push(("style".into(), js_string(&css_declarations_string(&e.styles))));
-                }
-                _ => {}
+            }
+            if let Some(dynamic) = style_prop {
+                declarations.push(dynamic.to_owned());
+            }
+            if !declarations.is_empty() {
+                attrs.push(("style".into(), declarations.join(" + \";\" + ")));
             }
             None
         } else {
@@ -422,10 +432,11 @@ impl<'d> Writer<'d> {
             fields.push(format!("{}: {value}", obj_key(&p.name)));
         }
 
+        let helper = self.helper;
         if fields.is_empty() {
-            format!("{name}(h)")
+            format!("{name}({helper})")
         } else {
-            format!("{name}(h, {{ {} }})", fields.join(", "))
+            format!("{name}({helper}, {{ {} }})", fields.join(", "))
         }
     }
 
@@ -446,7 +457,7 @@ impl<'d> Writer<'d> {
                 if let Some(placement) = self.layout.get(id) {
                     placement.apply(&mut e.styles);
                 }
-                let builder = tag_builder(&e.tag, e.namespace);
+                let builder = tag_builder(self.helper, &e.tag, e.namespace);
                 let mut expr = format!("{}{}", builder.expr, self.chain(&e, &[], None, None, builder.is_custom));
                 let kids = self.index.children(id).to_vec();
                 if builder.is_void {
@@ -541,12 +552,19 @@ impl<'d> Writer<'d> {
                         format!("$sheetPrototype?.[{key}]?.interactions"),
                     ));
                 }
-                let builder = tag_builder(&e.tag, e.namespace);
+                let builder = tag_builder(self.helper, &e.tag, e.namespace);
                 let mut styles = Vec::new();
                 if let Some(part) = part {
                     extra.retain(|(name, _)| !part.attrs.contains_key(name));
                     extra.extend(part.attrs.iter().map(|(name, expr)| (name.clone(), expr.optional_jsx())));
-                    if !builder.is_custom {
+                    if builder.is_custom {
+                        e.styles.retain(|name, _| !part.styles.contains_key(name.as_str()));
+                        for (name, value) in &part.styles {
+                            let property = js_string(&format!("{name}:"));
+                            let expr = value.optional_jsx();
+                            styles.push(format!("{property} + ({expr} ?? \"\")"));
+                        }
+                    } else {
                         styles.extend(
                             part.styles
                                 .iter()
@@ -571,6 +589,7 @@ impl<'d> Writer<'d> {
                 }
                 let style = match styles.as_slice() {
                     [] => None,
+                    _ if builder.is_custom => Some(styles.join(" + \";\" + ")),
                     [only] if only == "...style" => Some("style ?? {}".into()),
                     _ => Some(format!("{{ {} }}", styles.join(", "))),
                 };
@@ -586,15 +605,15 @@ impl<'d> Writer<'d> {
                 let kids = self.index.children(id).to_vec();
                 if builder.is_void {
                     if e.tag == "textarea" {
-                        let text: String = kids
+                        let values: Vec<_> = kids
                             .iter()
-                            .filter_map(|k| match self.doc.nodes.get(k) {
-                                Some(Node::Text(t)) => Some(t.text.as_str()),
-                                _ => None,
-                            })
+                            .filter(|k| matches!(self.doc.nodes.get(*k), Some(Node::Text(_))))
+                            .filter_map(|k| self.template(c, k, depth + 1))
                             .collect();
-                        if !text.is_empty() {
-                            expr.push_str(&format!(".value({})", js_string(&text)));
+                        match values.as_slice() {
+                            [] => {}
+                            [only] => expr.push_str(&format!(".value({only})")),
+                            _ => expr.push_str(&format!(".value([{}].join(\"\"))", values.join(", "))),
                         }
                     }
                 } else {
@@ -766,13 +785,14 @@ impl Document {
         if !self.components.contains_key(id) {
             return Err(format!("No component `{id}`. Read listComponents for its ID."));
         }
-        let mut writer = Writer::new(self, Styling::Inline);
+        let mut writer = Writer::new(self, Styling::Inline, &mut BTreeSet::new());
         writer.standalone = true;
         Ok(writer.definition(id))
     }
 
-    pub(crate) fn slot_effect_ui(&self, parent: &str) -> Result<String, String> {
-        let mut writer = Writer::new(self, Styling::Inline);
+    pub(crate) fn slot_effect_ui(&self, parent: &str, helper: &str) -> Result<String, String> {
+        let mut writer = Writer::new(self, Styling::Inline, &mut BTreeSet::new());
+        writer.helper = helper;
         let mut kids = Vec::new();
         for kid in self.index().children(parent) {
             if let Some(expr) = writer.node(kid, 0) {
@@ -810,22 +830,33 @@ impl Document {
             None => self.visible_roots(&None),
         };
         roots.retain(|id| !self.layer_state(id).hidden);
-        let mut w = Writer::new(self, styling);
-        w.omit_hidden = true;
-        let mut main = match root.and_then(|r| self.element(r)).map(|e| self.layer_name(&e.id)) {
-            Some(n) => pascal(&n),
-            None => pascal(&self.name),
-        };
-        while w.names.values().any(|n| *n == main) {
-            main.push_str("Page");
-        }
         let index = self.index();
         let plays = roots.iter().any(|root| {
             std::iter::once(root.clone())
                 .chain(self.descendants(&index, root))
                 .any(|id| !self.interactions(&id).is_empty())
         });
-        w.layout = self.web_layout(&roots);
+        let layout = self.web_layout(&roots);
+        let mut css = self.browser_css(styling == Styling::Tailwind);
+        if !layout.is_empty() {
+            css.insert_str(0, ":where(body){margin:0}");
+        }
+        let has_css = !css.trim().is_empty();
+        let mut taken = BTreeSet::from(["Html".into(), "Schema".into(), "View".into(), "String".into()]);
+        if has_css {
+            taken.extend(["HtmlHead", "css"].map(str::to_owned));
+        }
+        if plays {
+            taken.extend(["Effect", "Component", "Mount", "SheetPrototype", "mountSheetPrototype"].map(str::to_owned));
+        }
+        let mut w = Writer::new(self, styling, &mut taken);
+        let base = match root.and_then(|r| self.element(r)) {
+            Some(e) => pascal(&self.layer_name(&e.id)),
+            None => pascal(&self.name),
+        };
+        let main = unique_name(&mut taken, base);
+        w.omit_hidden = true;
+        w.layout = layout;
         w.play_ids = plays;
         let wrap = plays || roots.len() != 1;
         let base_depth = if wrap { 3 } else { 2 };
@@ -843,11 +874,6 @@ impl Document {
             defs = defined.iter().map(|id| w.definition(id)).collect();
         }
 
-        let mut css = self.browser_css(styling == Styling::Tailwind);
-        if !w.layout.is_empty() {
-            css.insert_str(0, ":where(body){margin:0}");
-        }
-        let has_css = !css.trim().is_empty();
         let needs_view_type = defs.iter().any(|d| d.contains("View.Input"));
 
         let mut out = format!(

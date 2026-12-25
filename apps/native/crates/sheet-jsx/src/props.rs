@@ -216,7 +216,7 @@ impl<'t> Types<'t> {
     }
 }
 
-fn is_effect_helper<'t>(source: &'t str, param: Node<'t>) -> Option<&'t str> {
+pub(super) fn is_effect_helper<'t>(source: &'t str, param: Node<'t>) -> Option<&'t str> {
     let pattern = param.child_by_field_name("pattern")?;
     if pattern.kind() != "identifier" || param.child_by_field_name("value").is_some() {
         return None;

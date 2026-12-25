@@ -317,6 +317,28 @@ fn html_embeds_only_explicit_licensed_faces_once_and_reports_substitutions() {
 }
 
 #[test]
+fn effect_ui_embeds_image_prop_defaults_and_values_but_not_plain_text() {
+    let db = Db::in_memory().expect("db");
+    let (_, call) = mcp(&db);
+    let default = db.create_asset(None, "Default", "image/png", b"png").unwrap();
+    let custom = db.create_asset(None, "Custom", "image/png", b"abc").unwrap();
+    let source = format!(r#"export const Photo = (h: Html.H<M>,
+        {{ url = "/api/asset/{default}", caption = "/api/asset/plain-text" }}: {{ url?: string; caption?: string }} = {{}}) =>
+        h.figure(h.img.attr("src", url), h.figcaption.children(caption))"#);
+    call("importComponent", json!({"symbol": "Photo", "expectedRevision": 0, "code": source}));
+    let written = call("writeHtml", json!({
+        "html": format!(r#"<section><Photo url="/api/asset/{custom}" caption="/api/asset/usage-text" /></section>"#)
+    }));
+    let exported = call("exportCode", json!({"format": "effect-ui", "rootId": written["rootIds"][0]}));
+    let code = exported["code"].as_str().expect("Effect UI code");
+    for expected in [r#"url = "data:image/png;base64,cG5n""#, r#"url: "data:image/png;base64,YWJj""#,
+        r#"caption = "/api/asset/plain-text""#, r#"caption: "/api/asset/usage-text""#] {
+        assert!(code.contains(expected), "missing {expected} in {code}");
+    }
+    assert!(!code.contains(&default) && !code.contains(&custom), "{code}");
+}
+
+#[test]
 fn mcp_tools_and_native_export_support_effect_ui_end_to_end() {
     let db = Db::in_memory().expect("db");
     let (design, call) = mcp(&db);
