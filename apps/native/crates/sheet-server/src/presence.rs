@@ -136,6 +136,7 @@ pub(crate) struct Commit {
     pub nodes: Vec<String>,
 }
 
+#[derive(Clone)]
 struct Edit {
     session: String,
     at_ms: i64,
@@ -152,6 +153,9 @@ struct PendingUpload {
     badge: Badge,
     // Only uploads already in flight when a preview retires can carry its claims.
     started_with_badge: bool,
+    /// Claims withdrawn when unrelated activity replaced the retired badge. While set, this
+    /// upload no longer owns a badge; committing only restores them, with their original times.
+    withdrawn: Option<Vec<Edit>>,
 }
 
 #[derive(Default)]
@@ -171,13 +175,23 @@ impl Room {
     }
 
     fn publish(&mut self, next: Badge, carry_claims: bool) -> Option<i64> {
-        self.pending_uploads.retain(|&id, a| a.badge.agent.session != next.agent.session || id > next.call);
+        let session = &next.agent.session;
+        let retired: Vec<Edit> = if carry_claims || self.badges.iter().any(|a| a.agent.session == *session) {
+            Vec::new()
+        } else {
+            self.edits.extract_if(.., |e| e.session == *session).collect()
+        };
+        self.pending_uploads.retain(|&id, a| {
+            if a.badge.agent.session != *session || id > next.call || a.withdrawn.is_some() { return true; }
+            if !a.started_with_badge || retired.is_empty() { return false; }
+            a.withdrawn = Some(retired.clone());
+            true
+        });
         let slot = self.badges.iter_mut().find(|a| a.agent.session == next.agent.session);
         let prior_at_ms = slot.as_ref().map(|a| a.at_ms);
         if let Some(slot) = slot {
             *slot = next;
         } else {
-            if !carry_claims { self.edits.retain(|e| e.session != next.agent.session); }
             self.badges.push(next);
         }
         prior_at_ms
@@ -201,7 +215,7 @@ impl Room {
     fn clear_unowned_edits(&mut self, session: &str) {
         if self.edits.is_empty() { return; }
         if !self.badges.iter().any(|a| a.agent.session == session)
-            && !self.pending_uploads.values().any(|a| a.started_with_badge && a.badge.agent.session == session)
+            && !self.pending_uploads.values().any(|a| a.started_with_badge && a.withdrawn.is_none() && a.badge.agent.session == session)
         {
             self.edits.retain(|e| e.session != session);
         }
@@ -360,7 +374,7 @@ impl Presence {
             });
             if keyed_upload {
                 let started_with_badge = room.badges.iter().any(|a| a.agent.session == agent.session);
-                room.pending_uploads.insert(call, PendingUpload { badge: next, started_with_badge });
+                room.pending_uploads.insert(call, PendingUpload { badge: next, started_with_badge, withdrawn: None });
             } else {
                 let prior_at_ms = room.publish(next, false);
                 room.running.insert(call, Running { session: agent.session.clone(), prior_at_ms, claimed: false });
@@ -411,6 +425,16 @@ impl Presence {
             if let Some(mut upload) = room.pending_uploads.remove(&call) {
                 if !success || inactive {
                     room.clear_unowned_edits(&upload.badge.agent.session);
+                    if room.empty() { map.remove(design); }
+                    return (false, Vec::new());
+                }
+                if let Some(edits) = upload.withdrawn {
+                    // Without a badge the session has retired again, and so have its claims.
+                    if room.badges.iter().any(|a| a.agent.session == upload.badge.agent.session) {
+                        for edit in edits.iter().filter(|e| now - e.at_ms < CLAIM_MS) {
+                            room.claim(&edit.session, edit.at_ms, &edit.commit);
+                        }
+                    }
                     if room.empty() { map.remove(design); }
                     return (false, Vec::new());
                 }
@@ -676,6 +700,31 @@ mod tests {
             presence.complete("d", new_call, true);
             presence.conclude("d", Some(replay), true, true, None);
             assert!(presence.conclude("d", None, true, false, edit(2)).is_empty());
+        }
+    }
+
+    #[test]
+    fn an_overlapping_upload_restores_claims_withdrawn_by_unrelated_activity() {
+        for age in [0, CLAIM_MS] {
+            let presence = Presence::default();
+            let server = crate::Shared::new(Default::default(), presence.clone());
+            let agent = server.sessions.lock().unwrap().add("one", AgentKind::Codex);
+            let edit = |revision| Some(Commit { revision, nodes: vec!["x".into()] });
+            let preview = presence.begin("d", &agent, "writeHtml", &[], None);
+            let upload = server.begin_call(&agent, "d", "uploadAsset", &[], None, true).unwrap();
+            presence.conclude("d", Some(preview), true, false, edit(1));
+            presence.finish_if_current("d", preview);
+            let newer = presence.begin("d", &agent, "listPages", &[], None);
+            presence.complete("d", newer, true);
+            assert!(presence.conclude("d", None, true, false, edit(2)).is_empty());
+            presence.with(None, |map| {
+                let pending = map.get_mut("d").unwrap().pending_uploads.get_mut(&upload).unwrap();
+                pending.withdrawn.as_mut().unwrap()[0].at_ms -= age;
+            });
+            presence.complete("d", upload, true);
+            assert_eq!(presence.in_design("d", sheet_db::now_ms())[0].call, newer);
+            let warnings = presence.conclude("d", None, true, false, edit(2));
+            assert_eq!(warnings.is_empty(), age == CLAIM_MS);
         }
     }
 
