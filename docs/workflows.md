@@ -122,10 +122,10 @@ Git is the only version history. Keep the design in a [project folder](./project
 
 ## Open Sheet in a browser
 
-The web version is the desktop editor running in a browser. Your desktop library is the source of truth. Keep Sheet open for initial pairing and sync or to let someone view a public link.
+The web version is the desktop editor running in a browser. Your desktop library is the source of truth. Open Sheet to pair. After that, browsers and public links stay connected [while its window is closed](mcp-and-agents.md#when-sheet-is-closed), as long as the computer is on and online.
 
 1. On the desktop home screen, click **Pair** beside search.
-2. Optional: enable **Cloud sync for this code** to keep editing after you close Sheet. This generates a replacement code and lets [Cloudflare store temporary copies](legal/PRIVACY.md). Leave it off to use the live connection only.
+2. Optional: enable **Cloud sync for this code** to keep editing while the computer is off or offline. This generates a replacement code and lets [Cloudflare store temporary copies](legal/PRIVACY.md). Leave it off to use the live connection only.
 3. Open [web.sheet.dipxsy.app](https://web.sheet.dipxsy.app) in your browser and enter the current code. It works once for up to 10 minutes. Closing the panel or choosing **New code** cancels the old code.
 
 The browser signs out **seven days after pairing**, even if you use it every day. Pair again with a fresh code for another seven days. The interface follows the desktop language while connected and uses the last synced language while the desktop is away.
@@ -134,7 +134,7 @@ The browser signs out **seven days after pairing**, even if you use it every day
 
 - Edits save to your library and appear on both sides as they are made. **Saved** in the corner means your library has the edit.
 - With cloud sync, Sheet copies the active library in the background, including designs you haven't opened in the browser. **Saved to cloud** means Cloudflare has the edit. You can close the tab and reopen it within the session. Start Sheet with an internet connection within 30 days to deliver queued edits, even if the browser has signed out or closed. If a change no longer applies, use **Recover edits** in the design to download the rejected edits as JSON before they expire.
-- While the desktop is closed, you can browse synced designs, create designs, change visibility and export the browser's current copy. Public links start reflecting visibility changes once Sheet reconnects. A confirmed offline deletion removes the design from the active list and archives it on reconnect rather than permanently deleting project files.
+- While the desktop is unavailable, you can browse synced designs, create designs, change visibility and export the browser's current copy. Public links start reflecting visibility changes once Sheet reconnects. A confirmed offline deletion removes the design from the active list and archives it on reconnect rather than permanently deleting project files.
 - Each snapshot, image or queued edit can be up to 4 MiB. The library can have up to 64 MiB of cached resources and 8 MiB or 1,024 edits pending. Larger or not-yet-synced items need the desktop. Browser-rendered exports may differ for GPU effects or unavailable images.
 - **Offline**, **Saving…** or **Not saved** is not a receipt. If the browser loses internet access, cloud sync is off, a design wasn't cached or a limit is reached, keep the page open and reconnect. Edits that haven’t reached the desktop or cloud can be lost if the tab closes or the session ends.
 - When two people change the same thing, the later save wins. An edit that no longer fits, such as one to a deleted layer, is undone with a message.

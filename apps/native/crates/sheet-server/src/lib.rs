@@ -7,6 +7,8 @@
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod background;
+#[cfg(not(target_arch = "wasm32"))]
 mod budget;
 #[cfg(not(target_arch = "wasm32"))]
 mod canvas_layout;
@@ -53,7 +55,7 @@ use std::io::Read;
 #[cfg(not(target_arch = "wasm32"))]
 use std::net::SocketAddr;
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
@@ -91,6 +93,9 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
         return sheet_kits::engine::worker();
     }
     let path = sheet_db::default_path();
+    if flags.iter().any(|a| a == "--background") {
+        return background::run(path);
+    }
     // Opening first creates the library a new installation does not have yet.
     let _projects = Db::open(&path)
         .and_then(|_| sheet_db::repository::projects::SyncWorker::start(&path))
@@ -252,6 +257,8 @@ struct Shared {
     sessions: Arc<Mutex<Sessions>>,
     /// The bound HTTP address; `None` over stdio.
     addr: Option<SocketAddr>,
+    /// Ends a background server when the app wants its address.
+    stop: Option<background::Stop>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -277,7 +284,7 @@ impl Shared {
     fn new(db_path: PathBuf, presence: Presence) -> Shared {
         let sessions = Arc::default();
         presence.watch_sessions(&sessions);
-        Shared { db_path, presence, pages: Default::default(), screenshots: Default::default(), sessions, addr: None }
+        Shared { db_path, presence, pages: Default::default(), screenshots: Default::default(), sessions, addr: None, stop: None }
     }
 }
 
@@ -315,6 +322,11 @@ fn serve_stdio_as(db_path: PathBuf, presence: Presence, input: impl std::io::Buf
 #[cfg(not(target_arch = "wasm32"))]
 /// Starts the server on its own threads; returns the bound address.
 pub fn spawn(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketAddr, ServeError> {
+    serve(addr, db_path, presence, None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn serve(addr: &str, db_path: PathBuf, presence: Presence, stop: Option<background::Stop>) -> Result<SocketAddr, ServeError> {
     // Open once up front so a bad path fails here, not on the first request.
     let first = Db::open(&db_path).map_err(ServeError::Db)?;
     // A private in-memory database cannot be shared by the pool or Play's
@@ -329,6 +341,8 @@ pub fn spawn(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketA
     let bound = server.server_addr().to_ip().ok_or_else(|| ServeError::Bind { addr: addr.into(), detail: "not an IP socket".into() })?;
     let mut shared = Shared::new(db_path, presence);
     shared.addr = Some(bound);
+    shared.stop = stop;
+    background::restore(&shared.db_path, &shared.sessions);
     let shared = Arc::new(shared);
     let server = Arc::new(server);
     // Enough workers that two comment waits, a slow render and several agents' edits never
@@ -343,6 +357,7 @@ pub fn spawn(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketA
             // exclusively and never hold the pool lock across a request or open.
             const MAX_IDLE: usize = 8;
             for request in server.incoming_requests() {
+                let _call = background::Call::begin();
                 let available = idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
                 let db = match available.map_or_else(|| Db::open_worker(&shared.db_path), Ok) {
                     Ok(db) => db,
@@ -448,6 +463,13 @@ fn handle(shared: &Shared, db: &Db, bound: SocketAddr, mut request: Request) {
                 None => json!({ "ready": true }),
             };
             respond(request, 200, body.to_string(), Vec::new())
+        }
+        (Method::Post, background::STOP) if let Some(stop) = &shared.stop => {
+            if let Err(e) = background::save(&shared.db_path, &shared.sessions) {
+                eprintln!("[sheet-mcp] agents will have to reconnect ({e})");
+            }
+            respond(request, 200, "{}".into(), Vec::new());
+            let _ = stop.try_send(());
         }
         (Method::Post, "/mcp") => {
             let mut body = String::new();

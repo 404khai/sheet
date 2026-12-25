@@ -7,7 +7,8 @@ Designs in a [project folder](./projects.md) are files. Agents version them [wit
 ## Starting the MCP server
 
 - **Automatic (recommended)** — Sheet starts its MCP server at `http://127.0.0.1:4100/mcp`. [Sheet Dev](./development.md#sheet-dev) uses `http://127.0.0.1:4101/mcp` and a separate library. The commands below start the development server.
-- **Standalone HTTP (desktop window closed):**
+- **When Sheet is closed** — The same address keeps working. See [below](#when-sheet-is-closed).
+- **Standalone HTTP (no desktop app):**
   ```sh
   cd apps/native
   cargo run -p sheet-server --bin sheet-mcp
@@ -20,6 +21,18 @@ Designs in a [project folder](./projects.md) are files. Agents version them [wit
   In packaged releases, invoke the bundled `sheet-mcp` binary directly (`sheet-mcp --stdio`).
 
 After updating Sheet, restart standalone MCP servers with the matching build. Older servers treat a selection as closed after 30 seconds without a timestamp update. On macOS, Sheet keeps the timestamp fresh for Sheet processes that already had the same database open at launch. An older server started **after** the editor won’t get this compatibility behavior.
+
+### When Sheet is closed
+
+Quitting Sheet leaves its server running without a window, at the same address, so agent configurations need no change. It also keeps paired browsers connected: what an agent changes appears there as it happens. Opening Sheet takes the address back, and agents keep their sessions.
+
+- It runs only if an agent is configured or has connected, a browser is paired, or a design is public. Installed releases also start it when you log in.
+- The computer must be on and awake. Pairing a browser needs the app.
+- Turn off **Settings → Agents → Stay connected when Sheet is closed** to stop everything when you quit. This removes the login entry too. Turn it off before uninstalling Sheet.
+- Quitting to install an update doesn't start it. Open Sheet once afterwards.
+- Development builds never start at login, nor does Sheet with `SHEET_DATA_DIR`, `SHEET_SQLITE_PATH` or `SHEET_MCP_ADDR` set.
+
+The server's messages are in `background.log` beside the database.
 
 ## Connecting supported agents
 
@@ -155,6 +168,8 @@ Everything Sheet saves lives in your OS application-data folder:
 - `ui-kits/` — The UI kits you added, one `.kit` file each. Without them, designs keep the components they already use, but you must add the kits again to place more.
 - `settings.json` — UI preferences (theme, accent, interface size, vibrancy, shared assets, onboarding state).
 - `handoff.key` — Random 32-byte local secret created on demand to sign hand-off and browser Play tokens.
+- `mcp-sessions.json` — Open agent sessions, handed over when Sheet opens or closes.
+- `background.log` — Messages from the server that runs while Sheet is closed.
 - `thumbnails*` — Cached Home grid thumbnails (safe to regenerate).
 
 Never write to `sheet.db` directly from external scripts while Sheet or `sheet-mcp` is running; use MCP tools or work on a copy pointed to by `SHEET_DATA_DIR`.

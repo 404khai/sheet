@@ -212,6 +212,11 @@ impl Presence {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).sessions = Arc::downgrade(sessions);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn sessions(&self) -> Option<Arc<Mutex<crate::Sessions>>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).sessions.upgrade()
+    }
+
     pub fn connected_clients(&self, now: i64) -> HashSet<AgentKind> {
         let registry = self.inner.lock().unwrap_or_else(|e| e.into_inner()).sessions.upgrade();
         let Some(registry) = registry else { return HashSet::new() };

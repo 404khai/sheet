@@ -155,7 +155,7 @@
   "Bring Forward": "Bring Forward",
   "Bring forward": "Bring forward",
   "Browser previews": "Browser previews",
-  "Browsers sign out after 7 days. Without cloud sync, keep Sheet open on this computer.": "Browsers sign out after 7 days. Without cloud sync, keep Sheet open on this computer.",
+  "Browsers sign out after 7 days. Without cloud sync, keep Sheet running on this computer.": "Browsers sign out after 7 days. Without cloud sync, keep Sheet running on this computer.",
   "Bundled": "Bundled",
   "CSS  {{0}}": "CSS  {{0}}",
   "Cancel": "Cancel",
@@ -1569,5 +1569,7 @@
   "Sheet reads the registry at this link and adds what it can draw.": "Sheet reads the registry at this link and adds what it can draw.",
   "Add from link": "Add from link",
   "Loading shadcn’s directory…": "Loading shadcn’s directory…",
-  "No kit matches. Paste the kit’s registry link to add it.": "No kit matches. Paste the kit’s registry link to add it."
+  "No kit matches. Paste the kit’s registry link to add it.": "No kit matches. Paste the kit’s registry link to add it.",
+  "Stay connected when Sheet is closed": "Stay connected when Sheet is closed",
+  "Agents and paired browsers keep working without a window. Sheet starts in the background when you log in.": "Agents and paired browsers keep working without a window. Sheet starts in the background when you log in."
 }
