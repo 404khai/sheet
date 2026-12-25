@@ -179,10 +179,14 @@ impl Room {
         self.running.retain(|_, run| badges.iter().any(|a| a.agent.session == run.session));
     }
 
-    fn remove(&mut self, session: &str) {
-        self.pending_uploads.retain(|_, a| a.agent.session != session);
+    fn retire_badge(&mut self, session: &str) {
         self.badges.retain(|a| a.agent.session != session);
         self.edits.retain(|e| e.session != session);
+    }
+
+    fn remove(&mut self, session: &str) {
+        self.retire_badge(session);
+        self.pending_uploads.retain(|_, a| a.agent.session != session);
         self.running.retain(|_, run| run.session != session);
     }
 
@@ -395,7 +399,8 @@ impl Presence {
             let Some(badge) = room.badges.iter().find(|a| a.call == call) else { return false };
             if room.running.values().any(|run| run.session == badge.agent.session) { return false; }
             let session = badge.agent.session.clone();
-            room.remove(&session);
+            // A newer keyed upload has no badge until it commits.
+            room.retire_badge(&session);
             if room.empty() { map.remove(design); }
             true
         });
@@ -513,6 +518,51 @@ mod tests {
     }
 
     #[test]
+    fn idle_client_reconnects_on_replay_without_reviving_a_design_badge() {
+        let presence = Presence::default();
+        let server = crate::Shared::new(Default::default(), presence.clone());
+        let mut sessions = server.sessions.lock().unwrap();
+        sessions.add("one", AgentKind::Codex);
+        sessions.active.get_mut("one").unwrap().last_seen = sheet_db::now_ms() - IDLE_MS;
+        drop(sessions);
+        assert!(presence.connected_clients(sheet_db::now_ms()).is_empty());
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (observer, log) = (presence.clone(), seen.clone());
+        presence.on_change(move || log.lock().unwrap().push(observer.connected_clients(sheet_db::now_ms())));
+        for _ in 0..2 {
+            let agent = server.agent("one").unwrap();
+            let call = server.begin_call(&agent, "d", "uploadAsset", &[], None, true);
+            presence.conclude("d", call, true, true, None);
+        }
+        assert_eq!(*seen.lock().unwrap(), vec![HashSet::from([AgentKind::Codex])]);
+        assert!(presence.in_design("d", sheet_db::now_ms()).is_empty());
+    }
+
+    #[test]
+    fn final_preview_retires_its_badge_but_preserves_newer_uploads() {
+        let presence = Presence::default();
+        let server = crate::Shared::new(Default::default(), presence.clone());
+        let agent = server.sessions.lock().unwrap().add("one", AgentKind::Codex);
+        for (success, replay) in [(true, false), (true, true), (false, false)] {
+            let preview = presence.begin("d", &agent, "writeHtml", &[], None);
+            let upload = server.begin_call(&agent, "d", "uploadAsset", &[], None, true).unwrap();
+            presence.complete("d", preview, true);
+            presence.finish_if_current("d", preview);
+            assert!(presence.in_design("d", sheet_db::now_ms()).is_empty());
+            presence.conclude("d", Some(upload), success, replay, None);
+            let badges = presence.in_design("d", sheet_db::now_ms());
+            if success && !replay {
+                assert_eq!(badges.len(), 1);
+                assert_eq!(badges[0].call, upload);
+                assert_eq!(badges[0].phase, Phase::Complete);
+            } else {
+                assert!(badges.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn established_upload_replay_does_not_wake_badge_observers() {
         let presence = Presence::default();
         let server = crate::Shared::new(Default::default(), presence.clone());
@@ -545,9 +595,7 @@ mod tests {
         let failed = start().unwrap();
         presence.complete("d", failed, false);
         assert_eq!(badges()[0].call, newer);
-        let finished = start().unwrap();
         presence.finish_if_current("d", newer);
-        presence.complete("d", finished, true);
         assert!(badges().is_empty());
         let slow = start().unwrap();
         presence.finish("d", "helper");
