@@ -80,7 +80,7 @@ share links, and create a hand-off link only when the person asks for one.
 | `listVariables` | `designId` | — |
 | `setVariables` | `designId` | `modes`, `deleteModes`, `variables`, `rename`, `changedOnly` |
 | `listComponents` | `designId` | — |
-| `getComponent` | `designId` | `componentId`, `instanceId`, `includeCode` |
+| `getComponent` | `designId` | `componentId`, `instanceId`, `includeCode`, `format` |
 | `importComponent` | `designId`, `symbol`, `code`, `expectedRevision` | `repository`, `path`, `componentId`, `baseRevision`, `css`, `dependencies`, `defaults`, `options`, `reviewedBaseline`, `confirmed` |
 | `linkComponentUsage` | `designId`, `instanceId`, `expectedRevision` | `path`, `owner`, `code`, `tag`, `key`, `baseRevision`, `unlink`, `confirmed` |
 | `previewComponentSync` | `designId`, `scope`, `code` | `instanceId`, `componentId`, `usageCode`, `variantName`, `variantValue`, `proposedDefinition`, `includeSlots` |
