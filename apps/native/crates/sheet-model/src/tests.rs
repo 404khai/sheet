@@ -2920,3 +2920,84 @@ fn moni73_node_insert_rejects_script_elements() {
     let error = layer_doc().apply(&tx).expect_err("node.insert refuses <script>");
     assert!(error.to_string().contains("<script>"), "refusal names the tag: {error}");
 }
+
+fn layer_guarded_card() -> Document {
+    let doc = Document::empty("d", "D", 0.0);
+    let doc = doc
+        .apply(&Transaction::new("frame", vec![Operation::NodeInsert { node: layer_element("f", "div") }]))
+        .expect("frame").document;
+    let mut body = layer_element("body", "div");
+    body.set_place(Some("t".to_owned()), 1.0);
+    let template = vec![layer_element("t", "section"), body];
+    doc.apply(&Transaction::new("component", vec![Operation::ComponentDefine {
+        component: Component {
+            id: "c".into(), name: "Card".into(), program: None,
+            template_root_ids: vec!["t".into()], stylesheet_id: None, description: None,
+            props: vec![PropDef { name: "content".into(), kind: PropKind::Slot { target: "body".into() } }],
+        },
+        template,
+        stylesheet: None,
+    }])).expect("define").document
+}
+
+#[test]
+fn moni73_instance_slot_content_and_attribute_overrides_are_guarded() {
+    let doc = layer_guarded_card();
+    let mut script = layer_element("sc", "script");
+    script.set_place(None, 1.0);
+    let slots = [("content".to_owned(), vec![script])].into();
+    let error = doc.apply(&Transaction::new("slot", vec![Operation::InstanceCreate {
+        id: Some("i".into()), root_id: None, component_id: "c".into(),
+        parent_id: Some("f".into()), order: 1.0, props: Default::default(), slots,
+    }])).expect_err("slot content is guarded");
+    assert!(error.to_string().contains("<script>"), "{error}");
+    let doc = doc.apply(&Transaction::new("instance", vec![Operation::InstanceCreate {
+        id: Some("i".into()), root_id: None, component_id: "c".into(),
+        parent_id: Some("f".into()), order: 1.0, props: Default::default(), slots: Default::default(),
+    }])).expect("instance").document;
+    let live = doc.instances["i"].root_id.clone();
+    let error = doc.apply(&Transaction::new("override", vec![Operation::InstanceSetOverride {
+        instance_id: "i".into(), id: live,
+        value: Override::Attributes {
+            attributes: [("onclick".to_owned(), Some("alert(1)".to_owned()))].into(),
+            properties: Default::default(),
+        },
+    }])).expect_err("override attributes are guarded");
+    assert!(error.to_string().contains("onclick"), "{error}");
+}
+
+#[test]
+fn moni73_removing_a_refused_attribute_is_allowed_and_deleting_legacy_content_undoes() {
+    let doc = layer_guarded_card();
+    let doc = doc
+        .apply(&Transaction::new("frame", vec![Operation::NodeInsert {
+            node: Node::Element(ElementNode {
+                id: "a".into(), parent_id: None, order: 2.0, namespace: Namespace::Html, tag: "div".into(),
+                attributes: Default::default(), styles: Default::default(),
+            }),
+        }]))
+        .expect("insert").document;
+    let removal = Transaction::new("remove", vec![Operation::NodePatch {
+        id: "a".into(),
+        patch: NodePatch::Element {
+            tag: None,
+            attributes: [("onclick".to_owned(), None)].into(),
+            styles: BTreeMap::new(),
+        },
+    }]);
+    let applied = doc.apply(&removal).expect("removal is allowed");
+    doc.apply(&applied.inverse).expect("undo of a removal applies");
+
+    let mut refused = ElementNode {
+        id: "legacy".into(), parent_id: None, order: 3.0, namespace: Namespace::Html, tag: "div".into(),
+        attributes: Default::default(), styles: Default::default(),
+    };
+    refused.attributes.insert("onclick".into(), "alert(1)".into());
+    let mut legacy = doc.clone();
+    legacy.nodes.insert("legacy".into(), Node::Element(refused.clone()));
+    let deleted = legacy
+        .apply(&Transaction::new("delete", vec![Operation::NodeDelete { id: "legacy".into() }]))
+        .expect("delete accepted");
+    let undone = deleted.document.apply(&deleted.inverse).expect("undo of a legacy delete applies");
+    assert!(undone.document.element("legacy").is_some());
+}

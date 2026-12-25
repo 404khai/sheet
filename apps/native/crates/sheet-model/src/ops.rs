@@ -253,22 +253,36 @@ fn comp(reason: impl Into<String>) -> ApplyError {
 
 /// Layers keep the same rules at every door: `html.rs` and `jsx.rs` refuse event handlers,
 /// inline `style`, embedded documents and renderer ids, and the ops path must not let them in.
-fn check_layer_attributes<K: AsRef<str>, V>(attributes: &BTreeMap<K, V>) -> Result<(), ApplyError> {
+fn check_attribute_key(key: &str) -> Result<(), ApplyError> {
+    let lower = key.to_ascii_lowercase();
+    if lower == "style" {
+        return Err(comp(format!("`{key}` is not an attribute: put CSS in `styles`")));
+    }
+    if lower.starts_with("on") {
+        return Err(comp(format!("The `{key}` handler was refused: designs hold no scripts")));
+    }
+    if matches!(lower.as_str(), "srcdoc" | "dangerouslysetinnerhtml") {
+        return Err(comp(format!("`{key}` was refused: designs hold no embedded documents")));
+    }
+    if lower == "data-sheet-node" {
+        return Err(comp(format!("`{key}` is the node id, not an attribute")));
+    }
+    Ok(())
+}
+
+/// A key being set is refused; a `None` removal is how an older design is cleaned up.
+fn check_attribute_patch<K: AsRef<str>>(attributes: &BTreeMap<K, Option<String>>) -> Result<(), ApplyError> {
+    for (raw, value) in attributes {
+        if value.is_some() {
+            check_attribute_key(raw.as_ref())?;
+        }
+    }
+    Ok(())
+}
+
+fn check_layer_attributes(attributes: &crate::Props) -> Result<(), ApplyError> {
     for raw in attributes.keys() {
-        let key = raw.as_ref();
-        let lower = key.to_ascii_lowercase();
-        if lower == "style" {
-            return Err(comp(format!("`{key}` is not an attribute: put CSS in `styles`")));
-        }
-        if lower.starts_with("on") {
-            return Err(comp(format!("The `{key}` handler was refused: designs hold no scripts")));
-        }
-        if matches!(lower.as_str(), "srcdoc" | "dangerouslysetinnerhtml") {
-            return Err(comp(format!("`{key}` was refused: designs hold no embedded documents")));
-        }
-        if lower == "data-sheet-node" {
-            return Err(comp(format!("`{key}` is the node id, not an attribute")));
-        }
+        check_attribute_key(raw.as_ref())?;
     }
     Ok(())
 }
@@ -304,7 +318,8 @@ fn remove_subtree(doc: &mut Document, root: &str, inverse: &mut Vec<Operation>, 
             changed.insert(id.clone());
         }
     }
-    if linked || !snaps.is_empty() {
+    let uninsertable = restore.iter().any(|node| check_layer(node).is_err());
+    if linked || !snaps.is_empty() || uninsertable {
         let previous = crate::clipboard::Layers { nodes: restore, instances: snaps, ..Default::default() };
         inverse.push(Operation::SubtreeRestore { id: root.to_owned(), previous: Some(previous) });
     } else {
@@ -479,7 +494,7 @@ impl Document {
                             if let Some(tag) = tag {
                                 check_layer_tag(tag)?;
                             }
-                            check_layer_attributes(attributes)?;
+                            check_attribute_patch(attributes)?;
                             let prev_tag = tag.as_ref().map(|t| std::mem::replace(&mut e.tag, t.clone()));
                             let prev_attrs = merge(&mut e.attributes, attributes);
                             let prev_styles = merge(&mut e.styles, styles);
@@ -1009,6 +1024,9 @@ impl Document {
                     if !fits {
                         return Err(comp(format!("a {} override does not fit node {id}", if matches!(value, Override::Text { .. }) { "text" } else { "style or attribute" })));
                     }
+                    if let Override::Attributes { attributes, .. } = value {
+                        check_attribute_patch(attributes)?;
+                    }
                     if let Some(rec) = doc.instances.get_mut(instance_id) {
                         rec.overrides.insert(id.clone(), value.clone());
                     }
@@ -1113,6 +1131,7 @@ fn fill_slot(doc: &mut Document, component: &Component, inst: &str, name: &str, 
         if doc.nodes.contains_key(n.id()) {
             return Err(ApplyError::NodeExists { id: n.id().into() });
         }
+        check_layer(n)?;
         let mut n = n.clone();
         match n.parent_id().map(str::to_owned) {
             None => n.set_place(Some(live.clone()), if n.order() == 0.0 { i as f64 + 1.0 } else { n.order() }),
