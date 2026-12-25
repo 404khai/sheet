@@ -167,7 +167,11 @@ fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag
         let v = value.trim();
         match name {
             "display" => hidden = v.eq_ignore_ascii_case("none"),
-            "visibility" => visibility = Some(!v.eq_ignore_ascii_case("hidden") && !v.eq_ignore_ascii_case("collapse")),
+            "visibility" => visibility = match v.to_ascii_lowercase().as_str() {
+                "visible" | "initial" => Some(true),
+                "hidden" | "collapse" => Some(false),
+                _ => None,
+            },
             "opacity" => {
                 let alpha = v.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()).map(|p| p / 100.)
                     .or_else(|| v.parse::<f32>().ok());
@@ -221,7 +225,9 @@ fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag
 
 // The model's declaration map loses duplicate keys before priority is resolved.
 fn apply_inline_style(css: &str, mut apply: impl FnMut(&str, &str)) {
-    let mut clean = String::new();
+    let mut clean = String::with_capacity(css.len());
+    let (mut parens, mut brackets) = (0usize, 0usize);
+    let mut boundaries = Vec::new();
     let mut chars = css.chars().peekable();
     let mut quote = None;
     while let Some(c) = chars.next() {
@@ -233,18 +239,31 @@ fn apply_inline_style(css: &str, mut apply: impl FnMut(&str, &str)) {
             continue;
         }
         clean.push(c);
-        if c == '\\' {
+        if quote.is_some() && c == '\\' {
             if let Some(next) = chars.next() { clean.push(next); }
         } else if quote == Some(c) {
             quote = None;
         } else if quote.is_none() && matches!(c, '\'' | '"') {
             quote = Some(c);
+        } else if quote.is_none() {
+            match c {
+                '(' => parens += 1,
+                ')' => parens = parens.saturating_sub(1),
+                '[' => brackets += 1,
+                ']' => brackets = brackets.saturating_sub(1),
+                ';' if parens == 0 && brackets == 0 => boundaries.push(clean.len() - 1),
+                _ => {}
+            }
         }
     }
     let mut important = Vec::new();
-    for declaration in sheet_css::tokens::split_top(&clean, ';') {
+    let mut start = 0;
+    for end in boundaries.into_iter().chain([clean.len()]) {
+        let declaration = &clean[start..end];
+        start = end + 1;
         let Some((name, value)) = declaration.split_once(':') else { continue };
-        let name = name.trim().trim_start_matches('*').to_ascii_lowercase();
+        let name = name.trim();
+        let name = name.strip_prefix('*').unwrap_or(name).to_ascii_lowercase();
         let value = value.trim();
         if let Some((v, priority)) = value.rsplit_once('!') && priority.trim().eq_ignore_ascii_case("important") {
             if !v.trim().is_empty() { important.push((name, v.trim())); }

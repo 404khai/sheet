@@ -3159,7 +3159,7 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     assert_eq!(opaque["complete"], false);
     let styled_paint = with_attrs(ns, &format!(r#"{pattern}<rect fill="url(#p)" s:fill="lime" s:style="fill:url(#p)" width="30" height="30"/>"#), "pdf");
     assert_eq!(styled_paint["complete"], false);
-    for css in ["opacity:1!important;opacity:0", "opacity:0;/* comment */ opacity:1"] {
+    for css in ["opacity:1!important;opacity:0", "opacity:0;/* comment */ opacity:1", "--x:[a;opacity:0!important;];opacity:1", "**opacity:0!important;opacity:1"] {
         let file = with_attrs(ns, &format!(r#"<image s:style="{css}" href="/api/asset/missing" width="32" height="32"/>"#), "pdf");
         assert_eq!(file["complete"], false);
     }
@@ -3169,6 +3169,10 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     assert_eq!(restored_inline["complete"], false);
     let computed = with_attrs(ns, r#"<g visibility="hidden"><image visibility="visible" s:visibility="hidden" href="/api/asset/missing"/></g>"#, "pdf");
     assert_eq!(computed["complete"], false);
+    for value in ["inherit", "unset"] {
+        let hidden = with_attrs(ns, &format!(r#"{pattern}<g visibility="hidden" fill="url(#p)"><rect s:style="visibility:{value}" width="30" height="30"/></g>"#), "pdf");
+        assert_eq!(hidden["complete"], true);
+    }
     let invisible = export(r##"<image id="p" visibility="hidden" href="/api/asset/missing"/><use href="#p"/>"##, "pdf");
     assert_eq!(invisible["complete"], true);
     let cycle = export(r##"<use id="loop" href="#loop"/>"##, "pdf");
