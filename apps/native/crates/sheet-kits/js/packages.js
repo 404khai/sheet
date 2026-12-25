@@ -136,7 +136,7 @@ function part(kind, name) {
         const data = { type: 'button', ...(kind === 'Toggle' ? { 'aria-pressed': checked } : { role: kind === 'Radio' ? 'radio' : kind.toLowerCase(), 'aria-checked': mixed ? 'mixed' : checked }), 'data-state': state, ...flag(checked, kind === 'Toggle' ? 'pressed' : 'checked'), ...flag(!checked && kind !== 'Toggle', 'unchecked'), ...flag(props.disabled, 'disabled') };
         return h(On.Provider, { value: { state, checked: checked || mixed } }, draw('button', { ...rest, value: undefined, name: undefined, required: undefined }, data));
       }
-      if (kind === 'Collapsible') return h(On.Provider, { value: { open: props.open || props.defaultOpen || run.open } }, draw('div', rest, { 'data-state': props.open || props.defaultOpen || run.open ? 'open' : 'closed' }));
+      if (kind === 'Collapsible') return h(On.Provider, { value: { open } }, draw('div', rest, { 'data-state': open ? 'open' : 'closed' }));
       if (kind === 'Slider') {
         const max = props.max ?? 100, min = props.min ?? 0, value = list(props.value ?? props.defaultValue ?? [50]);
         const at = value.map((v) => ((v - min) / (max - min)) * 100);
@@ -322,6 +322,23 @@ const same = (a, b) => a instanceof Date && b instanceof Date && a.toDateString(
 /// Kits show a fixed month, so the same component always draws the same layers.
 export const TODAY = new Date(2026, 0, 14);
 
+/// Whether `day` is one that react-day-picker's `disabled` names.
+const picks = (matcher, day) => {
+  const at = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), date = at(day);
+  const one = (m) => {
+    if (typeof m === 'boolean') return m;
+    if (typeof m === 'function') return !!m(day);
+    if (m instanceof Date) return at(m) === date;
+    if (!m || typeof m !== 'object') return false;
+    if ('dayOfWeek' in m) return list(m.dayOfWeek).includes(day.getDay());
+    if ('from' in m) { const [a, b] = [m.from, m.to ?? m.from].map((d) => (d ? at(d) : NaN)).sort((x, y) => x - y); return date >= a && date <= b; }
+    const before = m.before ? date < at(m.before) : null, after = m.after ? date > at(m.after) : null;
+    if (before !== null && after !== null) return at(m.before) > at(m.after) ? before && after : before || after;
+    return before ?? after ?? false;
+  };
+  return (Array.isArray(matcher) ? matcher : [matcher]).some(one);
+};
+
 const CELL = { width: 'var(--cell-size, 2.25rem)', height: 'var(--cell-size, 2.25rem)', flex: 'none' };
 function DayPicker({ className, classNames = {}, components = {}, selected, mode, numberOfMonths = 1, showOutsideDays = true, captionLayout = 'label', formatters = {}, defaultMonth, month, disabled, style, showWeekNumber, ...rest }) {
   const c = (k) => (typeof classNames[k] === 'string' ? classNames[k] : undefined);
@@ -338,10 +355,10 @@ function DayPicker({ className, classNames = {}, components = {}, selected, mode
       const outside = d.getMonth() !== at.getMonth();
       const range = selected?.from && selected?.to && !outside;
       const picked = !outside && (same(d, selected) || (Array.isArray(selected) && selected.some((s) => same(s, d))) || (range && d >= selected.from && d <= selected.to));
-      const modifiers = { outside, today: !outside && same(d, TODAY), selected: picked, range_start: !!range && same(d, selected.from), range_end: !!range && same(d, selected.to), range_middle: !!range && d > selected.from && d < selected.to, focused: false, disabled: false };
+      const modifiers = { outside, today: !outside && same(d, TODAY), selected: picked, range_start: !!range && same(d, selected.from), range_end: !!range && same(d, selected.to), range_middle: !!range && d > selected.from && d < selected.to, focused: false, disabled: picks(disabled, d) };
       const cls = [c('day') ?? c('cell'), ...Object.entries(modifiers).filter(([, v]) => v).map(([k]) => c(k))].filter(Boolean).join(' ');
-      const shown = outside && !showOutsideDays ? null : h(DayButton, typeof DayButton === 'string' ? { type: 'button', className: c('day_button') } : { type: 'button', className: c('day_button'), day: { date: d, displayMonth: at, outside }, modifiers }, String(d.getDate()));
-      return h('td', { className: cls, role: 'gridcell', style: CELL, 'data-selected': picked || undefined, 'data-outside': outside || undefined, 'data-today': modifiers.today || undefined }, shown);
+      const shown = outside && !showOutsideDays ? null : h(DayButton, typeof DayButton === 'string' ? { type: 'button', className: c('day_button'), disabled: modifiers.disabled } : { type: 'button', className: c('day_button'), disabled: modifiers.disabled, day: { date: d, displayMonth: at, outside }, modifiers }, String(d.getDate()));
+      return h('td', { className: cls, role: 'gridcell', style: CELL, 'data-selected': picked || undefined, 'data-outside': outside || undefined, 'data-today': modifiers.today || undefined, 'data-disabled': modifiers.disabled || undefined }, shown);
     };
     return h('div', { className: c('month') },
       h('div', { className: c('month_caption') ?? c('caption') }, h('span', { className: c('caption_label') }, `${MONTHS[at.getMonth()]} ${at.getFullYear()}`)),

@@ -63,6 +63,7 @@ impl Pairing {
 
     fn needed(app: &App) -> bool {
         app.db.as_ref().is_ok_and(|db| db.paired_browsers().is_ok_and(|b| !b.is_empty())
+            || db.pending_web_removal().is_ok_and(|id| id.is_some())
             || db.public_designs().is_ok_and(|ids| !ids.is_empty()))
     }
 
@@ -93,8 +94,12 @@ impl Pairing {
     }
 
     fn renew(&mut self) {
+        self.issue(false);
+    }
+
+    fn issue(&mut self, sync: bool) {
         self.clear_code_copy();
-        if let Phase::Live(web) = &self.phase { self.problem = web.new_code().err(); }
+        if let Phase::Live(web) = &self.phase { self.problem = web.new_code_with_sync(sync).err(); }
     }
 
     fn remove(&mut self, id: &str) {
@@ -110,16 +115,16 @@ impl Pairing {
         app.pairing.phase = Phase::Preparing(run(move || Web::hosted(&path)));
     }
 
-    fn advance(&mut self, clock: f64, accent: crate::theme::Accent) -> Result<bool, String> {
+    fn advance(&mut self, clock: f64, prefs: &crate::settings::Prefs) -> Result<bool, String> {
         match &mut self.phase {
             Phase::Preparing(job) => {
                 let Some(web) = result(job)? else { return Ok(false) };
-                web.set_accent(accent.id());
+                web.set_appearance(prefs.accent.id(), prefs.language.id());
                 self.phase = Phase::Live(web);
                 if self.shown { self.renew(); }
             }
             Phase::Live(web) => {
-                web.set_accent(accent.id());
+                web.set_appearance(prefs.accent.id(), prefs.language.id());
                 let mut changed = false;
                 if clock - self.checked >= 1. {
                     self.checked = clock;
@@ -143,7 +148,6 @@ impl Pairing {
 
 pub fn poll(app: &mut App, clock: f64, tx: &mut rune::Tx) -> bool {
     if app.pairing.retry_at.is_some_and(|at| clock >= at) { Pairing::begin(app); }
-    let accent = app.prefs.accent;
     let pairing = &mut app.pairing;
     if let Some(at) = pairing.retry_at { tx.wake_at(at); }
     let copied = matches!(pairing.copied, Some(Ok(at)) if clock - at >= 2.);
@@ -154,7 +158,7 @@ pub fn poll(app: &mut App, clock: f64, tx: &mut rune::Tx) -> bool {
         tx.wake_after(if animate { Duration::ZERO } else { Duration::from_millis(100) });
         pairing.angle = if animate { (tx.clock() % 0.85 / 0.85) as f32 * std::f32::consts::TAU } else { 0. };
     }
-    match pairing.advance(clock, accent) {
+    match pairing.advance(clock, &app.prefs) {
         Ok(changed) => {
             if matches!(pairing.phase, Phase::Live(_)) { tx.wake_after(Duration::from_millis(if pairing.shown { 500 } else { 2_000 })); }
             changed || animate || copied

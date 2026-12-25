@@ -5,7 +5,7 @@ use super::{HOST, Pairing, Phase, Web};
 use crate::App;
 use crate::icons::icon;
 use crate::theme::{Theme, ty};
-use crate::widgets::{accent_shell, ghost, icon_button, label, modal, primary, primary_icon};
+use crate::widgets::{accent_shell, ghost, icon_button, label, modal, primary, primary_icon, switch};
 
 /// Beside search, in the accent colour.
 pub fn button(t: &Theme, s: &App, compact: bool) -> El {
@@ -77,10 +77,16 @@ fn live(t: &Theme, pairing: &Pairing, web: &Web) -> El {
         .children(matches!(status, Some(rune::SecretState::Failed(_))).then(|| label(tr!("Couldn’t copy the code. Type it in the browser instead."), ty::SM, t.destructive).wrap().w_full()))
         .child(row().w_full().items_center().justify_between().child(label(left, ty::SM, t.muted_fg))
             .child(ghost(t, "pair/new-code", tr!("New code")).on_press(|s: &mut App| s.pairing.renew())));
+    let sync = tr!("Cloud sync for this code");
     let mut panel = col().key("pair/live").w_full().gap(16.)
         .child(step(t, "1", tr!("Open this address in the browser"), address))
         .children(matches!(pairing.copied, Some(Err(()))).then(|| label(tr!("Couldn’t copy the address. Check clipboard access and try again."), ty::SM, t.destructive).wrap().w_full()))
         .child(step(t, "2", tr!("Type this code there"), code))
+        .child(col().w_full().gap(5.)
+            .child(row().w_full().items_center().gap(8.)
+                .child(label(sync, ty::MEDIUM, t.ink).grow(1.).min_w(0.).wrap())
+                .child(switch(t, "pair/sync", sync, web.code_sync(), |s, on, _| s.pairing.issue(on))))
+            .child(label(tr!("Cloudflare stores your library and keeps pending edits for up to 30 days so you can work with Sheet closed. Changing this replaces the code."), ty::SM, t.muted_fg).wrap().w_full()))
         .child(el().w_full().h(1.).fill(t.line));
     let browsers = web.browsers();
     if browsers.is_empty() {
@@ -92,7 +98,7 @@ fn live(t: &Theme, pairing: &Pairing, web: &Web) -> El {
     }
     panel
         .children(pairing.problem.as_ref().map(|e| label(crate::i18n::message(e), ty::SM, t.destructive).wrap().w_full()))
-        .child(label(tr!("Keep Sheet open on this computer while using the web version."), ty::SM, t.muted_fg).wrap().w_full())
+        .child(label(tr!("Browsers sign out after 7 days. Without cloud sync, keep Sheet open on this computer."), ty::SM, t.muted_fg).wrap().w_full())
 }
 
 fn paired(t: &Theme, browser: &Browser) -> El {
@@ -103,6 +109,7 @@ fn paired(t: &Theme, browser: &Browser) -> El {
         .child(col().grow(1.).min_w(0.).gap(1.)
             .child(label(browser.name.clone(), ty::MEDIUM, t.ink).truncate())
             .child(label(if open { tr!("Open now").into() } else { tr!("Paired {{0}}", crate::home::ago(browser.created_at)) }, ty::XS, t.muted_fg)))
+        .children(browser.sync.then(|| label(tr!("Cloud sync"), ty::XS, t.muted_fg)))
         .child(ghost(t, &format!("pair/remove/{}", browser.id), tr!("Remove")).on_press(move |s: &mut App| s.pairing.remove(&id)))
 }
 

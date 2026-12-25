@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
+import { Sync, maxSnapshot } from './sync.mjs'
 
 const privateHeaders = {
   'Cache-Control': 'private, no-store, no-transform',
@@ -13,6 +14,17 @@ const reply = (status, body = 'Unavailable') => new Response(body, { status, hea
 const wrong = () => reply(403, 'That code doesn’t match or has expired. Check it in Sheet on your computer.')
 const room = (env, name) => env.ROOMS.get(env.ROOMS.idFromName(name))
 const maxUpload = 64 * 1024 * 1024
+const imageMime = /^image\/(png|gif|jpeg|webp|avif|svg\+xml)$/
+
+function cacheKey(path, image) {
+  if (path === '/image') {
+    try {
+      const asset = /^(?:asset:|\/api\/asset\/)([\w-]+)(?:[?#].*)?$/.exec(decodeURIComponent(image))
+      if (asset) return `asset:${asset[1]}`
+    } catch {}
+  }
+  return path === '/image' || path.endsWith('/picture') ? `${path}:${image}` : path
+}
 
 async function digest(value) {
   const data = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
@@ -42,10 +54,11 @@ async function pair(request, env) {
   if (!device) return wrong()
   const response = await room(env, device).fetch(request.url, { method: 'POST', body: JSON.stringify({ code, name: asked.name }) })
   if (!response.ok) return response
-  const { token } = await response.json()
+  const { token, expiresAt, sync } = await response.json()
   if (!/^[\w-]{43}$/.test(token)) return reply(502)
   await slot.used(device)
-  return Response.json({ token: `${device}.${token}` }, { headers: privateHeaders })
+  const expires = Math.min(Date.now() + 7 * 86400000, Number.isSafeInteger(expiresAt) ? expiresAt : Infinity)
+  return Response.json({ token: `${device}.${token}`, expiresAt: expires, sync: sync === true }, { headers: privateHeaders })
 }
 
 export default {
@@ -85,22 +98,27 @@ export default {
       return room(env, guest[1]).fetch(`${url.origin}/public/${guest[2]}/${guest[3]}`, { headers })
     }
     if (!owner) return reply(403)
-    const allowed = get ? /^\/(library|image|design\/[\w-]{1,80}\/(live|picture|thumbnail))$/ :
-      /^\/(designs|design\/[\w-]{1,80}\/(edit|export|delete|visibility))$/
+    const allowed = get ? /^\/(library|image|kits|kit\/[\w-]{1,80}|design\/[\w-]{1,80}\/(live|picture|thumbnail|recovery))$/ :
+      /^\/(designs|kits|kit\/[\w-]{1,80}\/delete|design\/[\w-]{1,80}\/(edit|export|delete|visibility))$/
     if (!allowed.test(path)) return reply(404)
     if (Number(request.headers.get('Content-Length')) > maxUpload) return reply(413)
     headers.set('Authorization', `Bearer ${owner[2]}`)
+    if (request.headers.get('X-Sheet-Sync') === '1') headers.set('X-Sheet-Sync', '1')
     return room(env, owner[1]).fetch(url.origin + path, { method: request.method, headers, body: request.body })
   },
 }
 
 export class Relay extends DurableObject {
   pending = new Map()
+  viewers = new Set()
   next = crypto.getRandomValues(new Uint32Array(1))[0]
 
   constructor(ctx, env) {
     super(ctx, env)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
+    if (ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").toArray().length) {
+      this.sync = new Sync(ctx.storage)
+    }
   }
 
   async register(device) {
@@ -122,10 +140,13 @@ export class Relay extends DurableObject {
   }
 
   async alarm() {
-    if (!await this.lookup()) await this.ctx.storage.deleteAll()
+    if (this.sync) {
+      this.sync.expire()
+      await this.sync.schedule()
+    } else if (!await this.lookup()) await this.ctx.storage.deleteAll()
   }
 
-  fetch(request) {
+  async fetch(request) {
     const path = new URL(request.url).pathname
     if (path === '/connect') {
       for (const old of this.ctx.getWebSockets()) {
@@ -134,19 +155,165 @@ export class Relay extends DurableObject {
       }
       const [client, desktop] = Object.values(new WebSocketPair())
       this.ctx.acceptWebSocket(desktop)
-      desktop.serializeAttachment({ device: request.headers.get('X-Sheet-Device'), codes: [] })
+      desktop.serializeAttachment({ device: request.headers.get('X-Sheet-Device'), codes: [], epoch: crypto.randomUUID(), ready: !this.sync })
       return new Response(null, { status: 101, webSocket: client })
     }
+    const auth = request.headers.get('Authorization')
+    const hash = this.sync && auth && request.headers.get('X-Sheet-Sync') === '1' ? await digest(auth.slice(7)) : null
+    const session = hash && this.sync.session(hash)
+    const design = path.split('/')[2]
+    if (path.endsWith('/recovery')) {
+      if (!session) return reply(403)
+      return Response.json({ design, edits: this.sync.overlay(design, true) }, { headers: privateHeaders })
+    }
     const socket = this.ctx.getWebSockets().find(ws => ws.readyState === 1)
-    if (!socket) return reply(503)
+    const key = cacheKey(path, request.headers.get('X-Sheet-Image') || '')
+    if (!socket || this.replaying || (this.sync && !socket.deserializeAttachment().ready && (session || this.sync.next()))) {
+      if (request.method === 'POST' && (!session || path.endsWith('/export') || path.startsWith('/kit'))) {
+        if (request.body) for await (const _ of request.body) {}
+        return reply(503)
+      }
+      if (!session) return reply(503)
+      if (path === '/library' || path.endsWith('/live')) {
+        if (design && this.sync.deleted(design)) return reply(410)
+        return this.watch(path, hash, request.signal)
+      }
+      if (request.method === 'POST') {
+        const limit = path.endsWith('/edit') ? maxSnapshot : 1024
+        const chunks = []
+        let length = 0
+        if (request.body) {
+          for await (const chunk of request.body) {
+            length += chunk.length
+            if (length <= limit) chunks.push(chunk)
+          }
+        }
+        if (length > limit) return reply(507)
+        if (this.ctx.getWebSockets().some(ws => ws.readyState === 1) && !this.replaying) return reply(503)
+        const body = new Uint8Array(length)
+        let pos = 0
+        for (const chunk of chunks) { body.set(chunk, pos); pos += chunk.length }
+        const action = path.split('/').at(-1)
+        const status = this.sync.enqueue(this.sync.session(hash), action, design, body)
+        if (status !== 202) return reply(status)
+        await this.sync.schedule()
+        this.refresh('/library')
+        if (action === 'edit' || action === 'delete') this.refresh(`/design/${design}/live`)
+        return Response.json({ queued: true }, { status, headers: privateHeaders })
+      }
+      if (request.method !== 'GET') return reply(503)
+      if (path.endsWith('/thumbnail')) {
+        const state = this.sync.state(`/design/${design}/live`)
+        if (!state) return reply(204, null)
+        if (state.cloudEdits.length || !this.sync.copy(key)) {
+          return Response.json({ document: state.document, cloudEdits: state.cloudEdits }, { status: 203, headers: privateHeaders })
+        }
+      }
+      const copy = this.sync.copy(key)
+      if (!copy) return reply(404)
+      return new Response(copy.bytes, { headers: { ...privateHeaders, 'Content-Type': copy.type } })
+    }
     if (this.pending.size >= 128) return reply(429)
-    const id = ++this.next >>> 0
+    const id = this.requestId()
     return new Promise(resolve => {
       const timeout = setTimeout(() => this.stop(id), 90000)
-      this.pending.set(id, { socket, resolve, timeout })
+      const entry = { socket, resolve, timeout, path, key, hash: session && hash }
+      this.pending.set(id, entry)
       request.signal.addEventListener('abort', () => this.stop(id), { once: true })
       this.upload(socket, id, path, request).catch(() => this.stop(id))
     })
+  }
+
+  requestId() {
+    this.next = (this.next + 1) >>> 0 || 1
+    return this.next
+  }
+
+  watch(path, hash, signal) {
+    const data = this.sync.event(path)
+    if (!data) return reply(503)
+    if (this.viewers.size >= 64) return reply(429)
+    const viewer = { path, hash }
+    const end = () => {
+      if (!this.viewers.delete(viewer)) return
+      clearInterval(viewer.timer)
+      signal.removeEventListener('abort', end)
+      try { viewer.stream.close() } catch {}
+    }
+    viewer.end = end
+    const stream = new ReadableStream({
+      start: controller => {
+        viewer.stream = controller
+        this.viewers.add(viewer)
+        signal.addEventListener('abort', end, { once: true })
+        controller.enqueue(data)
+        viewer.timer = setInterval(() => {
+          if (!this.sync.session(hash) || controller.desiredSize < -2) return end()
+          controller.enqueue(new TextEncoder().encode(':\n\n'))
+        }, 4000)
+      },
+      cancel: end,
+    })
+    return new Response(stream, { headers: { ...privateHeaders, 'Content-Type': 'text/event-stream', 'X-Sheet-Sync': 'cloud' } })
+  }
+
+  refresh(path) {
+    let data
+    for (const viewer of this.viewers) {
+      if (!path || !this.sync.session(viewer.hash)) { viewer.end(); continue }
+      if (viewer.path !== path) continue
+      data ??= this.sync.event(path)
+      if (!data || viewer.stream.desiredSize < 0) viewer.end()
+      else viewer.stream.enqueue(data)
+    }
+  }
+
+  drain(socket) {
+    if (socket.readyState !== 1 || this.replaying != null) return
+    const row = this.sync.next()
+    if (!row) {
+      const attachment = socket.deserializeAttachment()
+      const until = this.sync.active()?.expires ?? 0
+      if (attachment.supportsMirror && attachment.mirroring !== until) {
+        socket.serializeAttachment({ ...attachment, mirroring: until })
+        socket.send(JSON.stringify({ mirror: !!until }))
+      }
+      return this.refresh()
+    }
+    const id = this.requestId()
+    this.replaying = { id, socket }
+    const timeout = setTimeout(() => this.stop(id), 90000)
+    this.pending.set(id, { socket, replay: row, timeout })
+    try {
+      const bytes = this.sync.read(`edit:${row.seq}`, row.size)
+      const replay = { browserId: row.browser, acceptedAt: row.accepted, seq: row.seq }
+      const path = row.action === 'designs' ? '/designs' : `/design/${row.design}/${row.action}`
+      socket.send(JSON.stringify({ id, path, method: 'POST', auth: '', image: '', guest: '', replay }))
+      for (let pos = 0; pos < bytes.length; pos += 65536) {
+        const part = bytes.subarray(pos, pos + 65536)
+        const frame = new Uint8Array(part.length + 4)
+        new DataView(frame.buffer).setUint32(0, id)
+        frame.set(part, 4)
+        socket.send(frame)
+      }
+      socket.send(JSON.stringify({ id, ready: true }))
+    } catch { this.stop(id) }
+  }
+
+  replayed(id, entry, status) {
+    clearTimeout(entry.timeout)
+    this.pending.delete(id)
+    if (this.replaying?.id !== id) return
+    this.replaying = null
+    if (this.sync.complete(entry.replay, status)) this.drain(entry.socket)
+    else if (entry.socket.readyState === 1) {
+      this.replaying = { id, socket: entry.socket }
+      setTimeout(() => {
+        if (this.replaying?.id !== id) return
+        this.replaying = null
+        this.drain(entry.socket)
+      }, 3000)
+    }
   }
 
   async upload(socket, id, path, request) {
@@ -168,33 +335,77 @@ export class Relay extends DurableObject {
   }
 
   async webSocketMessage(socket, data) {
+    if (socket.readyState !== 1) return
     if (typeof data !== 'string') {
       if (data.byteLength < 4) return
       const id = new DataView(data).getUint32(0)
+      if (!id) {
+        const session = this.sync?.active()
+        if (!session || this.replaying) return
+        const bytes = new Uint8Array(data, 4)
+        const end = bytes.indexOf(10)
+        if (end < 1 || end > 1024) return
+        const { asset, type } = JSON.parse(new TextDecoder().decode(bytes.subarray(0, end)))
+        if (/^[\w-]{1,100}$/.test(asset) && imageMime.test(type)) {
+          this.sync.store(`asset:${asset}`, type, bytes.subarray(end + 1), session, socket.deserializeAttachment().epoch)
+        }
+        return
+      }
       const entry = this.pending.get(id)
       if (entry?.socket !== socket || !entry.stream) return
       if (entry.stream.desiredSize < -8 * 1024 * 1024) return this.stop(id)
-      entry.stream.enqueue(new Uint8Array(data, 4))
+      const bytes = new Uint8Array(data, 4)
+      if (entry.capture) entry.capture.push(bytes)
+      entry.stream.enqueue(bytes)
       return
     }
     const msg = JSON.parse(data)
+    if (msg.copy && (msg.copy === '/library' || /^\/design\/[\w-]{1,80}\/live$/.test(msg.copy))) {
+      const session = this.sync?.active()
+      if (!session || this.replaying) return
+      if (msg.missing) this.sync.forget(msg.copy)
+      else this.sync.remember(msg.copy, msg.data, session, socket.deserializeAttachment().epoch)
+      return
+    }
+    if (msg.sync === 1 && Array.isArray(msg.browsers)) {
+      socket.serializeAttachment({ ...socket.deserializeAttachment(), ready: true, supportsMirror: msg.mirrorVersion === 1 })
+      if (!this.sync && msg.browsers.some(b => b.sync)) this.sync = new Sync(this.ctx.storage)
+      if (this.sync) {
+        this.sync.reconcile(msg.browsers)
+        this.drain(socket)
+        await this.sync.schedule()
+      }
+      if (msg.pendingRemoval && !msg.browsers.some(b => b.id === msg.pendingRemoval)) {
+        socket.send(JSON.stringify({ removed: msg.pendingRemoval }))
+      }
+      return
+    }
     if (/^[0-9a-f]{64}$/.test(msg.register)) {
-      const { device, codes } = socket.deserializeAttachment()
+      const attachment = socket.deserializeAttachment()
+      const { device, codes } = attachment
       const recent = codes.filter(at => Date.now() - at < 60000)
       if (recent.length >= 20) return socket.close(1008, 'Too many codes')
-      socket.serializeAttachment({ device, codes: [...recent, Date.now()] })
+      socket.serializeAttachment({ ...attachment, codes: [...recent, Date.now()] })
       const ok = await room(this.env, `code:${msg.register}`).register(device)
       socket.send(JSON.stringify(ok ? { registered: msg.register } : { conflict: true }))
       return
     }
     const entry = this.pending.get(msg.id)
     if (entry?.socket !== socket) return
+    if (entry.replay) {
+      if (msg.done || msg.failed) this.replayed(msg.id, entry, msg.failed ? 503 : entry.status)
+      else if (Number.isInteger(msg.status)) entry.status = msg.status
+      return
+    }
     if (msg.done || msg.failed) {
       clearTimeout(entry.timeout)
       this.pending.delete(msg.id)
       if (!entry.stream) entry.resolve(reply(502))
       else if (msg.failed) entry.stream.error(new Error('Connection lost'))
-      else entry.stream.close()
+      else {
+        entry.capture?.finish()
+        entry.stream.close()
+      }
       return
     }
     if (entry.stream) return
@@ -205,6 +416,14 @@ export class Relay extends DurableObject {
     if (msg.missing) headers.set('X-Sheet-Images', 'missing')
     if (msg.stale) headers.set('X-Sheet-Stale', '1')
     const status = Number.isInteger(msg.status) && msg.status >= 200 && msg.status <= 599 ? msg.status : 502
+    if (entry.hash && status === 200 && !msg.stale) {
+      if (entry.path.endsWith('/live') && this.sync.hasConflict(entry.path.split('/')[2])) headers.set('X-Sheet-Conflict', '1')
+      if (mime === 'text/event-stream' || mime.startsWith('image/') || /^\/kit\/[\w-]+$/.test(entry.path)) {
+        entry.capture = this.sync.capture(entry.key, mime, entry.hash, socket.deserializeAttachment().epoch)
+      }
+    }
+    if (entry.hash && status === 403) this.sync.revoke(entry.hash)
+    if (entry.hash && status === 410) this.sync.forget(entry.key)
     if ([204, 205, 304].includes(status)) {
       this.pending.delete(msg.id)
       return entry.resolve(new Response(null, { status, headers }))
@@ -219,6 +438,7 @@ export class Relay extends DurableObject {
   stop(id, status = 503) {
     const entry = this.pending.get(id)
     if (!entry) return
+    if (entry.replay) return this.replayed(id, entry, 503)
     this.pending.delete(id)
     clearTimeout(entry.timeout)
     if (!entry.stream) entry.resolve(reply(status))
@@ -228,8 +448,12 @@ export class Relay extends DurableObject {
 
   disconnect(socket) {
     for (const [id, entry] of this.pending) if (entry.socket === socket) this.stop(id)
+    if (this.replaying?.socket === socket) this.replaying = null
   }
 
-  webSocketClose(socket) { this.disconnect(socket) }
+  webSocketClose(socket) {
+    this.disconnect(socket)
+    socket.close(1000, 'Disconnected')
+  }
   webSocketError(socket) { this.disconnect(socket) }
 }

@@ -22,10 +22,12 @@ mod edit;
 mod export;
 mod git;
 mod image;
+mod kits;
 mod library;
 mod pair;
 mod public;
 mod relay;
+mod snapshot;
 mod stream;
 #[cfg(test)]
 mod edit_tests;
@@ -224,11 +226,11 @@ impl Web {
     pub fn host(&self) -> &str { &self.state.host }
     pub fn probe(&self) -> &str { &self.state.probe }
 
-    /// The owner's accent id ("blue", "mono", …), which a browser starts with.
-    pub fn set_accent(&self, accent: &str) {
+    pub fn set_appearance(&self, accent: &str, language: &str) {
         let mut listed = lock(&self.state.library.0);
-        if listed.library.accent == accent { return; }
+        if listed.library.accent == accent && listed.library.language == language { return; }
         accent.clone_into(&mut listed.library.accent);
+        language.clone_into(&mut listed.library.language);
         listed.turn += 1;
         drop(listed);
         self.state.library.1.notify_all();
@@ -317,7 +319,8 @@ impl State {
         let (get, post) = (self.accepts(&req, &Method::Get), self.accepts(&req, &Method::Post));
         let url = req.url().to_owned();
         let design = url.strip_prefix("/design/").and_then(|p| p.split_once('/')).filter(|(id, _)| valid_id(id));
-        let api = design.is_some() || matches!(url.as_str(), "/library" | "/designs" | "/image" | "/pair");
+        let kit = url.strip_prefix("/kit/").map(|p| p.split_once('/').unwrap_or((p, ""))).filter(|(id, _)| valid_id(id));
+        let api = design.is_some() || kit.is_some() || matches!(url.as_str(), "/library" | "/designs" | "/image" | "/pair" | "/kits");
         let reply = if !get && !post {
             error(404)
         } else if get && let Some((id, action)) = url.strip_prefix("/public/").and_then(|p| p.split_once('/')).filter(|(id, _)| valid_id(id)) {
@@ -328,6 +331,10 @@ impl State {
             return self.pair(req);
         } else if let Some(browser) = self.authorized(&req) {
             match (post, design, url.as_str()) {
+                (true, None, "/kits") => return self.add_kit(browser, req),
+                (false, None, "/kits") => return self.kit_directory(req),
+                (true, None, _) if let Some((id, "delete")) = kit => return self.remove_kit(browser, id, req),
+                (false, None, _) if let Some((id, "")) = kit => return self.kit(id, req),
                 (true, Some((id, "edit")), _) => return self.edit(browser, id, req),
                 (true, Some((id, "export")), _) => return self.export(browser, id, req),
                 (true, Some((id, "delete")), _) => return self.delete(browser, id, req),

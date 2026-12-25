@@ -25,7 +25,12 @@ impl Open {
         Ok(Self { state: state.clone(), browser })
     }
 
-    fn over(&self) -> bool { self.state.stopped.load(Ordering::Acquire) || self.browser.removed() }
+    fn over(&self) -> bool { self.state.stopped.load(Ordering::Acquire) || self.browser.ended() }
+
+    fn wait(&self) -> Duration {
+        let left = self.browser.expires_at().saturating_sub(sheet_db::now_ms()).max(0);
+        HEARTBEAT.min(Duration::from_millis(left as u64))
+    }
 }
 
 impl Drop for Open {
@@ -163,7 +168,7 @@ impl LibraryStream {
         let mut turn = 0;
         let (listed, changed) = &self.0.state.library;
         loop {
-            let (now, _) = changed.wait_timeout_while(lock(listed), HEARTBEAT, |l| l.turn == turn && !self.0.over()).unwrap_or_else(|e| e.into_inner());
+            let (now, _) = changed.wait_timeout_while(lock(listed), self.0.wait(), |l| l.turn == turn && !self.0.over()).unwrap_or_else(|e| e.into_inner());
             if self.0.over() { return Ok(()); }
             turn = now.turn;
             let library = now.library.clone();
@@ -183,7 +188,7 @@ impl DesignStream {
         let mut sent = Sent::default();
         let mut turn = 0;
         loop {
-            let (scene, _) = self.design.changed.wait_timeout_while(lock(&self.design.scene), HEARTBEAT, |s| s.turn == turn && !self.open.over())
+            let (scene, _) = self.design.changed.wait_timeout_while(lock(&self.design.scene), self.open.wait(), |s| s.turn == turn && !self.open.over())
                 .unwrap_or_else(|e| e.into_inner());
             turn = scene.turn;
             let Some((_, document)) = scene.saved.clone().filter(|_| !self.open.over()) else { return Ok(()) };
@@ -221,6 +226,7 @@ impl DesignStream {
                     text.push_str(&change);
                     text.push('}');
                 }
+                if self.open.over() { return Ok(()); }
                 event(out, Some(&text))?;
             }
             sent = Sent { document: Some(document), assets, git, guests, turn, beside };

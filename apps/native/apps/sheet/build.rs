@@ -1,6 +1,7 @@
 fn main() {
     let out = std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR");
-    rune_i18n::codegen::generate(std::path::Path::new("i18n"), std::path::Path::new(&out))
+    let options = rune_i18n::codegen::Options::new().with_later(false);
+    rune_i18n::codegen::generate_with(std::path::Path::new("i18n"), std::path::Path::new(&out), options)
         .expect("could not read the language catalogs in i18n/");
     println!("cargo:rerun-if-changed=icons/sheet.rc");
     println!("cargo:rerun-if-changed=icons/icon.ico");

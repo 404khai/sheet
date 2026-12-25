@@ -88,7 +88,7 @@ shadcn/ui is built in. `listUiKits` names the kits in the library. With `kit` it
 - `insertUiKit` with `code` takes the kit's JSX, such as `<Card><Button variant="outline">Save</Button></Card>`. It can use any component the kit exports, lucide icons and Tailwind classes. Pass `open:true` to draw dialogs, menus and popovers open, and `width` to pick which `sm:`/`md:` classes apply.
 - With `component` it places one component, optionally with `props` or a named `example`.
 - Everything arrives as ordinary layers. Simple pieces such as Button and Badge are linked components, so later variant changes are prop changes on the instance. Colours are the kit's variables (`--primary`, `--border`), with dark values under `[data-theme="dark"]`.
-- `addUiKit` adds a kit from shadcn's directory or a registry URL. It takes up to a few minutes for a large kit and changes the person's library, so call it only when asked. `notDrawable` lists components that need a browser or data the kit has no example of.
+- `addUiKit` adds a kit from shadcn's directory or a registry URL. It takes a few seconds, depending on the connection, and changes the person's library, so call it only when asked. `notDrawable` lists components that need a browser or data the kit has no example of.
 
 ### Working on an existing design
 
@@ -137,7 +137,8 @@ Everything Sheet saves lives in your OS application-data folder:
 ### Files in the data directory
 
 - `sheet.db` — SQLite database holding designs, canvas transactions, comments, inline assets (≤ 8 MiB), and layer/view state.
-- `assets/` — Content-addressed (SHA-256) files for binary assets larger than 8 MiB (up to 1 GiB each). **Always back up both `sheet.db` and `assets/` together.**
+- `assets/` — Content-addressed (SHA-256) files for binary assets larger than 8 MiB (up to 1 GiB each). **Always back up `sheet.db`, `assets/` and `ui-kits/` together.**
+- `ui-kits/` — The UI kits you added, one `.kit` file each. Without them, designs keep the components they already use, but you must add the kits again to place more.
 - `settings.json` — UI preferences (theme, accent, interface size, vibrancy, shared assets, onboarding state).
 - `handoff.key` — Random 32-byte local secret created on demand to sign hand-off and browser Play tokens.
 - `thumbnails*` — Cached Home grid thumbnails (safe to regenerate).

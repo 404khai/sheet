@@ -48,8 +48,10 @@ export const Children = {
   only: (c) => flat(c)[0],
 };
 
-let ids = 0;
-export const resetIds = () => { ids = 0; };
+let ids = 0, drawn = 0;
+/// Far more than a design should hold of one component, and little enough to draw at once.
+const MOST = 4000;
+export const resetIds = () => { ids = 0; drawn = 0; };
 const nothing = () => {};
 const first = (v) => (typeof v === 'function' ? v() : v);
 export const useState = (v) => [first(v), nothing];
@@ -100,7 +102,7 @@ const cssText = (style) => {
 };
 
 const attribute = (k, v, svg) => {
-  if (k === 'children' || k === 'style' || k === 'ref' || k === 'key' || /^on[A-Z]/.test(k) || v == null || typeof v === 'function' || typeof v === 'symbol' || typeof v === 'object') return null;
+  if (k === 'children' || k === 'style' || k === 'ref' || k === 'key' || /^on/i.test(k) || v == null || typeof v === 'function' || typeof v === 'symbol' || typeof v === 'object') return null;
   let name = k in RENAMED ? RENAMED[k] : k;
   if (!name || !/^[A-Za-z_][\w:.-]*$/.test(name)) return null;
   if (typeof v === 'boolean') {
@@ -109,7 +111,7 @@ const attribute = (k, v, svg) => {
   }
   if (svg) { if (!/^(viewBox|preserveAspectRatio|gradient|pattern|marker|std|spread|text(Length)|x|clipPathUnits|mask)/.test(name)) name = kebab(name); }
   else name = name.toLowerCase();
-  if (/^(href|src|action)$/.test(name) && /^\s*(javascript|vbscript|data:text\/html)/i.test(v)) return null;
+  if (/^((xlink:)?href|src|(form)?action)$/.test(name) && /^(javascript|vbscript|data:text\/html)/i.test(String(v).replace(/[\x00-\x20]/g, ''))) return null;
   return [name, String(v)];
 };
 
@@ -134,10 +136,12 @@ export function render(node, hooks = {}, svg = false, depth = 0) {
     try { return inner(props.children); } finally { type.stack.pop(); }
   }
   if (typeof type === 'string') {
-    const tag = type;
+    if (++drawn > MOST) throw new Error('It draws too many layers.');
+    // HTML reads `SCRIPT` as `script`; SVG names keep their case.
+    const low = type.toLowerCase(), inSvg = svg || low === 'svg', tag = inSvg && low !== 'svg' ? type : low;
+    if (!/^[a-z][\w:.-]*$/.test(low)) return [];
     if (tag === 'style') hooks.style?.(props.dangerouslySetInnerHTML?.__html ?? (typeof props.children === 'string' ? props.children : ''));
-    if (UNSAFE.has(tag) || tag === 'title') return [];
-    const inSvg = svg || tag === 'svg';
+    if (UNSAFE.has(low) || low === 'title') return [];
     const attrs = {};
     for (const [k, v] of Object.entries(props)) {
       const a = attribute(k, v, inSvg);
@@ -149,7 +153,7 @@ export function render(node, hooks = {}, svg = false, depth = 0) {
       const text = (e) => (typeof e === 'string' ? e : (e.text ?? e.children.map(text).join('')));
       const options = (e) => (typeof e === 'string' || e.text !== undefined ? [] : e.tag === 'option' ? [e] : e.children.flatMap(options));
       const all = children.flatMap(options), at = props.value ?? props.defaultValue;
-      const one = all.find((o) => at !== undefined && o.attrs.value === String(at)) ?? all[0];
+      const one = all.find((o) => at !== undefined && (o.attrs.value ?? text(o).trim()) === String(at)) ?? all[0];
       delete attrs.value; attrs.role = 'combobox';
       return [{ tag: 'div', svg: false, attrs, style: cssText(props.style), children: one ? [text(one)] : children }];
     }

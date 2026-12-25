@@ -1,6 +1,8 @@
 import init from './app.js'
 
 const TOKEN = 'sheet-token'
+const EXPIRES = 'sheet-expires'
+const WEEK = 7 * 24 * 60 * 60 * 1000
 const file = document.querySelector('script[data-wasm]').dataset
 const find = (id) => document.getElementById(id)
 const megabytes = (bytes) => (bytes / 1048576).toFixed(0)
@@ -54,11 +56,39 @@ async function download() {
   return WebAssembly.compileStreaming(new Response(counted, { headers: { 'Content-Type': 'application/wasm' } }))
 }
 
+function forget(token) {
+  if (localStorage.getItem(TOKEN) !== token) return
+  localStorage.removeItem(TOKEN)
+  localStorage.removeItem(EXPIRES)
+}
+
+function watchSession(token, expiresAt) {
+  window.sheetPage.unpair = () => forget(token)
+  let timer
+  function check() {
+    clearTimeout(timer)
+    const remaining = expiresAt - Date.now()
+    if (remaining > 0 && localStorage.getItem(TOKEN) === token) {
+      timer = setTimeout(check, Math.min(remaining, WEEK))
+      return
+    }
+    forget(token)
+    fail('This session has ended. Pair again to continue.')
+    location.replace('/')
+  }
+  window.addEventListener('pageshow', check)
+  document.addEventListener('visibilitychange', check)
+  window.addEventListener('storage', event => {
+    if (event.key === TOKEN || event.key === null) check()
+  })
+  check()
+}
+
 /** False once the desktop has said this browser may not come in. */
 async function stillPaired(token) {
   const stop = new AbortController()
   try {
-    const response = await fetch('/library', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]) })
+    const response = await fetch('/library', { headers: { Authorization: `Bearer ${token}`, 'X-Sheet-Sync': '1' }, cache: 'no-store', signal: AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]) })
     return response.status !== 403
   } catch {
     return true
@@ -87,7 +117,11 @@ function askForCode() {
       try {
         const response = await fetch('/pair', { method: 'POST', body: JSON.stringify({ code: form.code.value, name: browserName() }) })
         if (response.ok) {
-          localStorage.setItem(TOKEN, (await response.json()).token)
+          const { token, expiresAt: deadline = Date.now() + WEEK } = await response.json()
+          const expiresAt = Math.min(deadline, Date.now() + WEEK)
+          localStorage.setItem(EXPIRES, String(expiresAt))
+          localStorage.setItem(TOKEN, token)
+          watchSession(token, expiresAt)
           pairing = false
           if (!failed) {
             show('loading')
@@ -106,19 +140,30 @@ function askForCode() {
 }
 
 async function enter() {
+  let link = /^\/d\/([0-9a-f]{64})\/([\w-]+)$/.exec(location.pathname)
   let token
+  let expiresAt
   try {
     token = localStorage.getItem(TOKEN)
+    expiresAt = Number(localStorage.getItem(EXPIRES))
+    if (token && !(expiresAt > Date.now())) {
+      if (link && token.startsWith(`${link[1]}.`)) {
+        history.replaceState(null, '', '/')
+        link = null
+      }
+      forget(token)
+      token = null
+    }
   } catch {
-    throw new Error('This browser blocks storage for this page, so it can’t stay paired. Allow cookies and site data, then try again.')
+    if (!link) throw new Error('This browser blocks storage for this page, so it can’t stay paired. Allow cookies and site data, then try again.')
+    token = null
   }
-  const link = /^\/d\/([0-9a-f]{64})\/([\w-]+)$/.exec(location.pathname)
   if (link && !token?.startsWith(`${link[1]}.`)) {
     window.sheetPublic = `/public/${link[1]}/${link[2]}`
     return
   }
-  if (token && await stillPaired(token)) return
-  localStorage.removeItem(TOKEN)
+  if (token && await stillPaired(token)) return watchSession(token, expiresAt)
+  if (token) forget(token)
   if (link) {
     window.sheetPublic = `/public/${link[1]}/${link[2]}`
     return

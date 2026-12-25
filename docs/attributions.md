@@ -17,6 +17,7 @@ Sheet itself is open source under the [MIT License](../LICENSE). Bundled third-p
 | Asset | Location | License |
 | --- | --- | --- |
 | **shadcn/ui** components, and the packages in the kit runtime (Tailwind CSS, Sucrase, clsx, tailwind-merge, tailwind-variants, class-variance-authority) | `apps/native/crates/sheet-kits/` | [License texts](../apps/native/crates/sheet-kits/LICENSE-bundled.txt) |
+| **QuickJS** ([quickjs-ng](https://github.com/quickjs-ng/quickjs)), which runs kits | Built in through the `rquickjs` crate | MIT |
 
 ## Shaders and fonts
 

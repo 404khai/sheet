@@ -1899,16 +1899,35 @@ impl Paint<'_> {
             }
         }
         e = e.children(drawn);
+        let wrapper = id.and_then(live);
+        if !b.anonymous && wrapper.is_none() && !b.unclipped_svg
+            && s.effects.as_deref().is_some_and(|fx| fx.filter_blur > 0.0 && fx.backdrop_blur <= 0.0)
+            && b.children.iter().all(|&child| {
+                let [left, top, right, bottom] = self.layout.boxes[child].paint_bounds;
+                left >= x && top >= y && right <= x + w && bottom <= y + h
+            })
+            && !self.holds_live(i, live)
+        {
+            e = e.cache();
+        }
         if let Some(id) = id {
             e = wrap(id, rect, group.clips, e);
         }
         if !b.anonymous && let Some(transform) = group.transform {
             e = transform.apply(e);
         }
-        if let Some(wrapper) = id.and_then(live) {
+        if let Some(wrapper) = wrapper {
             e = wrapper.child(e);
         }
         Some(e)
+    }
+
+    /// Whether a layer inside box `i` moves or fades on its own, which a texture would freeze.
+    fn holds_live(&self, i: usize, live: &dyn Fn(&str) -> Option<El>) -> bool {
+        self.layout.boxes[i].children.iter().any(|&child| {
+            let id = self.styled.nodes[self.layout.boxes[child].styled].node_id();
+            id.and_then(live).is_some() || self.holds_live(child, live)
+        })
     }
 
     /// The page's top-level boxes in paint order, for drawing each one on its own (and

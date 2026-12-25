@@ -58,9 +58,11 @@ impl Web {
 }
 
 fn connect(secret: &str) -> Result<Socket, Failure> {
-    let mut request = format!("wss://{HOST}/connect").into_client_request()?;
+    let local = cfg!(debug_assertions) && option_env!("SHEET_LOCAL_RELAY") == Some("1");
+    let (protocol, host, port) = if local { ("ws", "127.0.0.1", 8790) } else { ("wss", HOST, 443) };
+    let mut request = format!("{protocol}://{host}:{port}/connect").into_client_request()?;
     request.headers_mut().insert("Authorization", format!("Bearer {secret}").parse()?);
-    let stream = (HOST, 443).to_socket_addrs()?.find_map(|addr| TcpStream::connect_timeout(&addr, TIMEOUT).ok())
+    let stream = (host, port).to_socket_addrs()?.find_map(|addr| TcpStream::connect_timeout(&addr, TIMEOUT).ok())
         .ok_or("Could not reach Sheet")?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
@@ -77,13 +79,26 @@ struct RequestHead {
     auth: String,
     image: String,
     guest: String,
+    replay: Option<Replay>,
+    #[serde(skip)]
+    too_large: bool,
     #[serde(skip)]
     bytes: Vec<u8>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Replay {
+    pub(super) browser_id: String,
+    pub(super) accepted_at: i64,
+    pub(super) seq: i64,
+}
+
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum Incoming {
+    Mirror { mirror: bool },
+    Removal { removed: String },
     Code { registered: String },
     Conflict { conflict: bool },
     Request(RequestHead),
@@ -103,13 +118,45 @@ impl Drop for Running {
 }
 
 impl State {
-    fn serve(&self, mut socket: Socket, addr: SocketAddr) -> Result<(), Failure> {
+    fn roster(&self, previous: &mut Vec<(Arc<Browser>, bool)>) -> Option<Message> {
+        let now = sheet_db::now_ms();
+        let browsers = lock(&self.browsers);
+        let current = browsers.iter().filter_map(|browser| {
+            let live = now < browser.expires_at();
+            (live || browser.sync && now - sheet_db::PairedBrowser::REPLAY_MS < browser.expires_at()).then_some((browser, live))
+        });
+        if current.clone().map(|(b, live)| (&b.id, live)).eq(previous.iter().map(|(b, live)| (&b.id, *live))) {
+            return None;
+        }
+        previous.clear();
+        previous.extend(current.map(|(b, live)| (b.clone(), live)));
+        drop(browsers);
+        Some(self.roster_message(previous))
+    }
+
+    fn roster_message(&self, browsers: &[(Arc<Browser>, bool)]) -> Message {
+        let pending = Db::open_worker(&self.path).and_then(|db| db.pending_web_removal()).ok().flatten();
+        let browsers: Vec<_> = browsers.iter().map(|(b, live)| {
+            let mut entry = json!({"id": b.id, "expiresAt": b.expires_at(), "sync": b.sync});
+            if b.sync && *live {
+                entry["hash"] = b.hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>().into();
+            }
+            entry
+        }).collect();
+        Message::text(json!({"sync": 1, "browsers": browsers, "pendingRemoval": pending, "mirrorVersion": 1}).to_string())
+    }
+
+    fn serve(self: &Arc<Self>, mut socket: Socket, addr: SocketAddr) -> Result<(), Failure> {
         let agent = ureq::AgentBuilder::new().redirects(0).try_proxy_from_env(false)
             .timeout_connect(TIMEOUT).timeout_read(Duration::from_secs(90)).timeout_write(TIMEOUT).build();
         let (send, receive) = sync_channel(128);
+        let (snapshots, copies) = sync_channel(2);
+        let mut mirror = None;
         let mut uploads = HashMap::<u32, RequestHead>::new();
         let mut running = HashMap::<u32, Running>::new();
         let mut announced = None;
+        let mut roster = Vec::new();
+        socket.send(self.roster(&mut roster).unwrap_or_else(|| self.roster_message(&[])))?;
         let mut ping = Instant::now();
         let mut heard = ping;
         let mut timeout = None;
@@ -123,7 +170,13 @@ impl State {
                 if let Some(hash) = &code { socket.send(Message::text(json!({"register": hash}).to_string()))?; }
                 announced = code;
             }
-            for msg in receive.try_iter().take(128) {
+            let batch: Vec<_> = receive.try_iter().take(128).collect();
+            if let Some(frame) = self.roster(&mut roster) { socket.send(frame)?; }
+            if let Ok(frame) = copies.try_recv()
+                && roster.iter().any(|(b, _)| b.sync && !b.ended()) {
+                socket.write(frame)?;
+            }
+            for msg in batch {
                 let msg = match msg {
                     Out::Send(data) => data,
                     Out::End(id, failed) => {
@@ -136,8 +189,13 @@ impl State {
             socket.flush()?;
             let wait = Duration::from_millis(if running.is_empty() { 250 } else { 15 });
             if timeout != Some(wait) {
-                let MaybeTlsStream::Rustls(tls) = socket.get_ref() else { return Err("TLS required".into()) };
-                tls.get_ref().set_read_timeout(Some(wait))?;
+                let stream = match socket.get_ref() {
+                    MaybeTlsStream::Rustls(tls) => tls.get_ref(),
+                    #[cfg(debug_assertions)]
+                    MaybeTlsStream::Plain(stream) if option_env!("SHEET_LOCAL_RELAY") == Some("1") => stream,
+                    _ => return Err("TLS required".into()),
+                };
+                stream.set_read_timeout(Some(wait))?;
                 timeout = Some(wait);
             }
             let message = match socket.read() {
@@ -151,10 +209,23 @@ impl State {
                 Message::Binary(frame) => {
                     let (id, data) = frame.split_first_chunk::<4>().ok_or("Missing request id")?;
                     let Some(upload) = uploads.get_mut(&u32::from_be_bytes(*id)) else { continue };
-                    if upload.bytes.len() + data.len() > edit::MAX_EDIT { return Err("Upload too large".into()); }
-                    upload.bytes.extend_from_slice(data);
+                    if upload.bytes.len() + data.len() > edit::MAX_EDIT { upload.too_large = true; }
+                    if !upload.too_large { upload.bytes.extend_from_slice(data); }
                 }
                 Message::Text(text) if text != "pong" => match serde_json::from_str(&text)? {
+                    Incoming::Mirror { mirror: enabled } => {
+                        drop(mirror.take());
+                        if enabled && roster.iter().any(|(b, _)| b.sync && !b.ended()) {
+                            let cancelled = Arc::new(AtomicBool::new(false));
+                            mirror = Some(Running(cancelled.clone()));
+                            let (state, send) = (self.clone(), snapshots.clone());
+                            std::thread::Builder::new().name("sheet-cloud-copy".into()).stack_size(8 * 1024 * 1024)
+                                .spawn(move || state.mirror(send, &cancelled))?;
+                        }
+                    }
+                    Incoming::Removal { removed } => {
+                        Db::open_worker(&self.path)?.confirm_web_removal(&removed)?;
+                    }
                     Incoming::Code { registered } => *lock(&self.registered) = Some(registered),
                     Incoming::Conflict { conflict: true } => *lock(&self.code) = None,
                     Incoming::Request(req) => {
@@ -170,8 +241,9 @@ impl State {
                         let cancelled = Arc::new(AtomicBool::new(false));
                         running.insert(id, Running(cancelled.clone()));
                         let (send, agent) = (send.clone(), agent.clone());
-                        std::thread::Builder::new().name("sheet-response".into()).spawn(move || {
-                            let answer = req.forward(&agent, addr, &send, &cancelled);
+                        let state = self.clone();
+                        std::thread::Builder::new().name("sheet-response".into()).stack_size(8 * 1024 * 1024).spawn(move || {
+                            let answer = req.forward(&state, &agent, addr, &send, &cancelled);
                             let _ = send.send(Out::End(id, answer.is_err()));
                         })?;
                     }
@@ -184,11 +256,22 @@ impl State {
     }
 }
 
+fn send_reply(id: u32, reply: Reply, send: &SyncSender<Out>) -> Result<(), Failure> {
+    let status = reply.status_code().0;
+    let mime = if status == 200 { "application/json" } else { "text/plain" };
+    send.send(Out::Send(Message::text(json!({"id": id, "status": status, "mime": mime}).to_string())))?;
+    let mut bytes = id.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&reply.into_reader().into_inner());
+    send.send(Out::Send(Message::binary(bytes)))?;
+    Ok(())
+}
+
 impl RequestHead {
     fn allowed(&self) -> bool {
         let parts: Vec<_> = self.path.split('/').collect();
         match (self.method.as_str(), parts.as_slice()) {
-            ("GET", ["", "library" | "image"]) | ("POST", ["", "pair" | "designs"]) => true,
+            ("GET", ["", "library" | "image" | "kits"]) | ("POST", ["", "pair" | "designs" | "kits"]) => true,
+            ("GET", ["", "kit", id]) | ("POST", ["", "kit", id, "delete"]) => valid_id(id),
             ("GET", ["", "public", id, "live" | "image"]) |
             ("GET", ["", "design", id, "live" | "picture" | "thumbnail"]) |
             ("POST", ["", "design", id, "edit" | "export" | "visibility" | "delete"]) => valid_id(id),
@@ -196,8 +279,17 @@ impl RequestHead {
         }
     }
 
-    fn forward(self, agent: &ureq::Agent, addr: SocketAddr, send: &SyncSender<Out>, cancelled: &AtomicBool) -> Result<(), Failure> {
-        if !self.allowed() || cancelled.load(Ordering::Acquire) { return Err("Unexpected request".into()); }
+    fn forward(self, state: &State, agent: &ureq::Agent, addr: SocketAddr, send: &SyncSender<Out>, cancelled: &AtomicBool) -> Result<(), Failure> {
+        if cancelled.load(Ordering::Acquire) { return Err("Cancelled request".into()); }
+        if self.too_large { return send_reply(self.id, error(413), send); }
+        if let Some(replay) = self.replay {
+            if self.method != "POST" || !self.auth.is_empty() || !self.guest.is_empty() || !self.image.is_empty() || replay.seq <= 0 {
+                return send_reply(self.id, error(403), send);
+            }
+            let reply = state.replay(&replay, &self.path, self.bytes).unwrap_or_else(|reply| reply);
+            return send_reply(self.id, reply, send);
+        }
+        if !self.allowed() { return Err("Unexpected request".into()); }
         let req = agent.request(&self.method, &format!("http://{addr}{}", self.path))
             .set("Host", HOST).set("Authorization", &self.auth).set("X-Sheet-Image", &self.image)
             .set("X-Sheet-Guest", &self.guest).set("Accept-Encoding", "identity");
@@ -229,7 +321,7 @@ mod tests {
 
     fn request(path: &str, method: &str) -> RequestHead {
         RequestHead { id: 17, path: path.into(), method: method.into(), auth: String::new(),
-            guest: String::new(), image: String::new(), bytes: Vec::new() }
+            guest: String::new(), image: String::new(), replay: None, too_large: false, bytes: Vec::new() }
     }
 
     #[test]
@@ -242,6 +334,118 @@ mod tests {
         assert!(request("/public/test/live", "GET").allowed());
         assert!(!request("/public/test/live", "POST").allowed());
         assert!(request("/design/test/visibility", "POST").allowed());
+        assert!(request("/kit/magicui", "GET").allowed() && request("/kit/magicui/delete", "POST").allowed());
+        assert!(!request("/kit/magicui/delete", "GET").allowed() && !request("/kit/..%2fsheet", "GET").allowed());
+    }
+
+    #[test]
+    fn queued_edits_survive_expiry_but_not_removal() {
+        use sheet_db::{PairedBrowser, remote::{Edit, Outgoing}};
+        let rig = super::super::tests::Rig::new();
+        let mut browser = rig.db.pair_browser_with_sync("Tablet", &[22; 32], true).expect("paired");
+        let id = browser.id.clone();
+        let state = &rig.web.state;
+        lock(&state.browsers).push(Arc::new(browser.clone().into()));
+        let mut roster = Vec::new();
+        let frame = |msg: Message| serde_json::from_str::<serde_json::Value>(msg.to_text().expect("text")).expect("json");
+        let initial = frame(state.roster(&mut roster).expect("roster"));
+        assert_eq!(initial["sync"], 1);
+        assert!(initial.get("id").is_none());
+        assert!(initial["browsers"][0].get("hash").is_none());
+        assert_eq!(initial["browsers"][1]["hash"], "16".repeat(32));
+        assert!(state.roster(&mut roster).is_none());
+
+        let now = sheet_db::now_ms();
+        browser.created_at = now - PairedBrowser::SESSION_MS - 100;
+        let expired = browser.created_at + PairedBrowser::SESSION_MS;
+        lock(&state.browsers)[1] = Arc::new(browser.clone().into());
+        let changed = frame(state.roster(&mut roster).expect("expired roster"));
+        assert_eq!(changed["browsers"][1]["id"], id);
+        assert!(changed["browsers"][1].get("hash").is_none());
+        let bytes = Outgoing::new(Edit::Rename { name: "Offline edit".into() }, vec![]).encode().expect("edit");
+        let replay = |path: &str, author: &str, at: i64| {
+            let mut req: RequestHead = serde_json::from_value(json!({
+                "id": 17, "path": path, "method": "POST", "auth": "", "image": "", "guest": "",
+                "replay": { "browserId": author, "acceptedAt": at, "seq": 1 }
+            })).expect("request");
+            req.bytes = bytes.clone();
+            let (tx, rx) = sync_channel(2);
+            let addr = rig.web.server.server_addr().to_ip().expect("loopback");
+            req.forward(state, &ureq::Agent::new(), addr, &tx, &AtomicBool::new(false)).expect("forward");
+            let Out::Send(head) = rx.recv().expect("answer") else { panic!("head") };
+            let head = frame(head);
+            assert_eq!(head["id"], 17);
+            head["status"].as_u64().expect("status")
+        };
+        let edit = rig.at("edit");
+        assert_eq!(replay(&edit, &rig.browser().id, now), 403);
+        assert_eq!(replay(&edit, &id, expired), 403);
+        assert_eq!(replay(&edit, &id, browser.created_at - 1), 403);
+        assert_eq!(replay("/design/../edit", &id, expired - 1), 403);
+        assert_eq!(replay(&rig.at("export"), &id, expired - 1), 403);
+        assert_eq!(replay(&edit, &id, expired - 1), 200);
+        assert_eq!(rig.db.design_name(&rig.id).expect("name"), "Offline edit");
+        rig.db.rename(&rig.id, "Later").expect("rename");
+        assert_eq!(replay(&edit, &id, expired - 1), 200);
+        assert_eq!(rig.db.design_name(&rig.id).expect("name"), "Later");
+        browser.created_at = now - PairedBrowser::REPLAY_MS - 100;
+        lock(&state.browsers)[1] = Arc::new(browser.clone().into());
+        assert_eq!(replay(&edit, &id, browser.created_at), 403);
+        rig.web.remove(&id).expect("remove");
+        assert_eq!(replay(&edit, &id, browser.created_at + 1000), 403);
+        assert_eq!(frame(state.roster(&mut roster).expect("revoked roster"))["browsers"].as_array().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn queued_library_writes_are_atomic_and_never_delete_project_files() {
+        let rig = super::super::tests::Rig::new();
+        let project = tempfile::tempdir().expect("project");
+        rig.db.open_project(project.path()).expect("open project");
+        let browser = rig.db.pair_browser_with_sync("Tablet", &[22; 32], true).expect("paired");
+        let web = Web::start(&rig.path, HOST.into(), 0).expect("restart");
+        let send = |web: &Web, seq: i64, method: &str, path: &str, bytes: &[u8]| {
+            let mut req = request(path, method);
+            req.replay = Some(Replay { browser_id: browser.id.clone(), accepted_at: browser.created_at, seq });
+            req.bytes = bytes.to_vec();
+            let (tx, rx) = sync_channel(2);
+            let addr = web.server.server_addr().to_ip().expect("loopback");
+            req.forward(&web.state, &ureq::Agent::new(), addr, &tx, &AtomicBool::new(false)).expect("forward");
+            let Out::Send(Message::Text(head)) = rx.recv().expect("reply") else { panic!("response head") };
+            serde_json::from_str::<serde_json::Value>(&head).expect("head")["status"].as_u64().expect("status")
+        };
+        let create = br#"{"id":"design_offline","name":"Sketch"}"#;
+        let visibility = "/design/design_offline/visibility";
+        let delete = "/design/design_offline/delete";
+        let id = "design_offline";
+        assert_eq!(send(&web, 1, "GET", "/designs", create), 403);
+        assert_eq!(send(&web, 1, "POST", "/pair", create), 403);
+        assert_eq!(send(&web, 1, "POST", "/designs", b"{}"), 400);
+        assert_eq!(send(&web, 1, "POST", "/designs", create), 200);
+        assert_eq!(rig.db.design_name(id).expect("name"), "Sketch");
+        rig.db.rename(id, "More recent").expect("rename");
+        assert_eq!(send(&web, 1, "POST", "/designs", create), 200);
+        assert_eq!(rig.db.design_name(id).expect("name"), "More recent");
+        assert_eq!(send(&web, 2, "POST", visibility, b"true"), 200);
+        assert!(rig.db.is_public(id).expect("public"));
+        rig.db.set_public(id, false).expect("private");
+        assert_eq!(send(&web, 2, "POST", visibility, b"true"), 200);
+        assert!(!rig.db.is_public(id).expect("private"));
+        rig.db.sync_projects(sheet_db::repository::projects::Scope::Edits).expect("sync files");
+        let project_link = rig.db.design_files(id).expect("link").expect("linked");
+        let folder = project_link.root.join("designs").join(project_link.folder.expect("folder"));
+        assert!(folder.is_dir());
+        assert_eq!(send(&web, 3, "POST", delete, b"true"), 400);
+        assert_eq!(send(&web, 3, "POST", delete, b""), 200);
+        assert!(rig.db.current_design(id).expect("archived").0.archived_at.is_some());
+        assert!(folder.is_dir());
+        assert_eq!(send(&web, 4, "POST", visibility, b"true"), 410);
+        rig.db.set_archived(id, false).expect("restore");
+        drop(web);
+        let web = Web::start(&rig.path, HOST.into(), 0).expect("restart");
+        assert_eq!(send(&web, 3, "POST", delete, b""), 200);
+        assert!(rig.db.live_design_revision(id).expect("live").is_some());
+        web.remove(&browser.id).expect("remove");
+        assert_eq!(send(&web, 5, "POST", delete, b""), 403);
     }
 
     #[test]
@@ -254,7 +458,7 @@ mod tests {
         let agent = ureq::AgentBuilder::new().try_proxy_from_env(false).build();
         let answer = |req: RequestHead| {
             let (tx, rx) = sync_channel(8);
-            req.forward(&agent, addr, &tx, &AtomicBool::new(false)).expect("forward");
+            req.forward(&web.state, &agent, addr, &tx, &AtomicBool::new(false)).expect("forward");
             let Out::Send(Message::Text(head)) = rx.recv().expect("response") else { panic!("head") };
             let head: serde_json::Value = serde_json::from_str(&head).expect("headers");
             assert_eq!(head["id"], 17);

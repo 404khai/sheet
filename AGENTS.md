@@ -7,7 +7,8 @@ history in Git and one-way exports.
 
 It is one native app in Rust on [Rune](https://github.com/anomalyco/rune): no
 webview, no Node, no accounts. One SQLite file, one loopback MCP server.
-The optional web editor uses a hosted Cloudflare relay, not a hosted library.
+The optional web editor uses a Cloudflare relay. Only browsers paired with cloud
+sync enabled can use its temporary snapshots and durable edit queue.
 
 **Stack:** Rust · Rune · Taffy · wgpu · naga · SQLite (rusqlite)
 

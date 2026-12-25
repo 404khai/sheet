@@ -19,11 +19,44 @@ pub mod registry;
 mod plan;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod store;
+#[cfg(not(target_arch = "wasm32"))]
+mod web;
 
 pub use plan::{Place, Planned, plan, stage};
 
 /// The kit every library starts with.
 pub const DEFAULT: &str = "shadcn";
+/// How much of adding a kit is downloading it.
+pub const FETCH: f32 = 0.8;
+
+/// A kit somebody added to a library, and when it was saved in milliseconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub id: String,
+    pub at: u64,
+}
+
+/// A kit in shadcn's public directory.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Listing {
+    pub name: String,
+    #[serde(default)]
+    pub homepage: String,
+    pub url: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub ranking: Option<Ranking>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ranking {
+    #[serde(default)]
+    pub score: Option<f64>,
+    #[serde(default)]
+    pub item_count: Option<u64>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Kit {
@@ -158,6 +191,11 @@ pub struct State {
 }
 
 impl Kit {
+    /// A kit as a library packed it.
+    pub fn unpack(bytes: &[u8]) -> Option<Kit> {
+        unpack(bytes)
+    }
+
     pub fn item(&self, name: &str) -> Option<&Item> {
         self.items.iter().find(|i| i.name == name)
     }

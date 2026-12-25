@@ -20,6 +20,28 @@ pub struct Planned {
     pub roots: Vec<NodeId>,
 }
 
+impl Planned {
+    /// Takes the position its roots were given on an axis, for a caller that finds a better one.
+    pub fn unpin(&mut self, left: bool, top: bool) {
+        for op in &mut self.operations {
+            match op {
+                Operation::NodeInsert { node: Node::Element(e) } if self.roots.contains(&e.id) => {
+                    if left { e.styles.remove("left"); }
+                    if top { e.styles.remove("top"); }
+                }
+                Operation::InstanceSetOverride { id, value: Override::CustomProperties { properties }, .. } if self.roots.contains(id) => {
+                    if left { properties.remove("left"); }
+                    if top { properties.remove("top"); }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Elements that load or run something, which no design holds.
+const UNSAFE: [&str; 9] = ["script", "style", "iframe", "object", "embed", "link", "meta", "base", "template"];
+
 struct Planner<'a> {
     kit: &'a Kit,
     doc: Document,
@@ -204,9 +226,13 @@ impl Planner<'_> {
                     self.out.operations.push(Operation::NodeInsert { node: Node::Text(TextNode { id: id.clone(), parent_id: parent.map(str::to_owned), order, text: text.clone() }) });
                     roots.push(id);
                 }
+                // The kit reader leaves these out; a saved kit is only a file.
+                Layer::El { tag, .. } if UNSAFE.iter().any(|u| tag.eq_ignore_ascii_case(u)) => {}
                 Layer::El { tag, svg, name, attrs, styles, states, keep, children } => {
                     let id = new_id("element");
                     let mut attributes = attrs.clone();
+                    // A design is only layers, so nothing a kit drew may run in it.
+                    attributes.retain(|k, _| !k.get(..2).is_some_and(|on| on.eq_ignore_ascii_case("on")));
                     if let Some(name) = name {
                         attributes.insert(NAME_ATTRIBUTE.into(), name.clone());
                     }

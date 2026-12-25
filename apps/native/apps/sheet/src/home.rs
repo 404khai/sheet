@@ -299,7 +299,7 @@ fn file_menu(anchor: Anchor, id: String, public: Option<bool>, projects: &[sheet
     }
     menu
         .separator()
-        .item(Item::new("delete", tr!("Delete forever…")).icon(&solid::TRASH).destructive())
+        .item(Item::new("delete", if cfg!(target_arch = "wasm32") { tr!("Delete…") } else { tr!("Delete forever…") }).icon(&solid::TRASH).destructive())
 }
 
 impl App {
@@ -494,7 +494,7 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let compact = window_w < 800.0 || cx.window_size().1 < 540.0;
     let current = home.projects.iter().find(|p| p.current).map(|p| &p.root);
     let place = row().h(30.0).min_w(0.0).shrink().gap(2.0).items_center()
-        .child(if crate::LINKED { label("All designs", ty::MEDIUM, t.muted_fg).px(8.0) } else { crate::breadcrumb::project(t, current, 200.0) })
+        .child(if crate::LINKED { label(tr!("All designs"), ty::MEDIUM, t.muted_fg).px(8.0) } else { crate::breadcrumb::project(t, current, 200.0) })
         .children(home.branch.as_deref().map(|name| row().min_w(0.0).shrink().gap(2.0).items_center()
             .child(crate::breadcrumb::slash(t)).child(crate::breadcrumb::branch(t, name, 180.0))));
     let tools = row().h(32.0).gap(2.0).items_center()
@@ -631,25 +631,29 @@ fn virtual_grid(home: &Home, columns: usize, cell_w: f32) -> El {
         })
 }
 
-/// "Delete forever?": names the design and says it cannot come back.
 fn delete_dialog(t: &Theme, name: &str) -> El {
+    let (title, description, action) = if cfg!(target_arch = "wasm32") {
+        (tr!("Delete design?"), tr!("If Sheet is online, this permanently deletes the design and its files. If it’s offline, the design moves to Archived when it reconnects."), tr!("Delete"))
+    } else {
+        (tr!("Delete design forever?"), tr!("All pages, comments and synced design files will be deleted. You can’t undo this."), tr!("Delete forever"))
+    };
     let file = row().w_full().items_center().px(12.0).py(11.0).gap(9.0)
         .radius(10.0).continuous_corners().fill(if t.dark { t.field } else { t.surface })
         .child(icon("file", 17.0, t.muted_fg))
         .child(label(name.to_owned(), ty::MEDIUM, t.ink).grow(1.0).min_w(0.0)
             .wrap().max_lines(3).elide_middle().help_when_truncated(name));
     col().w(392.0).padding(20.0).gap(14.0)
-        .key("home/confirm-delete/dialog").role("dialog").label(tr!("Delete {{0}} forever?", name))
+        .key("home/confirm-delete/dialog").role("dialog").label(if cfg!(target_arch = "wasm32") { tr!("Delete {{0}}?", name) } else { tr!("Delete {{0}} forever?", name) })
         .modal(true, |s: &mut App| s.with_home(|h, _| h.confirm_delete = None))
-        .child(label(tr!("Delete design forever?"), ty::TITLE, t.ink).role("heading"))
+        .child(label(title, ty::TITLE, t.ink).role("heading"))
         .child(file)
-        .child(label(tr!("All pages, comments and synced design files will be deleted. You can’t undo this."), ty::SM, t.muted_fg).wrap().w_full())
+        .child(label(description, ty::SM, t.muted_fg).wrap().w_full())
         .child(row().w_full().gap(8.0).pt(4.0)
             .child(el().grow(1.0))
             .child(crate::widgets::ghost(t, "home/confirm-delete/cancel", tr!("Cancel")).h(32.0).px(14.0)
                 .on_press(|s: &mut App| s.with_home(|h, _| h.confirm_delete = None)))
             .child(crate::widgets::filled_shell(t, t.destructive_fill, row().key("home/confirm-delete/ok").h(32.0).px(14.0).radius(9.0).continuous_corners().items_center())
-                .child(label(tr!("Delete forever"), ty::MEDIUM, Color::WHITE))
+                .child(label(action, ty::MEDIUM, Color::WHITE))
                 .on_press(|s: &mut App| s.confirm_delete())))
 }
 

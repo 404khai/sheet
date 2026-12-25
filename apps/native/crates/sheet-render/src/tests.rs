@@ -318,6 +318,80 @@ fn near(p: &image::Rgba<u8>, want: [u8; 3]) -> bool {
     p.0[..3].iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 8)
 }
 
+#[test]
+fn foreground_blur_cache_requires_children_to_fit_the_group() {
+    let cached = |content, moving: bool| {
+        let markup = format!("<main style='position:absolute;left:-1000px;width:100px;height:100px;filter:blur(4px)'>{content}</main>");
+        let empty = Document::empty("blur", "Blur", 0.0);
+        let plan = empty.import_html(&markup, sheet_model::html::Target::Append { parent: None }).unwrap();
+        let doc = empty.apply(&sheet_model::Transaction::new("Blur group", plan.operations)).unwrap().document;
+        let images = no_images();
+        let (styled, layout) = lay_out(&doc, &None, images);
+        let frames = Frames::default();
+        let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
+        let root = layout.boxes[0].children[0];
+        let mut deepest = root;
+        while let Some(&child) = layout.boxes[deepest].children.first() { deepest = child; }
+        let moved = styled.nodes[layout.boxes[deepest].styled].node_id().filter(|_| moving);
+        paint.boxed(root, [0.0, 0.0], &|id| (Some(id) == moved).then(rune::el)).unwrap().vis_flags.cache()
+    };
+    assert!(cached("", false));
+    assert!(cached("<div style='position:absolute;left:10px;top:10px;width:20px;height:20px;background:red'></div>", false));
+    assert!(!cached("<div style='position:absolute;left:1020px;top:10px;width:20px;height:20px;background:red'></div>", false));
+    let nested = "<div style='width:50px;height:50px'><div style='width:20px;height:20px;background:red'></div></div>";
+    assert!(cached(nested, false));
+    assert!(!cached(nested, true), "a layer that moves or fades in must not freeze in the texture");
+}
+
+#[test]
+fn box_pixels_draws_only_the_requested_box_at_its_own_origin() {
+    let empty = Document::empty("raster", "Raster", 0.0);
+    let markup = "<main style='width:100px;height:100px;background:blue'></main><aside style='position:absolute;left:26px;top:18px;width:12px;height:10px;background:#ff000080'></aside>";
+    let plan = empty.import_html(markup, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let doc = empty.apply(&sheet_model::Transaction::new("Boxes", plan.operations)).unwrap().document;
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let root = layout.boxes[0].children[1];
+    let draw = |root, scale| capture::box_pixels(&doc, &styled, &layout, no_images(), root, rune::Color::BLACK, rune::Env::new(false, scale));
+    assert!(draw(usize::MAX, 2.0).is_none());
+    assert!(draw(root, 0.0).is_none());
+    assert!(draw(root, 4096.0).is_none());
+    let Some(raster) = draw(root, 2.0) else {
+        assert!(std::env::var_os("RUNE_ALLOW_NO_GPU").is_some(), "expected a GPU raster");
+        return;
+    };
+    assert_eq!(raster.size(), (24, 20));
+    let rgba = raster.rgba();
+    assert!(near(&image::Rgba(rgba[..4].try_into().unwrap()), [255, 0, 0]));
+    assert!(rgba[3].abs_diff(128) <= 1);
+}
+
+#[test]
+fn box_pixels_blurs_the_stage_around_a_box_as_the_canvas_does() {
+    let empty = Document::empty("glass", "Glass", 0.0);
+    let markup = "<div style='position:absolute;left:0;top:0;width:520px;height:400px;background:#111'></div>\
+        <main style='position:absolute;left:80px;top:80px;width:360px;height:230px;background:#fff;overflow:hidden'>\
+        <aside style='position:absolute;left:16px;top:16px;right:16px;bottom:16px;backdrop-filter:blur(16px)'></aside></main>";
+    let plan = empty.import_html(markup, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let doc = empty.apply(&sheet_model::Transaction::new("Glass", plan.operations)).unwrap().document;
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let root = layout.boxes[0].children[1];
+    let stage = rune::color::hex("#111111").unwrap();
+    let raster = capture::box_pixels(&doc, &styled, &layout, no_images(), root, stage, rune::Env::new(false, 1.0));
+    let Some(raster) = raster else {
+        assert!(std::env::var_os("RUNE_ALLOW_NO_GPU").is_some(), "expected a GPU raster");
+        return;
+    };
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 520.0, ..opts(None, 1.0) }) else { return };
+    let page = image::load_from_memory(&shot.bytes).unwrap().into_rgba8();
+    assert_eq!(raster.size(), (360, 230));
+    assert!(page.get_pixel(98, 195).0[0] < 240, "the glass picks up the dark stage");
+    let worst = raster.rgba().chunks_exact(4).enumerate().map(|(i, px)| {
+        let live = page.get_pixel(80 + i as u32 % 360, 80 + i as u32 / 360).0;
+        px.iter().zip(live).map(|(a, b)| a.abs_diff(b)).max().unwrap()
+    }).max();
+    assert!(worst.is_some_and(|worst| worst <= 3), "raster and canvas differ by {worst:?}");
+}
+
 /// GPU tests skip on machines without an adapter, as Rune's own do.
 fn capture_or_skip(doc: Document, o: &CaptureOptions<'_>) -> Option<Captured> {
     match capture(Arc::new(doc), o) {

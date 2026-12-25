@@ -17,7 +17,7 @@ This document is a draft for owner and counsel review. It is not legal advice.
 
 ## 2. The short version
 
-Sheet has no accounts or cloud design storage. Your files stay on your computer. The optional web editor uses a Cloudflare-hosted relay to send data to paired browsers and to people viewing designs you make public. We do not sell personal data.
+Sheet has no accounts. Your library is stored on your computer. The optional web editor uses a Cloudflare-hosted relay to send data to paired browsers and to people viewing designs you make public. Cloud storage for browser sync is off by default. We do not sell personal data.
 
 ## 3. What stays on your machine
 
@@ -44,11 +44,15 @@ The app has no analytics, no tracking, no crash reporting, and no accounts.
 
 Data can leave your machine when you use these features.
 
-- **The web version.** When you open Pair or make a design public, Sheet connects to `web.sheet.dipxsy.app`. It reconnects on launch while there are paired browsers or public designs. Cloudflare terminates secure connections and processes traffic including device credentials, pairing codes, browser credentials, designs, edits and images. The relay uses an IP-based rate limit and keeps a temporary pairing route (code digest to library identifier) for up to 10 minutes. It does not save designs in cloud storage.
+- **The web version.** When you open Pair or make a design public, Sheet connects to `web.sheet.dipxsy.app`. It reconnects on launch for paired browsers, public designs and to collect outstanding cloud edits. Cloudflare terminates secure connections and processes traffic including device credentials, pairing codes, browser credentials, designs, edits and images. The relay uses an IP-based rate limit and keeps a temporary pairing route (code digest to library identifier) for up to 10 minutes. It does not persist design contents for relay-only browsers or public links.
 
   A paired browser has access to your whole library: every design with its hidden layers, components, comments, pictures and export settings, and for Git projects the current branch, change status and each design’s commit history (short IDs, subjects, author names and dates). It can change and delete designs.
 
-  Sheet stores each paired browser's name, when it was paired and a hash of its credential in your library. The browser keeps the credential and its settings in its own storage. Removing a browser ends its paired access.
+  Sheet stores each paired browser's name, pairing time, cloud sync choice and a hash of its credential in your library. The browser keeps the credential, expiry and settings in its own storage. Access expires seven days after pairing. Clearing site data signs out that browser but does not revoke a copied credential.
+
+  **Cloud sync for this code** lets Cloudflare store a browser ID, credential hash and expiry, the library list, interface language and accent, and copies of all active designs (including hidden layers, comments, assets and pictures) in a Durable Object for that library. Sheet sends these copies even if the browser isn't open. They are shared by cloud-enabled browsers paired to the same library and expire with the session that cached them unless refreshed by another such browser. They are not end-to-end encrypted.
+
+  While the desktop is unavailable, Cloudflare keeps edits and their attachments for delivery or recovery for up to 30 days from acceptance. Successful deliveries can remain alongside the last snapshot until it is refreshed or expires. Session expiry stops browser access but does not cancel delivery. **Remove** revokes the browser locally and tells the relay to revoke access and discard its queued edits on the next connection. If the desktop cannot reach Cloudflare, cloud access may continue until the relay receives the change or the session expires. Removing the last cloud-enabled browser also clears the cached copies once the relay receives the change.
 
   Designs are private by default. Marking a design public lets anyone with its link receive design data, styles and referenced images without pairing. The link contains a stable library identifier and design ID. Making the design private ends public access, but does not remove copies already saved by a viewer.
 - **Update checks.** The app asks GitHub for the latest release metadata at `github.com/DeepanshuMishraa/sheet/releases`. GitHub sees your IP address and user agent as in any web request, under [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
@@ -61,7 +65,7 @@ The marketing website is a static site. It sets no cookies and runs no analytics
 | Provider | Why | Data involved |
 | --- | --- | --- |
 | GitHub | Hosts releases and the update manifest | IP address, user agent |
-| Cloudflare | Hosts the website, web editor and optional design relay | Standard request data and web version traffic |
+| Cloudflare | Hosts the website, web editor, relay and opt-in browser sync | Standard request data, web traffic and, if enabled, the temporary data described above |
 | MCP clients you choose | Work on your designs | Design context you allow |
 
 We do not use payment processors, advertising networks, or data brokers.

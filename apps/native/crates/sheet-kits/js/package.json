@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild kit.js --bundle --minify --format=iife --platform=neutral --main-fields=module,main --target=es2022 --supported:arrow=false --loader:.css=text --external:url --external:module --legal-comments=none --outfile=../src/runtime.js"
+    "build": "esbuild kit.js --bundle --minify --format=iife --platform=neutral --main-fields=module,main --target=es2022 --loader:.css=text --external:url --external:module --legal-comments=none --outfile=../src/runtime.js"
   },
   "dependencies": {
     "class-variance-authority": "0.7.1",

@@ -1,5 +1,5 @@
 //! Pictures of every component: `cargo run -p sheet-kits --example contact -- <dir> [dark]` with
-//! shadcn, or a saved kit as `<dir> <light|dark> <kit.z>`.
+//! shadcn, or a saved kit as `<dir> <light|dark> <ui-kits/name.kit>`.
 
 use std::sync::Arc;
 
@@ -8,7 +8,10 @@ fn main() {
     let dir = std::path::PathBuf::from(args.first().map_or("contact", String::as_str));
     let dark = args.get(1).is_some_and(|a| a == "dark");
     let kit = match args.get(2) {
-        Some(path) => sheet_kits::store::Store::beside(std::path::Path::new(path)).get(&args[3]).expect("kit"),
+        Some(path) => sheet_kits::store::read(std::path::Path::new(path)).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }),
         None => sheet_kits::shadcn().clone(),
     };
     std::fs::create_dir_all(&dir).expect("folder");

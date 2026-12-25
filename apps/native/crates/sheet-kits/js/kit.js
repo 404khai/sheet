@@ -5,7 +5,8 @@ import './host.js';
 import { transform } from 'sucrase';
 import * as React from './react.js';
 import { packageFor, run } from './packages.js';
-import { designSystem, collapse, keepClass, escape } from './style.js';
+import { index } from './select.js';
+import { designSystem, collapse, keepClass } from './style.js';
 
 const { createElement: h } = React;
 const pascal = (s) => s.replace(/(^|[^A-Za-z0-9]+)(\w)/g, (_, __, c) => c.toUpperCase()).replace(/[^A-Za-z0-9]/g, '');
@@ -139,7 +140,10 @@ function draw(el, { mark = false } = {}) {
     e.children.forEach((c) => typeof c !== 'string' && link(c, e));
   };
   const out = roots.map((r) => (typeof r !== 'string' && r.text !== undefined ? r.text : r));
-  out.forEach((r) => typeof r !== 'string' && link(r, null));
+  // Roots drawn side by side are siblings, so `first:` and `last:` tell them apart.
+  const top = { tag: '#root', classes: [], attrs: {}, children: out, parent: null, base: {}, env: {} };
+  out.forEach((r) => typeof r !== 'string' && link(r, top));
+  index(top);
   state.styles.use({ names: state.names, locals, width: state.width });
   return out;
 }
@@ -207,13 +211,25 @@ function makeAtom(type, file, name) {
   const walk = (e, f) => { f(e); elements(e).forEach((c) => walk(c, f)); };
   walk(root, (e) => { for (const c of e.children) if (typeof c === 'string' && c.includes(PROBE)) slots += c === PROBE ? 1 : 9; for (const v of Object.values(e.attrs)) if (v.includes(PROBE)) slots += 9; });
   if (slots > 1) return null;
-  const flat = (t) => JSON.stringify(t, (k, v) => (k === 'parent' ? undefined : v));
+  const flat = (t) => JSON.stringify(t, (k, v) => (k === 'parent' || k === '$at' || k === '$elements' ? undefined : v));
   const role = root.attrs.role;
   if (/^(checkbox|switch|radio)$/.test(role ?? '') && !slots) axes.push({ name: 'checked', options: [false, true], value: role === 'switch' || role === 'checkbox' });
   else if ('aria-pressed' in root.attrs && !axes.some((a) => a.name === 'pressed')) axes.push({ name: 'pressed', options: [false, true], value: false });
   if ((/^(button|input|textarea)$/.test(root.tag) || role === 'combobox') && !axes.some((a) => a.name === 'disabled')) axes.push({ name: 'disabled', options: [false, true], value: false });
   // Keep the axes that change something.
-  const real = axes.filter((a) => a.options.some((o) => { const t = probe({ [a.name]: o }); return t && flat(t) !== flat(probe({ [a.name]: a.value }) ?? []); }));
+  let other = false;
+  const real = axes.filter((a) => {
+    const usual = flat(probe({ [a.name]: a.value }) ?? []);
+    let differs = false;
+    for (const o of a.options) if (o !== a.value) {
+      const t = probe({ [a.name]: o });
+      if (t && (t.length !== 1 || t[0].tag !== root.tag)) other = true;
+      if (t && !differs) differs = flat(t) !== usual;
+    }
+    return differs;
+  });
+  // A component is one element: options that turn it into another stay plain layers.
+  if (other) return null;
   if (!real.some((a) => a.name !== 'disabled') && mine.length > 1) return null;
   const texts = {};
   if (!slots && /^(input|textarea)$/.test(root.tag)) Object.assign(texts, { placeholder: 'Placeholder', value: '' });
@@ -279,8 +295,6 @@ function when(atom, set) {
   return { test: blocks.map((b) => `(${axes.map((a, i) => [a, b[i]]).filter(([a, p]) => p.length < a.options.length).map(([a, p]) => any(a, p)).join(' && ')})`).join(' || '), name: null };
 }
 
-const INHERIT = /^(font-size|font-weight|line-height)$/;
-
 function writeAtom(atom, slug) {
   const css = [], late = [], used = new Set();
   const trees = atom.combos.map((c) => [c, atom.look(c)]);
@@ -317,11 +331,11 @@ function writeAtom(atom, slug) {
     const wear = (set) => { const c = classFor(name, set, here); wears.set(c.cls, c.cond); return c.cls; };
     for (const g of rules(list, name, (e) => e.base)) css.push(`.${wear(g.set)} {\n${text(g.decls)}\n}`);
     const states = new Set(list.flatMap(([, e]) => e.states.map((s) => s.selector)));
-    for (const s of [...states].sort((a, b) => a.includes(':') - b.includes(':'))) for (const g of rules(list, name, (e) => e.states.find((x) => x.selector === s)?.decls ?? {})) late.push(`${s.replace('&', `.${wear(g.set)}`)} {\n${text(g.decls)}\n}`);
+    for (const s of [...states].sort((a, b) => a.includes(':') - b.includes(':'))) for (const g of rules(list, name, (e) => e.states.find((x) => x.selector === s)?.decls ?? {})) late.push(`${s.replaceAll('&', `.${wear(g.set)}`)} {\n${text(g.decls)}\n}`);
     const reach = new Set(list.flatMap(([, e]) => (e.reach ?? []).map((s) => s.selector)));
     for (const s of reach) for (const g of rules(list, name, (e) => Object.assign({}, ...e.reach.filter((x) => x.selector === s).map((x) => x.decls)))) late.push(`${s.replaceAll('&', `.${wear(g.set)}`)} {\n${text(g.decls)}\n}`);
     const always = [...wears].filter(([, c]) => !c).map(([n]) => n), some = [...wears].filter(([, c]) => c);
-    for (const c of e0.classes) if (keepClass(c)) always.push(c);
+    for (const c of new Set(list.flatMap(([, e]) => e.classes))) if (keepClass(c)) always.push(c);
     let attrs = '';
     if (some.length) attrs += ` className={\`${always.join(' ')}${some.map(([n, c]) => `\${${c} ? " ${n}" : ""}`).join('')}\`}`;
     else if (always.length) attrs += ` className=${str(always.join(' '))}`;
@@ -347,11 +361,11 @@ function writeAtom(atom, slug) {
       if (key.startsWith('#text')) {
         const values = new Set(got.map(([, t]) => t));
         body = values.size === 1 ? `{${str(got[0][1])}}` : `{${got.reduceRight((no, [c, t]) => (no === null ? str(t) : `${wrap(when(atom, [c])?.test ?? 'true')} ? ${str(t)} : ${no}`), null)}}`;
-        if (set.length < here.length) body = `{${when(atom, set).test} && ${body.slice(1, -1)}}`;
+        if (set.length < here.length) body = `{${wrap(when(atom, set).test)} && ${body.slice(1, -1)}}`;
       } else {
         const k = got[0][1], part = slotOf(k) ? slotOf(k).replace(`${kebab(atom.symbol)}-`, '') : k.tag;
         const child = element(got, unique(`${name}-${kebab(part).replace(/[^a-z0-9-]/g, '')}`), depth + (set.length < here.length ? 2 : 1));
-        body = set.length < here.length ? `{${when(atom, set).test} && (\n${child}\n${pad}  )}` : child.trimStart();
+        body = set.length < here.length ? `{${wrap(when(atom, set).test)} && (\n${child}\n${pad}  )}` : child.trimStart();
       }
       lines.push(`${pad}  ${body}`);
     }
@@ -396,18 +410,32 @@ const cleanAttrs = (e) => {
 
 // ---- A composition as layers ----------------------------------------------------------------
 
-const same = (a, b) => { const k = Object.keys(a); return k.length === Object.keys(b).length && k.every((x) => a[x] === b[x]); };
+/// The HTML attributes that change what a layer looks like, and the SVG ones that do not.
+const SEEN = /^(src|value|placeholder|checked|disabled|rows|cols|colspan|rowspan|open|start)$/, UNSEEN = /^(aria-.*|role|title|lang|focusable|href)$/;
+/// Focus and hover also lift a layer over its neighbours, which nobody can see in a layer.
+const STACKING = /^(position|z-index)$/;
+const DARK = '[data-theme="dark"] ';
+/// Whether an element shows what the component does: its attributes, its words and its states.
+function alike(e, look, texts) {
+  const a = cleanAttrs(e), b = cleanAttrs(look), id = (v) => v?.replace(/url\([^)]*\)/g, 'url()');
+  if ([...new Set([...Object.keys(a), ...Object.keys(b)])].some((k) => !(k in texts) && (e.svg ? !UNSEEN.test(k) : SEEN.test(k)) && id(a[k]) !== id(b[k]))) return false;
+  const words = (x) => x.children.filter((c) => typeof c === 'string').join('\n');
+  if (!look.holds && words(e) !== words(look)) return false;
+  // A state that says nothing of a property leaves it as the light theme, then the layer, has it.
+  const value = (x, s, k) => x.states.find((y) => y.selector === s)?.decls[k] ?? (s.startsWith(DARK) && s !== `${DARK}&` ? value(x, s.slice(DARK.length), k) : e.base[k]);
+  return [...e.states, ...look.states].every((s) => Object.keys(s.decls).every((k) => STACKING.test(k) || value(e, s.selector, k) === value(look, s.selector, k)));
+}
 
 /// What a use of a component changes on its root, or null when it changes more than that.
-function changes(e, look, top = true) {
-  if (e.tag !== look.tag) return null;
+function changes(e, look, texts = {}, top = true) {
+  if (e.tag !== look.tag || !alike(e, look, texts)) return null;
   const own = {};
   for (const [k, v] of Object.entries(e.base)) if (look.base[k] !== v) own[k] = v;
   for (const k of Object.keys(look.base)) if (!(k in e.base)) { if (/^(margin|top|left|right|bottom)/.test(k)) own[k] = 'auto'; else if (/shadow/.test(k)) own[k] = 'none'; else return null; }
   if (!top && Object.keys(own).length) return null;
   if (look.holds) return own;
   const a = elements(e), b = elements(look);
-  if (a.length !== b.length || a.some((c, i) => changes(c, b[i], false) === null)) return null;
+  if (a.length !== b.length || a.some((c, i) => changes(c, b[i], {}, false) === null)) return null;
   return own;
 }
 const holder = (e, look) => (look.holds ? e : elements(look).map((c, i) => elements(e)[i] && holder(elements(e)[i], c)).find(Boolean) ?? null);
@@ -417,7 +445,7 @@ function layers(roots, linked) {
     if (typeof e === 'string') return { t: 'text', text: e };
     if (e.use && linked) {
       const { atom, props } = e.use, look = atom.look(props);
-      const styles = changes(e, look);
+      const styles = changes(e, look, atom.texts);
       if (styles) {
         const at = atom.slot && e.use.kids ? holder(e, look) : null;
         const kids = at ? at.children.map((c) => node(c, true)) : null;
@@ -525,8 +553,9 @@ async function open(kit, shared) {
   Object.assign(vars.theme, kit.vars?.theme);
   // A colour the kit gives its own value gets its own name, so two kits can share a design.
   const renamed = {};
-  for (const [k, v] of Object.entries(own.light)) if (shared && String(shared.vars.light[k] ?? '').trim() !== String(v).trim()) renamed[k] = `${kit.id}-${k}`;
   for (const mode of ['light', 'dark']) Object.assign(vars[mode], own[mode]);
+  const seen = (from, k) => [from.light[k] ?? from.dark[k], from.dark[k] ?? from.light[k]].map((v) => String(v ?? '').trim()).join('\n');
+  if (shared) for (const k of new Set([...Object.keys(own.light), ...Object.keys(own.dark)])) if (seen(vars, k) !== seen({ light: {}, dark: {}, ...shared.vars }, k)) renamed[k] = `${kit.id}-${k}`;
   state.renamed = renamed;
   state.names = new Set([...Object.keys(vars.light), ...Object.keys(vars.dark)]);
   state.styles = await designSystem({ vars, css: css.filter(Boolean), sheets });
@@ -544,19 +573,27 @@ const retoken = (s) => s.replace(/var\(--([\w-]+)/g, (m, k) => (state.renamed[k]
 const finish = (value) => JSON.parse(retoken(JSON.stringify(value)));
 
 const publish = (atom) => {
+  const { slot } = atom;
   if (atom.used && !atom.filled) atom.slot = false;
   const rest = Object.fromEntries(atom.axes.map((a) => [a.name, a.value]));
-  return { fluid: atom.look(rest).base.width === '100%' || atom.look(rest).base['flex-wrap'] === 'wrap', symbol: atom.symbol, item: atom.item, own: !!atom.file.own, slot: atom.slot, props: [...atom.axes.map((a) => ({ name: a.name, options: a.options, default: a.value })), ...Object.entries(atom.texts).map(([k, v]) => ({ name: k, default: v }))], ...writeAtom(atom, atom.file.own ? state.kit.id.replace(/^(?=\d)/, 'kit-') : 'shadcn') };
+  try { return { fluid: atom.look(rest).base.width === '100%' || atom.look(rest).base['flex-wrap'] === 'wrap', symbol: atom.symbol, item: atom.item, own: !!atom.file.own, slot: atom.slot, props: [...atom.axes.map((a) => ({ name: a.name, options: a.options, default: a.value })), ...Object.entries(atom.texts).map(([k, v]) => ({ name: k, default: v }))], ...writeAtom(atom, atom.file.own ? state.kit.id.replace(/^(?=\d)/, 'kit-') : 'shadcn') }; } finally { atom.slot = slot; }
 };
 
+/// Forgets how the last component used the ones it shares, so each draws the same in any order.
+function begin() {
+  state.touched = new Set();
+  state.styles.begin();
+  for (const atom of state.atoms.values()) if (atom) Object.assign(atom, { used: false, filled: false, worded: false, fallback: null });
+}
+
 function component(name) {
+  begin();
   const item = state.items.get(name);
   const file = mainFile(item);
   if (!file) throw new Error('It has no component source.');
   const exports = load(file);
   const all = components(exports);
   if (!all.length) throw new Error('It exports no component.');
-  state.touched = new Set();
   const examples = []; let why = null;
   const add = (title, make, open) => {
     try {
@@ -621,7 +658,7 @@ const exportsOf = () => {
 
 /// Draws JSX an agent wrote with the kit's components.
 function jsx({ code, width, open = false, loose = false }) {
-  state.width = width ?? 1280; state.touched = new Set();
+  state.width = width ?? 1280; begin();
   const known = exportsOf();
   const whole = /^\s*(import|export)\s/m.test(code);
   const scope = {};
@@ -659,4 +696,3 @@ function loadScoped(file) {
 }
 
 globalThis.SheetKit = { open, catalogue, component, jsx, tokens: () => state.tokens };
-void escape; void same; void INHERIT;

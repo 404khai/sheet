@@ -33,6 +33,7 @@ mod git_tour;
 mod history;
 mod repository;
 mod editor_view;
+mod frame_cache;
 mod frame_grids;
 mod home;
 mod icons;
@@ -528,6 +529,8 @@ impl App {
             Ok(mut ed) => {
                 if let Some(wake) = &self.save_wake {
                     ed.on_save_finished(wake.clone());
+                    #[cfg(not(target_arch = "wasm32"))]
+                    ed.frame_cache.connect(wake.clone());
                 }
                 ed.global_assets = self.prefs.global_assets;
                 ed.publish_focus(db);
@@ -803,6 +806,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         changed |= ed.poll_saves(db);
     }
     if let Screen::Editor(ed) = screen {
+        changed |= ed.frame_cache.poll();
         changed |= ed.poll_saves(db);
     }
     let generation = db.edit_generation();

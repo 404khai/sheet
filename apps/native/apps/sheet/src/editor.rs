@@ -223,6 +223,7 @@ pub struct Editor {
     /// Draws the shaders on screen; its frames are what the canvas shows for them.
     pub player: sheet_shaders::Player,
     pub shader_frames: sheet_render::Frames,
+    pub(crate) frame_cache: crate::frame_cache::FrameCache,
     /// Decoded images, shared with the app; `images_seen` is the generation laid out last.
     pub images: sheet_render::Images,
     pub images_seen: u64,
@@ -798,6 +799,7 @@ impl Editor {
             icon_variant: Default::default(),
             player,
             shader_frames: sheet_render::Frames::default(),
+            frame_cache: Default::default(),
             images_seen,
             layout_awaits,
             paint_awaits: std::cell::Cell::new(false),
@@ -1764,6 +1766,8 @@ impl Editor {
         self.paint_awaits.set(false);
         self.canvas_gen = cached.canvas_gen;
         self.frame_gens = cached.frame_gens;
+        // Going back to an earlier generation lets the next layout repeat one already rastered.
+        self.frame_cache.clear();
         self.laid_out(false);
         true
     }
@@ -2195,6 +2199,7 @@ impl Editor {
     /// screen, which will produce fresh pixel handles when the tab is restored.
     pub fn park(&mut self) {
         self.text_field_focused = false;
+        self.frame_cache.clear();
         self.display_lists.take();
         self.page_layouts.clear();
         self.agent_motion.clear();
@@ -5780,7 +5785,9 @@ mod tests {
         ed.set_page(None);
         let page1_layout = ed.layout.clone();
         let page1_gen = ed.canvas_gen;
+        let rasters = ed.frame_cache.generation();
         ed.set_page(page2.clone());
+        assert!(ed.frame_cache.generation() > rasters, "a restored generation drops the frame rasters");
         assert!(Arc::ptr_eq(&ed.layout, &page2_layout), "page 2 should reuse its cached layout");
         assert_eq!(ed.canvas_gen, page2_gen, "page 2 should keep its canvas_gen for memo hits");
         ed.set_page(None);

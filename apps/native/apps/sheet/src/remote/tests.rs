@@ -138,6 +138,45 @@ fn a_lost_answer_is_asked_for_again_and_applies_once() {
 }
 
 #[test]
+fn cloud_ack_and_echo_advance_the_queue_once_and_survive_reload() {
+    let mut owner = Owner::new();
+    let (db, mut remote) = page(&mut owner);
+    let design = &owner.design.clone();
+    commit(&db, design, &page_name("Cloud"));
+    commit(&db, design, &stage("#112233"));
+    let first = remote.next(&db).expect("first");
+    owner.sent = None;
+    let snapshot = owner.state();
+    remote.receive_snapshot(&db, snapshot.clone(), Some(vec![first.clone()])).expect("echo");
+    remote.answered(&db, Answer::Queued).expect("queued");
+    assert_eq!(remote.unsaved(), 1);
+    assert_eq!(remote.durable, [first.clone()]);
+    let second = remote.next(&db).expect("second");
+    remote.answered(&db, Answer::Full).expect("full");
+    assert!(remote.full);
+    assert_eq!(remote.unsaved(), 1);
+    assert_eq!(remote.next(&db), Some(second.clone()));
+    let edits = vec![first.clone(), second.clone()];
+    remote.receive_snapshot(&db, snapshot.clone(), Some(edits.clone())).expect("echo");
+    remote.answered(&db, Answer::Lost).expect("lost");
+    assert!(remote.next(&db).is_none());
+    assert!(remote.cloud);
+    let fresh_db = Db::in_memory().expect("new tab");
+    let mut fresh = Remote::new(design.clone());
+    fresh.receive_snapshot(&fresh_db, snapshot, Some(edits)).expect("restore");
+    assert_eq!(shown(&fresh_db, design).metadata.page_one_name.as_deref(), Some("Cloud"));
+    assert!(same(&shown(&fresh_db, design), &shown(&db, design)));
+    assert_eq!(fresh.unsaved(), 0);
+    owner.answer(&first);
+    owner.answer(&second);
+    owner.sent = None;
+    fresh.receive(&fresh_db, owner.state()).expect("online");
+    assert!(!fresh.cloud);
+    assert!(fresh.durable.is_empty());
+    assert!(same(&owner.doc(), &shown(&fresh_db, design)));
+}
+
+#[test]
 fn a_refused_edit_leaves_the_copy_as_the_owner_has_it() {
     let mut owner = Owner::new();
     let (db, mut remote) = page(&mut owner);

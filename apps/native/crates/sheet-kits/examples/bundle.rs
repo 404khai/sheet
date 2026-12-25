@@ -1,5 +1,6 @@
 //! Reads shadcn/ui and writes the copy Sheet ships: `cargo run -p sheet-kits --example bundle`.
-//! With an argument, reads that kit and says what it found, saving nothing.
+//! `redraw` draws the source it already has again, after a change to the kit reader. Any other
+//! argument reads that kit and says what it found, saving nothing.
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -14,6 +15,15 @@ fn main() {
 
 fn run(input: Option<&str>) -> Result<(), String> {
     let start = std::time::Instant::now();
+    if input == Some("redraw") {
+        let store = sheet_kits::store::shadcn_sources().ok_or("The bundled source is damaged.")?;
+        let had = sheet_kits::shadcn();
+        let blank = sheet_kits::Kit { id: had.id.clone(), name: had.name.clone(), homepage: had.homepage.clone(), description: had.description.clone(), url: had.url.clone(), ..Default::default() };
+        let kit = sheet_kits::engine::compile(store, blank, &mut |_, _| true)?;
+        println!("{} components, {} linked, {} skipped, drawn in {:?}", kit.items.len(), kit.atoms.len(), kit.skipped.len(), start.elapsed());
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/shadcn.json.z");
+        return std::fs::write(data, sheet_kits::store::pack(&kit)?).map_err(|e| e.to_string());
+    }
     let registry = "https://ui.shadcn.com/r/styles/new-york-v4/registry.json";
     let (mut sources, mut kit) = sheet_kits::registry::fetch(input.unwrap_or(registry), true, &|_, _| true)?;
     if input.is_none() {

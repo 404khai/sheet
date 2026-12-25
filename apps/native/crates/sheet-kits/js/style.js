@@ -4,7 +4,7 @@
 import { __unstable__loadDesignSystem as loadDesignSystem } from 'tailwindcss';
 import theme from 'tailwindcss/theme.css';
 import shadcn from 'shadcn/tailwind.css';
-import { describe, matches, specificity, split } from './select.js';
+import { describe, index, matches, specificity, split } from './select.js';
 
 const COLORS = ['background', 'foreground', 'card', 'card-foreground', 'popover', 'popover-foreground', 'primary', 'primary-foreground', 'secondary', 'secondary-foreground', 'muted', 'muted-foreground', 'accent', 'accent-foreground', 'destructive', 'destructive-foreground', 'border', 'input', 'ring', 'chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5', 'sidebar', 'sidebar-foreground', 'sidebar-primary', 'sidebar-primary-foreground', 'sidebar-accent', 'sidebar-accent-foreground', 'sidebar-border', 'sidebar-ring'];
 
@@ -23,15 +23,34 @@ export async function designSystem({ vars = {}, css = [], sheets = [] }) {
     else if (/^@layer (components|utilities)/.test(k)) extra.push(...classes(block(v)));
   }
   for (const s of sheets) extra.push(...classes(s));
-  // One bad addition must not cost the whole kit.
-  let system = await loadDesignSystem(source);
-  for (const e of extra) {
-    try { system = await loadDesignSystem(`${source}\n${e}`); source += `\n${e}`; } catch { /* left out */ }
-  }
-  return new Styles(system);
+  // One bad addition must not cost the whole kit, so a set that fails is halved to find it.
+  let system = null;
+  const add = async (list) => {
+    if (!list.length) return;
+    const more = `${source}\n${list.join('\n')}`;
+    try { system = await loadDesignSystem(more); source = more; } catch {
+      if (list.length === 1) return;
+      const half = list.length >> 1;
+      await add(list.slice(0, half)); await add(list.slice(half));
+    }
+  };
+  await add(extra);
+  return new Styles(system ?? await loadDesignSystem(source));
 }
 
-const classes = (css) => [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/(?:^|\})\s*\.([a-z][\w-]*)\s*\{([^{}]*)\}/g)].map((m) => `@utility ${m[1]}{${m[2]}}`);
+/// The plain class rules of a stylesheet, also those in a layer, as utilities.
+function classes(source) {
+  const css = source.replace(/\/\*[\s\S]*?\*\//g, ''), out = [];
+  for (let from = 0, at; (at = css.indexOf('{', from)) >= 0;) {
+    let depth = 1, end = at + 1;
+    while (end < css.length && depth) { if (css[end] === '{') depth++; else if (css[end] === '}') depth--; end++; }
+    const name = css.slice(from, at).split(';').pop().trim(), body = css.slice(at + 1, end - 1);
+    if (/^@layer\b/.test(name)) out.push(...classes(body));
+    else if (/^\.[a-z][\w-]*$/.test(name) && !body.includes('{')) out.push(`@utility ${name.slice(1)}{${body}}`);
+    from = end;
+  }
+  return out;
+}
 
 const SIDES = ['top', 'right', 'bottom', 'left'];
 const CORNERS = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
@@ -137,6 +156,8 @@ function calls(value, name, f) {
   }
 }
 
+/// The longest value worth keeping: variables that multiply each other stop here.
+const LONGEST = 20_000;
 const KEEP = /^(group|peer)(\/|$)/;
 export const keepClass = (c) => KEEP.test(c);
 
@@ -145,17 +166,20 @@ export class Styles {
     this.system = system;
     this.initial = {};
     this.rules = new Map();
-    this.tokens = new Set();
+    this.ranked = new Set();
     this.width = 1280;
   }
 
   /// `names`: the kit's own custom properties, which stay as `var()`.
   use({ names, locals = {}, width = 1280 }) { this.names = names; this.locals = locals; this.width = width; }
 
+  /// Starts a component. Its classes are ordered among themselves, not against the whole kit's.
+  begin() { this.ranked = new Set(); }
+
   load(classes) {
-    const fresh = [...new Set(classes)].filter((c) => !this.rules.has(c) && !KEEP.test(c));
-    if (!fresh.length) return;
-    this.system.candidatesToAst(fresh).forEach((ast, i) => {
+    const asked = [...new Set(classes)].filter((c) => !KEEP.test(c));
+    const fresh = asked.filter((c) => !this.rules.has(c));
+    if (fresh.length) this.system.candidatesToAst(fresh).forEach((ast, i) => {
       const rules = [];
       const self = '.' + escape(fresh[i]);
       const walk = (nodes, selector, media) => {
@@ -174,8 +198,10 @@ export class Styles {
       walk(ast, null, []);
       this.rules.set(fresh[i], { order: 0n, rules });
     });
+    if (asked.every((c) => this.ranked.has(c))) return;
     // The order only compares classes asked about together, so a new class places them all again.
-    for (const [c, order] of this.system.getClassOrder([...this.rules.keys()])) this.rules.get(c).order = order ?? 0n;
+    for (const c of asked) this.ranked.add(c);
+    for (const [c, order] of this.system.getClassOrder([...this.ranked])) this.rules.get(c).order = order ?? 0n;
   }
 
   /// Media and container queries, settled for the width the layers go into.
@@ -185,38 +211,49 @@ export class Styles {
       const p = part.trim();
       let m;
       if ((m = /^\((?:min-)?width\s*(?:>=|:)\s*([\d.]+)(rem|px|em)\)$/.exec(p))) return m[1] * (m[2] === 'px' ? 1 : 16) <= this.width;
-      if ((m = /^\((?:max-width\s*:|width\s*<=?)\s*([\d.]+)(rem|px|em)\)$/.exec(p))) return m[1] * (m[2] === 'px' ? 1 : 16) > this.width;
+      if ((m = /^\((max-width\s*:|width\s*<=?)\s*([\d.]+)(rem|px|em)\)$/.exec(p))) { const edge = m[2] * (m[3] === 'px' ? 1 : 16); return /<$/.test(m[1]) ? this.width < edge : this.width <= edge; }
       return /^(\(hover: ?hover\)|\(pointer: ?fine\)|screen|all|\(prefers-reduced-motion: ?no-preference\)|\(orientation: ?landscape\)|not print)$/.test(p);
     }));
   }
 
-  value(raw, env) {
-    let v = raw;
-    let missing = false;
-    for (let n = 0; n < 12 && v.includes('var('); n++) {
-      let changed = false;
-      v = calls(v, 'var', (body, whole) => {
-        const [name, ...rest] = split(body, ',');
-        const key = name.trim(), fallback = rest.length ? rest.join(',').trim() : null;
-        if (key in env && env[key] !== null) { changed = true; return env[key]; }
-        if (key in this.locals) { changed = true; return this.locals[key]; }
-        if (key.startsWith('--tw-') || key in this.initial) {
-          changed = true;
-          const initial = this.initial[key];
-          if (fallback !== null && initial == null) return fallback;
-          if (initial == null) { missing = true; return ''; }
-          return initial;
-        }
-        if (this.names.has(key.slice(2))) return null;
-        const known = this.system.resolveThemeValue?.(key) ?? this.system.theme.get([key]);
-        if (known != null && known !== whole) { changed = true; return known; }
-        if (fallback !== null) { changed = true; return fallback; }
-        missing = true;
-        return '';
-      });
-      if (!changed) break;
+  /// `text` with its variables read, or null when one of them has no value. `inside` names the
+  /// variables being read, so one that comes back to itself has none and its fallback counts.
+  vars(text, env, inside) {
+    let out = '', from = 0;
+    for (;;) {
+      const at = text.indexOf('var(', from);
+      if (at < 0) { out += text.slice(from); return out.length > LONGEST ? null : out; }
+      if (/[\w-]/.test(text[at - 1] ?? '')) { out += text.slice(from, at + 4); from = at + 4; continue; }
+      let depth = 1, end = at + 4;
+      while (end < text.length && depth) { if (text[end] === '(') depth++; else if (text[end] === ')') depth--; end++; }
+      const v = this.variable(text.slice(at + 4, end - 1), env, inside);
+      if (v === null) return null;
+      out += text.slice(from, at) + v;
+      if (out.length > LONGEST) return null;
+      from = end;
     }
-    if (missing) return null;
+  }
+
+  variable(body, env, inside) {
+    const cut = body.indexOf(','), key = (cut < 0 ? body : body.slice(0, cut)).trim();
+    const fallback = () => (cut < 0 ? null : this.vars(body.slice(cut + 1).trim(), env, inside));
+    if (inside.includes(key)) return fallback();
+    const own = env[key] ?? this.locals[key];
+    let known = own;
+    if (own === undefined || own === null) {
+      if (key.startsWith('--tw-') || key in this.initial) known = this.initial[key];
+      else if (this.names.has(key.slice(2))) {
+        const spare = cut < 0 ? null : fallback();
+        return spare === null ? `var(${key})` : `var(${key}, ${spare})`;
+      } else known = this.system.resolveThemeValue?.(key) ?? this.system.theme.get([key]);
+      if (known === `var(${body})`) known = null;
+    }
+    return (known == null ? null : this.vars(String(known), env, [...inside, key])) ?? fallback();
+  }
+
+  value(raw, env) {
+    let v = this.vars(raw, env, []);
+    if (v === null) return null;
     v = calls(v, '--alpha', (b) => { const [c, a] = split(b, '/'); return `color-mix(in oklab, ${c.trim()} ${a.trim()}, transparent)`; });
     v = v.replace(/oklab\(from rgb\((\d+ \d+ \d+)[^)]*\) l a b \/ ([^)]+)\)/g, 'rgb($1 / $2)');
     v = calls(v, '--spacing', (b) => `calc(4px * ${b})`);
@@ -228,10 +265,10 @@ export class Styles {
 
   settle(decls, env) {
     const out = {};
-    for (const [k, raw, important] of decls) {
+    for (const [k, raw, important, inline] of decls) {
       if (k.startsWith('--')) continue;
-      if (/^(-webkit-|-moz-|-ms-)/.test(k) && !/^-webkit-(line-clamp|box-orient|background-clip|text-fill-color)/.test(k)) continue;
-      if (/^(animation|will-change|container-type|container-name|field-sizing|transform-style|backface-visibility|scrollbar-|touch-action|contain|isolation|interpolate-size|user-select|scroll-)/.test(k)) continue;
+      if (!inline && /^(-webkit-|-moz-|-ms-)/.test(k) && !/^-webkit-(line-clamp|box-orient|background-clip|text-fill-color)/.test(k)) continue;
+      if (!inline && /^(animation|will-change|container-type|container-name|field-sizing|transform-style|backface-visibility|scrollbar-|touch-action|contain|isolation|interpolate-size|user-select|scroll-)/.test(k)) continue;
       let v = this.value(raw, env);
       if (v === null || v === '') continue;
       if (k === 'box-shadow') { v = split(v, ',').map((s) => s.trim()).filter((s) => s && !/^(inset )?0 0 (0 0 )?(#0000|transparent)$|^(inset )?0 0 0 0(px)? /.test(s)).join(', ') || 'none'; }
@@ -248,12 +285,13 @@ export class Styles {
   /// a rule reaching them is returned as `reach` on the element that has the class.
   apply(roots, { live = () => false, dark = true } = {}) {
     const list = [];
-    const walk = (e) => { list.push(e); e.children.forEach((c) => typeof c !== 'string' && walk(c)); };
-    const top = { tag: '#root', classes: [], attrs: {}, children: roots, parent: null };
+    const walk = (e) => { list.push(e); index(e); e.$elements.forEach(walk); };
+    const inside = (e) => e.$elements.flatMap((c) => [c, ...inside(c)]);
     roots.forEach((r) => typeof r !== 'string' && walk(r));
     this.load(list.flatMap((e) => e.classes));
+    const marks = [];
     const got = new Map(list.map((e) => [e, { plain: [], states: new Map() }]));
-    const still = { dynamic: () => false }, lively = { dynamic: () => true };
+    const still = { dynamic: () => false };
     for (const e of list) {
       e.reach = [];
       for (const c of e.classes) {
@@ -266,9 +304,11 @@ export class Styles {
           if (darkOnly && !dark) continue;
           const selector = darkOnly ? r.selector.replace(/:(?:is|where)\(\[data-theme="dark"\] \*\)/g, '') : r.selector;
           if (darkOnly && selector.includes('data-theme')) continue;
-          const important = r.decls.some((d) => d[2]) ? 1 : 0;
-          const rule = { decls: r.decls, weight: info.weight, order: entry.order, important };
-          const targets = info.subject ? [e] : list.filter((x) => x !== e);
+          const rule = { decls: r.decls, weight: info.weight, order: entry.order };
+          // Others may wait for this element's state, so they need a name for it.
+          const mark = !info.subject && info.states.length ? `group/on-${hash(c)}` : null;
+          if (mark && !e.classes.includes(mark)) marks.push([e, mark]);
+          const targets = info.subject ? [e] : info.beside ? list.filter((x) => x !== e) : inside(e);
           for (const x of targets) {
             const o = { self: e };
             if (!info.states.length || matches(selector, x, { ...o, ...still })) {
@@ -278,35 +318,28 @@ export class Styles {
               }
               continue;
             }
-            if (!info.subject || !matches(selector, x, { ...o, ...lively })) continue;
-            const on = this.state(selector, x, info.states);
-            if (on) push(got.get(x).states, (darkOnly ? '[data-theme="dark"] ' : '') + on, rule);
+            for (const on of this.waits(selector, x, e, info.states, mark)) push(got.get(x).states, (darkOnly ? '[data-theme="dark"] ' : '') + on, rule);
           }
           if (!info.subject && !info.states.length && !darkOnly && e.holdsLive) e.reach.push({ selector, rule });
         }
       }
     }
-    const byOrder = (a, b) => a.important - b.important || a.weight - b.weight || (a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
+    for (const [e, mark] of marks) if (!e.classes.includes(mark)) e.classes.push(mark);
+    const byOrder = (a, b) => a.weight - b.weight || (a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
     for (const e of list) {
       const { plain, states } = got.get(e);
-      const settle = (rules, from) => {
-        rules.sort(byOrder);
+      // Importance is each declaration's own; inline styles sit between the two kinds.
+      const settle = (rules, from, inline = {}) => {
+        const all = rules.sort(byOrder).flatMap((r) => r.decls);
+        const decls = [...all.filter((d) => !d[2]), ...Object.entries(inline).map(([k, v]) => [k, v, false, true]), ...all.filter((d) => d[2])];
         const env = { ...from };
-        for (const r of rules) for (const [k, v] of r.decls) if (k.startsWith('--')) env[k] = v;
-        return [this.settle(rules.flatMap((r) => r.decls), env), env];
+        for (const [k, v] of decls) if (k.startsWith('--')) env[k] = v;
+        return [this.settle(decls, env), env];
       };
-      const vars = {};
-      for (const [k, v] of Object.entries(e.style)) if (k.startsWith('--')) vars[k] = v;
-      const inherited = { ...(e.parent?.env ?? {}), ...vars };
-      const [base, env] = settle(plain, inherited);
+      const [base, env] = settle(plain, e.parent?.env ?? {}, e.style);
       const passed = {};
       for (const [k, v] of Object.entries(env)) if (!k.startsWith('--tw-')) passed[k] = v;
       e.env = passed;
-      for (const [k, v] of Object.entries(e.style)) {
-        if (k.startsWith('--')) continue;
-        const x = this.value(v, env);
-        if (x) for (const [p, y] of expand(k, x)) { delete base[p]; base[p] = y; }
-      }
       e.base = this.reset(e, base);
       if (e.svg) for (const k of ['fill', 'stroke', 'stop-color']) if (/var\(/.test(e.attrs[k] ?? '')) {
         const x = this.value(e.attrs[k], env);
@@ -320,15 +353,40 @@ export class Styles {
       }
       e.reach = e.reach.map(({ selector, rule }) => ({ selector, decls: settle([rule], {})[0] })).filter((r) => Object.keys(r.decls).length);
     }
-    void top;
   }
 
-  /// `&:hover`, or `.group\/card:hover &` when an ancestor carries the state.
-  state(selector, e, states) {
-    const m = /\.((?:group|peer)(?:\\\/[\w-]+)?)/.exec(selector);
-    if (!m) return `&${states.map((s) => `:${s}`).join('')}`;
-    const peer = m[1].startsWith('peer');
-    return `.${m[1]}${states.map((s) => `:${s}`).join('')} ${peer ? '~ ' : ''}&`;
+  /// The states in which `selector`, a rule of `owner`, reaches `e`: `&:hover`, `&:hover:not(:focus)`,
+  /// or `.group\/card:hover &` when an element around or beside `e` carries the state.
+  waits(selector, e, owner, states, mark) {
+    const at = new Map();
+    const holds = (on) => matches(selector, e, { self: owner, dynamic: (name, x) => { at.set(name, x); return on[name]; } });
+    // Every choice of on, off or either, the loosest first. It does not hold with all of them off.
+    let picks = [{}];
+    if (states.length === 1) picks = [{ [states[0]]: true }];
+    else for (const s of states) picks = picks.flatMap((p) => [p, { ...p, [s]: true }, { ...p, [s]: false }]);
+    const size = (p) => Object.keys(p).length;
+    picks.sort((a, b) => size(a) - size(b));
+    const found = [];
+    for (const pick of picks) {
+      if (found.some((f) => Object.keys(f).every((k) => f[k] === pick[k]))) continue;
+      const free = states.filter((s) => !(s in pick));
+      let every = true;
+      for (let n = 0; every && n < 1 << free.length; n++) every = holds({ ...pick, ...Object.fromEntries(free.map((s, i) => [s, !!(n >> i & 1)])) });
+      if (every) found.push(pick);
+    }
+    const group = /\.((?:group|peer)(?:\\\/[\w-]+)?)/.exec(selector)?.[1];
+    return found.map((pick) => {
+      const own = [], near = new Map();
+      for (const [name, on] of Object.entries(pick)) {
+        const x = at.get(name), test = on ? `:${name}` : `:not(:${name})`;
+        const beside = x !== e && x?.parent === e.parent;
+        let around = false;
+        for (let p = e.parent; p; p = p.parent) around ||= p === x;
+        const known = x === owner && mark ? escape(mark) : group;
+        if (known && (around || beside)) { const key = `.${known}|${beside ? '~ ' : ''}`; near.set(key, (near.get(key) ?? '') + test); } else own.push(test);
+      }
+      return [...near].map(([key, tests]) => { const [name, link] = key.split('|'); return `${name}${tests} ${link}`; }).join('') + '&' + own.join('');
+    });
   }
 
   /// What Tailwind's reset gives this element, where Sheet's own defaults differ.
@@ -379,5 +437,6 @@ export class Styles {
   }
 }
 
+const hash = (s) => { let n = 5381; for (let i = 0; i < s.length; i++) n = (n * 33 ^ s.charCodeAt(i)) >>> 0; return n.toString(36); };
 const push = (map, key, rule) => { if (map.has(key)) map.get(key).push(rule); else map.set(key, [rule]); };
 export const escape = (c) => c.replace(/^(\d)/, '\\3$1 ').replace(/[^\w\-\\]|(?<=\\3\d) /g, (x) => (x === ' ' ? ' ' : `\\${x}`));

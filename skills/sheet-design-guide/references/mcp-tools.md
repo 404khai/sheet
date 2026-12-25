@@ -129,7 +129,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 | `styleIcon` | `designId`, `nodeId` | `color`, `size`, `strokeWidth`, `variant` |
 | `listUiKits` | — | `kit`, `component`, `find` |
 | `addUiKit` | `registry` | — |
-| `insertUiKit` | `designId`, and `code` or `component` | `kit`, `props`, `example`, `open`, `parentId`, `pageId`, `left`, `top`, `width`, `expectedRevision`, `idempotencyKey`, `preview` |
+| `insertUiKit` | `designId` | `code`, `component`, `kit`, `props`, `example`, `open`, `parentId`, `pageId`, `left`, `top`, `width`, `expectedRevision`, `idempotencyKey`, `preview` |
 | `listShaders` | — | `compact`, `shader` |
 | `insertShader` | `designId`, `shader` | `parentId`, `pageId`, `width`, `height`, `left`, `top`, `params` |
 | `styleShader` | `designId`, `nodeId` | `width`, `height`, `params` |

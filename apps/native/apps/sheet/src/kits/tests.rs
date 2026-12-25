@@ -8,6 +8,7 @@ fn a_press_places_a_component_and_undo_takes_it_back() {
     let dir = tempfile::tempdir().expect("sandbox");
     let mut app = App::init_at(dir.path().join("test.db"), true);
     app.create();
+    assert!(app.db.is_ok() && app.editor().is_some(), "the test needs an open design");
     let kit = app.kits.kit();
     let button = kit.item("button").expect("button");
     let outline = Choice { key: "button/outline".into(), caption: "Button".into(), layers: kit.variant(button, "variant", &PropValue::Text("outline".into())) };

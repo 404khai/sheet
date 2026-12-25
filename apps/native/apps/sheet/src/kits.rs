@@ -8,13 +8,15 @@ use std::rc::Rc;
 use rune::{Color, Drag, El, Phase, ScrollSpec, TextEdit, Tx, col, el, row, text_input};
 use sheet_css::StyledTree;
 use sheet_css::style::Overflow;
-use sheet_kits::{Kit, Layer, Place};
+use sheet_kits::{Kit, Layer, Place, Saved};
 use sheet_layout::Layout;
-use sheet_model::{Document, Node, NodeId, PropValue, Transaction};
+use sheet_model::{Document, NodeId, PropValue, Transaction};
 use sheet_render::{Images, Paint};
 
 use crate::App;
-use crate::editor::{Editor, LeftTab};
+use crate::editor::Editor;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::editor::LeftTab;
 use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
 use crate::theme::{Theme, ty};
@@ -37,7 +39,11 @@ pub struct Kits {
     store: Option<sheet_kits::store::Store>,
     #[cfg(not(target_arch = "wasm32"))]
     stamp: Option<std::time::SystemTime>,
-    kits: Vec<Rc<Kit>>,
+    /// Added kits, with when each was saved.
+    kits: Vec<(Saved, Rc<Kit>)>,
+    /// Kits on their way from the desktop.
+    #[cfg(target_arch = "wasm32")]
+    asked: Vec<Saved>,
     pub current: String,
     pub query: TextEdit,
     /// The component whose variants show, or the whole kit.
@@ -167,6 +173,8 @@ impl Kits {
             #[cfg(not(target_arch = "wasm32"))]
             stamp: None,
             kits: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            asked: Vec::new(),
             current: sheet_kits::DEFAULT.into(),
             query: TextEdit::new(""),
             item: None,
@@ -178,11 +186,11 @@ impl Kits {
 
     pub fn kit(&self) -> Rc<Kit> {
         thread_local!(static SHADCN: Rc<Kit> = Rc::new(sheet_kits::shadcn().clone()));
-        self.kits.iter().find(|k| k.id == self.current).cloned().unwrap_or_else(|| SHADCN.with(Rc::clone))
+        self.kits.iter().find(|(k, _)| k.id == self.current).map(|(_, kit)| kit.clone()).unwrap_or_else(|| SHADCN.with(Rc::clone))
     }
 
     fn has(&self, id: &str) -> bool {
-        id == sheet_kits::DEFAULT || self.kits.iter().any(|k| k.id == id)
+        id == sheet_kits::DEFAULT || self.kits.iter().any(|(k, _)| k.id == id)
     }
 
     /// Reads the kits on disk again when an agent or another window changed them.
@@ -194,15 +202,65 @@ impl Kits {
             return false;
         }
         self.stamp = stamp;
-        self.kits = store.ids().iter().filter_map(|id| match store.get(id) {
-            Ok(kit) => Some(Rc::new(kit)),
+        let saved = store.saved();
+        let read: Vec<_> = saved.iter().filter(|k| !self.kits.iter().any(|(had, _)| had == *k)).filter_map(|k| match store.get(&k.id) {
+            Ok(kit) => Some((k.clone(), kit)),
             Err(e) => { eprintln!("[sheet] {e}"); None }
         }).collect();
-        self.previews.get_mut().clear();
+        self.keep(&saved);
+        for (k, kit) in read { self.put(k, kit); }
+        true
+    }
+
+    /// Leaves out the kits that `saved` no longer lists.
+    fn keep(&mut self, saved: &[Saved]) {
+        self.kits.retain(|(k, _)| saved.iter().any(|s| s.id == k.id));
         if !self.has(&self.current) {
             self.show(sheet_kits::DEFAULT);
         }
-        true
+    }
+
+    fn put(&mut self, saved: Saved, kit: Kit) {
+        let of = format!("{}/", saved.id);
+        self.previews.get_mut().retain(|key, _| !key.starts_with(&of));
+        self.kits.retain(|(k, _)| k.id != saved.id);
+        self.kits.push((saved, Rc::new(kit)));
+        self.kits.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id));
+    }
+
+    /// Takes the desktop's list of added kits, and says which to fetch.
+    #[cfg(target_arch = "wasm32")]
+    pub fn follow(&mut self, saved: Vec<Saved>) -> Vec<Saved> {
+        self.keep(&saved);
+        let new: Vec<Saved> = saved.into_iter().filter(|k| !self.asked.contains(k) && !self.kits.iter().any(|(had, _)| had == k)).collect();
+        self.asked.extend(new.iter().cloned());
+        new
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn supply(&mut self, saved: &Saved, kit: Kit) {
+        // Since asked for, it may have been removed.
+        if self.asked.contains(saved) { self.put(saved.clone(), kit); }
+        self.missed(saved);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn missed(&mut self, saved: &Saved) {
+        self.asked.retain(|k| k != saved);
+    }
+
+    /// Shows a kit that was just added.
+    fn added(&mut self, kit: Kit) {
+        let id = kit.id.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.stamp = None;
+            self.refresh();
+        }
+        // The desktop's list says when it was saved.
+        #[cfg(target_arch = "wasm32")]
+        self.put(Saved { id: id.clone(), at: 0 }, kit);
+        self.show(&id);
     }
 
     fn show(&mut self, id: &str) {
@@ -248,8 +306,11 @@ impl Editor {
     /// Puts a kit's layers on the canvas: at `at` when dropped there, else inside the selected
     /// frame, else beside what the page has.
     fn place_kit(&mut self, db: &sheet_db::Db, kit: &Kit, name: &str, layers: &[Layer], [w, h]: [f32; 2], at: Option<[f32; 2]>) {
-        let flows = |ed: &Editor, id: &NodeId| ed.slots.contains(id) || matches!(ed.doc.nodes.get(id), Some(Node::Element(n))
-            if n.styles.get("display").is_some_and(|d| matches!(d.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid")));
+        // A stylesheet can lay a frame out too, so its computed display decides.
+        let flows = |ed: &Editor, id: &NodeId| ed.slots.contains(id) || ed.styled.by_id.get(id).is_some_and(|&i| {
+            let display = ed.styled.nodes[i].style.display;
+            display.is_flex() || display.is_grid()
+        });
         let (parent, spot) = if let Some(at) = at {
             let (parent, [x, y]) = self.draw_parent(at);
             if parent.as_ref().is_some_and(|id| !self.doc.accepts_children(id)) {
@@ -296,18 +357,13 @@ pub(crate) fn panel(t: &Theme, kits: &Kits, width: f32) -> El {
 fn kit_menu(kits: &Kits) -> Menu {
     let mut menu = Menu::new("kits/kit", |s: &mut App, id, _| match id {
         "+add" => add::open(s),
-        #[cfg(not(target_arch = "wasm32"))]
         "+update" => add::update(s),
-        #[cfg(not(target_arch = "wasm32"))]
-        "+remove" => remove(s),
+        "+remove" => { let id = s.kits.current.clone(); remove(s, &id) }
         id => s.kits.show(id),
     });
     menu = menu.item(Item::new(sheet_kits::DEFAULT, sheet_kits::shadcn().name.clone()).checked(kits.current == sheet_kits::DEFAULT));
-    for kit in &kits.kits {
+    for (_, kit) in &kits.kits {
         menu = menu.item(Item::new(kit.id.clone(), kit.name.clone()).checked(kits.current == kit.id));
-    }
-    if crate::LINKED {
-        return menu;
     }
     menu = menu.separator().item(Item::new("+add", tr!("Add a UI kit…")).icon(&solid::PLUS));
     if kits.current != sheet_kits::DEFAULT {
@@ -316,19 +372,27 @@ fn kit_menu(kits: &Kits) -> Menu {
     menu
 }
 
-/// Forgets the kit shown. What designs already hold is theirs, and adding it again is one press.
-#[cfg(not(target_arch = "wasm32"))]
-fn remove(s: &mut App) {
-    let kit = s.kits.kit();
-    let Some(store) = &s.kits.store else { return };
-    let message = match store.remove(&kit.id) {
-        Ok(()) => format!("Removed {}. Designs keep the components they use.", kit.name),
-        Err(e) => e,
+/// Forgets an added kit. What designs already hold is theirs, and adding it again is one press.
+fn remove(s: &mut App, id: &str) {
+    let Some(name) = s.kits.kits.iter().find(|(k, _)| k.id == id).map(|(_, kit)| kit.name.clone()) else { return };
+    let finish = move |s: &mut App, done: Result<(), String>| {
+        let message = match done {
+            Ok(()) => format!("Removed {name}. Designs keep the components they use."),
+            Err(e) => e,
+        };
+        if let Some(e) = s.editor_mut() {
+            e.status = Some(message);
+        }
     };
-    s.kits.refresh();
-    if let Some(e) = s.editor_mut() {
-        e.status = Some(message);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(store) = &s.kits.store else { return };
+        let done = store.remove(id);
+        s.kits.refresh();
+        finish(s, done);
     }
+    #[cfg(target_arch = "wasm32")]
+    crate::web::remove_kit(s, id.to_owned(), finish);
 }
 
 fn browse(t: &Theme, kits: &Kits, kit: &Rc<Kit>, width: f32) -> El {
@@ -337,9 +401,11 @@ fn browse(t: &Theme, kits: &Kits, kit: &Rc<Kit>, width: f32) -> El {
         s.open_menu(menu);
     }).has_popup(rune::HasPopup::Menu);
     let mut head = row().w_full().gap(6.0).items_center().child(col().grow(1.0).min_w(0.0).child(picker));
-    if !crate::LINKED {
-        head = head.child(icon_button(t, "kits/add", "plus", tr!("Add a UI kit")).on_press(add::open));
+    if kit.id != sheet_kits::DEFAULT {
+        let id = kit.id.clone();
+        head = head.child(icon_button(t, "kits/remove", "trash", tr!("Remove this kit")).on_press(move |s: &mut App| remove(s, &id)));
     }
+    head = head.child(icon_button(t, "kits/add", "plus", tr!("Add a UI kit")).on_press(add::open));
     let hint = tr!("Search {{0}} components", kit.items.len());
     let search = field_input(t, text_input(&kits.query, ty::SM).key("kits/search").w_full().color(t.ink)
         .placeholder(hint.clone(), t.muted_fg).label(hint).on_edit(|s: &mut App| &mut s.kits.query), "kits/search");
@@ -520,7 +586,7 @@ pub(crate) fn scene(s: &mut App, dark: bool) {
 pub(crate) fn scene_add(s: &mut App) {
     scene(s, false);
     add::open(s);
-    add::settle(s);
+    s.kits.adding.settle();
 }
 
 #[cfg(test)]

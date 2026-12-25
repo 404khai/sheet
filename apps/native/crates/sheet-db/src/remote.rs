@@ -189,6 +189,13 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+/// A UI kit the owner added, and when it was last saved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitHead {
+    pub id: String,
+    pub at: u64,
+}
+
 /// The owner's library as a page is told of it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Library {
@@ -196,6 +203,10 @@ pub struct Library {
     #[serde(default)]
     pub public: Vec<String>,
     pub accent: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub kits: Vec<KitHead>,
 }
 
 /// What makes a database a page's copy: the edits it owes the owner, by design, and the list of

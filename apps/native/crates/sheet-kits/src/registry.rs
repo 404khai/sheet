@@ -1,73 +1,33 @@
 //! Reading kits over the shadcn registry protocol: an index, then one JSON file per component.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::Kit;
+use crate::{Kit, Listing};
 use crate::store::Sources;
+use crate::web::{Reader, wait};
 
 const DIRECTORY: &str = "https://ui.shadcn.com/r/registries.json";
-const MAX_BYTES: u64 = 16 << 20;
 /// The most components one kit brings, so a library of thousands stays usable.
 pub const MAX_ITEMS: usize = 160;
-const CONNECTIONS: usize = 12;
-
-/// A kit in shadcn's public directory.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Listing {
-    pub name: String,
-    #[serde(default)]
-    pub homepage: String,
-    pub url: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub ranking: Option<Ranking>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Ranking {
-    #[serde(default)]
-    pub score: Option<f64>,
-    #[serde(default)]
-    pub item_count: Option<u64>,
-}
 
 /// Kits people ask for by name, offered first.
 pub const FEATURED: [&str; 8] = ["@magicui", "@coss", "@kibo-ui", "@8bitcn", "@cult-ui", "@animate-ui", "@aceternity", "@ai-elements"];
 
-fn agent(local: bool) -> ureq::Agent {
-    if local { ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build() } else { sheet_render::images::public_agent() }
-}
-
-fn get(agent: &ureq::Agent, url: &str) -> Result<Value, String> {
-    let response = agent.get(url).set("Accept", "application/json").set("User-Agent", "Sheet").call().map_err(|e| match e {
-        ureq::Error::Status(401 | 403, _) => format!("{url} needs a sign-in, which Sheet does not support yet."),
-        ureq::Error::Status(code, _) => format!("{url} answered {code}."),
-        ureq::Error::Transport(t) => format!("{url} could not be reached ({}). Check the address and your connection.", t.kind()),
-    })?;
-    let mut bytes = Vec::new();
-    response.into_reader().take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("{url} stopped answering ({e})."))?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(format!("{url} is over 16 MB."));
-    }
-    serde_json::from_slice(&bytes).map_err(|_| format!("{url} is a web page, not a shadcn registry."))
-}
-
 /// shadcn's directory of community registries, read once per run.
 pub fn directory() -> Result<&'static [Listing], String> {
+    wait(async { listings(&Reader::new(false)?).await })
+}
+
+async fn listings(reader: &Reader) -> Result<&'static [Listing], String> {
     static LIST: OnceLock<Vec<Listing>> = OnceLock::new();
     if let Some(list) = LIST.get() {
         return Ok(list);
     }
-    let mut list: Vec<Listing> = get(&agent(false), DIRECTORY)?.as_array().into_iter().flatten()
+    let mut list: Vec<Listing> = reader.get(DIRECTORY).await?.json.as_array().into_iter().flatten()
         .filter_map(|v| serde_json::from_value(v.clone()).ok()).collect();
     let score = |l: &Listing| l.ranking.as_ref().and_then(|r| r.score).unwrap_or(0.0);
     let rank = |l: &Listing| FEATURED.iter().position(|f| *f == l.name).unwrap_or(FEATURED.len());
@@ -182,20 +142,29 @@ fn trim(item: Value) -> Value {
 /// Reads the kit `input` names: a directory name such as `@magicui`, a registry or component
 /// address, or the `npx shadcn add` line a kit's page shows. `local` also allows addresses on
 /// this computer and its network. `progress` stops it with false.
-pub fn fetch(input: &str, local: bool, progress: &(dyn Fn(usize, usize) -> bool + Sync)) -> Result<(Sources, Kit), String> {
-    let agent = agent(local);
-    let list = std::cell::LazyCell::new(directory);
-    let at = address(input, |name| list.as_ref().ok()?.iter().find(|l| l.name.eq_ignore_ascii_case(name)).cloned()).map_err(|e| match &*list {
+pub fn fetch(input: &str, local: bool, progress: &dyn Fn(usize, usize) -> bool) -> Result<(Sources, Kit), String> {
+    wait(read(input, local, progress))
+}
+
+const STOPPED: &str = "Stopped. Nothing was added.";
+
+async fn read(input: &str, local: bool, progress: &dyn Fn(usize, usize) -> bool) -> Result<(Sources, Kit), String> {
+    let reader = Reader::new(local)?;
+    let list = listings(&reader).await;
+    let at = address(input, |name| list.as_ref().ok()?.iter().find(|l| l.name.eq_ignore_ascii_case(name)).cloned()).map_err(|e| match &list {
         Err(down) if input.trim_start().starts_with('@') => down.clone(),
         _ => e,
     })?;
     let mut first = None;
+    let mut at_once = 1;
     let mut found = None;
     'search: for template in &at.templates {
         for file in ["registry", "index"] {
-            match get(&agent, &fill(template, file)) {
-                Ok(v) if v["items"].is_array() || v.is_array() => {
-                    found = Some((template.clone(), v));
+            if !progress(0, 1) { return Err(STOPPED.into()) }
+            match reader.get(&fill(template, file)).await {
+                Ok(v) if v.json["items"].is_array() || v.json.is_array() => {
+                    at_once = v.at_once;
+                    found = Some((template.clone(), v.json));
                     break 'search;
                 }
                 Ok(_) => { first.get_or_insert_with(|| format!("{} lists no components.", fill(template, file))); }
@@ -208,7 +177,7 @@ pub fn fetch(input: &str, local: bool, progress: &(dyn Fn(usize, usize) -> bool 
         // A registry without an index can still give one component.
         (None, Some(item)) => {
             let template = at.templates[0].clone();
-            let one = get(&agent, &fill(&template, item))?;
+            let one = reader.get(&fill(&template, item)).await?.json;
             (template, json!({ "items": [one] }))
         }
         (None, None) => return Err(format!("{} Paste the address of its registry.json, or of one component.", first.unwrap_or_default())),
@@ -225,34 +194,37 @@ pub fn fetch(input: &str, local: bool, progress: &(dyn Fn(usize, usize) -> bool 
         return Err(format!("{name} publishes no components."));
     }
     let by_name: BTreeMap<&str, &Value> = entries.iter().filter_map(|i| Some((i["name"].as_str()?, i))).collect();
-    let (next, done, stop) = (AtomicUsize::new(0), AtomicUsize::new(0), std::sync::atomic::AtomicBool::new(false));
-    let got = Mutex::new(BTreeMap::new());
-    let failure = Mutex::new(None);
-    std::thread::scope(|scope| {
-        for _ in 0..CONNECTIONS.min(names.len()) {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(name) = names.get(i) else { break };
-                if stop.load(Ordering::Relaxed) { break }
-                let entry = by_name.get(name.as_str()).filter(|e| has_source(e));
-                let item = match entry {
-                    Some(e) => Ok((**e).clone()),
-                    None => get(&agent, &fill(&template, name)),
-                };
-                match item {
-                    Ok(item) => { if let Ok(mut got) = got.lock() { got.insert(i, trim(item)); } }
-                    Err(e) => { if let Ok(mut f) = failure.lock() { f.get_or_insert(e); } }
-                }
-                if !progress(done.fetch_add(1, Ordering::Relaxed) + 1, names.len()) { stop.store(true, Ordering::Relaxed) }
-            });
+    let mut got = BTreeMap::new();
+    let mut failure = None;
+    let gate = Arc::new(tokio::sync::Semaphore::new(at_once));
+    let mut reads = tokio::task::JoinSet::new();
+    for (i, name) in names.iter().enumerate() {
+        if let Some(entry) = by_name.get(name.as_str()).filter(|e| has_source(e)) {
+            got.insert(i, trim((*entry).clone()));
+            continue;
         }
-    });
-    if stop.into_inner() {
-        return Err("Stopped. Nothing was added.".into());
+        let (reader, gate, url) = (reader.clone(), gate.clone(), fill(&template, name));
+        reads.spawn(async move {
+            let _turn = gate.acquire_owned().await;
+            (i, reader.get(&url).await)
+        });
     }
-    let items: Vec<Value> = got.into_inner().unwrap_or_default().into_values().collect();
+    let (total, mut done) = (names.len(), names.len() - reads.len());
+    loop {
+        // Dropping `reads` gives up on the files still on their way.
+        if !progress(done, total) { return Err(STOPPED.into()) }
+        match tokio::time::timeout(Duration::from_millis(100), reads.join_next()).await {
+            Err(_) => continue,
+            Ok(None) => break,
+            Ok(Some(Ok((i, Ok(item))))) => { got.insert(i, trim(item.json)); }
+            Ok(Some(Ok((_, Err(e))))) => { failure.get_or_insert(e); }
+            Ok(Some(Err(_))) => {}
+        }
+        done += 1;
+    }
+    let items: Vec<Value> = got.into_values().collect();
     if !items.iter().any(|i| i["files"].as_array().is_some_and(|f| !f.is_empty())) {
-        return Err(failure.into_inner().ok().flatten().unwrap_or_else(|| format!("{name} publishes no component source.")));
+        return Err(failure.unwrap_or_else(|| format!("{name} publishes no component source.")));
     }
     let description = listed.map(|l| l.description.clone()).unwrap_or_default();
     let kit = Kit { id: id.clone(), name, homepage: if homepage.is_empty() { listed.map(|l| l.homepage.clone()).unwrap_or_default() } else { homepage }, description, url: template, ..Default::default() };

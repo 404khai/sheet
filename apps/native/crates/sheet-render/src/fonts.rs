@@ -17,20 +17,14 @@ pub use catalog::{Family, bundled, family_info};
 
 pub const CANVAS_INTER: &str = "Sheet Canvas Sans";
 
-/// The faces compiled into the app, which a browser page fetches one by one instead.
-#[cfg(not(target_arch = "wasm32"))]
 mod embedded;
+pub use embedded::{WEB_FACES, WEB_FONT_LICENSE, WebFace};
 #[cfg(not(target_arch = "wasm32"))]
-pub use embedded::{WEB_FACES, WEB_FONT_LICENSE, WebFace, file};
+pub use embedded::file;
 #[cfg(test)]
 pub(crate) use embedded::INTER;
 #[cfg(not(target_arch = "wasm32"))]
 use embedded::FACES;
-#[cfg(target_arch = "wasm32")]
-#[path = "fonts/embedded_web.rs"]
-mod embedded;
-#[cfg(target_arch = "wasm32")]
-pub use embedded::{WEB_FACES, WEB_FONT_LICENSE, WebFace};
 
 /// A bundled face as the browser viewer fetches it: the family name inside the file,
 /// and the file's name.

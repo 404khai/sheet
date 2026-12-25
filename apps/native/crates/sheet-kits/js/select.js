@@ -26,6 +26,17 @@ export function parse(source) {
   return list;
 }
 
+const relatives = new Map();
+/// The selectors inside `:has()`, each reaching out from the element that has them.
+function relative(source) {
+  if (!relatives.has(source)) relatives.set(source, split(source, ',').map((s) => complex(s.trim())).filter(Boolean).map((list) => {
+    if (list[0].compound.scope) return list;
+    const [first, ...rest] = list;
+    return [{ compound: { scope: true, tests: [] }, link: null }, { ...first, link: ' ' }, ...rest];
+  }).filter((list) => list.length > 1));
+  return relatives.get(source);
+}
+
 const ident = (s, i) => {
   let out = '';
   while (i < s.length) {
@@ -69,7 +80,10 @@ function complex(s) {
   return parts.length ? parts : null;
 }
 
-const elements = (e) => (e ? e.children.filter((c) => typeof c !== 'string') : []);
+const elements = (e) => (e ? e.$elements ?? e.children.filter((c) => typeof c !== 'string') : []);
+/// Remembers which elements `e` holds and where each one sits, for the many selectors that ask.
+export const index = (e) => { e.$elements = e.children.filter((c) => typeof c !== 'string'); e.$elements.forEach((c, i) => { c.$at = i; }); };
+const place = (sibs, e) => e.$at ?? sibs.indexOf(e);
 const all = (e, f) => elements(e).some((c) => f(c) || all(c, f));
 
 /// `o.dynamic` answers whether a state such as `:hover` holds.
@@ -91,9 +105,11 @@ function test(t, e, o) {
       }
     }
     case 'pseudo': {
-      const sibs = elements(e.parent), at = sibs.indexOf(e);
       if (DYNAMIC.test(t.name)) return o.dynamic(t.name, e);
       if (NEVER.test(t.name)) return false;
+      if (t.name === 'is' || t.name === 'where') return matchesAny(t.arg, e, o);
+      if (t.name === 'not') return !matchesAny(t.arg, e, o);
+      const sibs = elements(e.parent), at = place(sibs, e);
       const nth = (n) => {
         const a = t.arg.trim();
         if (a === 'odd') return n % 2 === 1;
@@ -104,17 +120,9 @@ function test(t, e, o) {
         return k === 0 ? n === b : (n - b) / k >= 0 && Number.isInteger((n - b) / k);
       };
       switch (t.name) {
-        case 'is': case 'where': return matchesAny(t.arg, e, o);
-        case 'not': return !matchesAny(t.arg, e, o);
-        case 'has': return split(t.arg, ',').some((s) => {
-          const list = complex(s.trim());
-          if (!list) return false;
-          const relative = list[0].compound.scope;
-          const scope = relative && list[1].link !== '>' ? e.parent : e;
-          return all(scope, (c) => matchComplex(list, c, { ...o, scope: e }));
-        });
-        case 'first-child': return !e.parent || at === 0;
-        case 'last-child': return !e.parent || at === sibs.length - 1;
+        case 'has': return relative(t.arg).some((list) => all(/[+~]/.test(list[1].link) ? e.parent : e, (c) => matchComplex(list, c, { ...o, scope: e })));
+        case 'first-child': return at <= 0;
+        case 'last-child': return at === sibs.length - 1;
         case 'only-child': return sibs.length <= 1;
         case 'first-of-type': return sibs.find((s) => s.tag === e.tag) === e;
         case 'last-of-type': return sibs.filter((s) => s.tag === e.tag).pop() === e;
@@ -148,14 +156,14 @@ function matchComplex(parts, e, o, i = parts.length - 1) {
   switch (parts[i].link) {
     case '>': return !!e.parent && before(e.parent);
     case '+': case '~': {
-      const sibs = elements(e.parent), at = sibs.indexOf(e);
+      const sibs = elements(e.parent), at = place(sibs, e);
       return parts[i].link === '+' ? at > 0 && before(sibs[at - 1]) : sibs.slice(0, Math.max(at, 0)).some(before);
     }
     default: { for (let p = e.parent; p; p = p.parent) if (before(p)) return true; return false; }
   }
 }
 
-const matchesAny = (source, e, o) => parse(source).some((p) => p && matchComplex(p, e, o));
+const matchesAny = (source, e, o) => (source === '&' ? e === o.self : parse(source).some((p) => p && matchComplex(p, e, o)));
 export const matches = matchesAny;
 
 /// Whether the element a selector styles is `&` itself, and the states it waits for.
@@ -175,7 +183,8 @@ export function describe(source) {
     });
   });
   walk(source, true);
-  return { subject, element, states: [...states] };
+  // Without a sibling combinator, only what is inside `&` can be meant besides itself.
+  return { subject, element, states: [...states], beside: /[+~]/.test(source) };
 }
 
 export function specificity(source) {

@@ -28,13 +28,16 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 
 ### UI kits
 
-A kit is React source, and Sheet has no browser. `sheet-kits` runs it once in the [Boa](https://github.com/boa-dev/boa) interpreter, in a child process with no files or network and with time and memory limits, and keeps what it drew as layers and settled Tailwind CSS. Designs only ever receive those layers.
+A kit is React source, and Sheet has no browser. `sheet-kits` runs it once in [QuickJS](https://github.com/quickjs-ng/quickjs) through [rquickjs](https://github.com/DelSkayn/rquickjs), and keeps what it drew as layers and settled Tailwind CSS. Designs only ever receive those layers.
+
+QuickJS is C, so it runs only in child processes, which the app starts and never shares memory with. They get no files or network, and stop at a time and a memory limit. Up to eight draw one kit together. Each component is drawn from a clean start, so the result does not depend on which process finishes first.
 
 - `js/` holds the runtime: a small React, stand-ins for the packages kits import, and the class compiler. `bun install && bun run build` there writes `src/runtime.js`, which is committed.
-- The build turns arrow functions into plain ones because Boa 0.22 loses `this` in nested arrows. Code that passes in Node can still fail in Boa, so check a change with the example below.
+- After a change to the runtime, `cargo run --release -p sheet-kits --example bundle redraw` draws the built-in kit again from the source in `data/`, without the network.
 - `cargo run -p sheet-kits --example bundle` downloads shadcn/ui and redraws `data/`. Give it a registry URL or `@name` to try another kit without saving it.
 - `cargo run -p sheet-kits --example contact <dir> [dark]` renders every component to PNG.
-- Added kits live in `ui-kits/` beside the database.
+- Added kits live in `ui-kits/` beside the database, one `.kit` file each: how it looks, then its source, both compressed.
+- A paired browser hears which kits there are on the `/library` stream and fetches each from `/kit/<id>`. `POST /kits` adds one and `POST /kit/<id>/delete` removes one, both on the desktop.
 
 ### Web version
 
@@ -42,14 +45,18 @@ A kit is React source, and Sheet has no browser. `sheet-kits` runs it once in th
 
 `apps/web` hosts the editor and routes requests to `sheet_server::web::Web` through an outbound secure WebSocket. The desktop forwards only the web API to its own random loopback port, never MCP. The marketing site is a separate Worker.
 
-- **Pairing:** `POST /pair` trades a one-time code for a token. The Worker limits attempts by IP and looks up the code digest in a short-lived Durable Object. The desktop verifies and consumes the code. The browser receives a routing prefix and bearer token. The library stores only the token's hash in `paired_browser`. Removing a browser ends its streams and refuses its edits.
+- **Pairing:** `POST /pair` trades a single-use, ten-minute code for a bearer token and a fixed seven-day deadline. The Worker rate-limits by IP and resolves the code digest. Only the desktop chooses whether that code allows cloud sync. The desktop checks expiry on requests, open streams and saves. Removing a browser ends its streams and refuses its edits. A pending removal makes the desktop reconnect on launch until the Worker acknowledges the updated roster.
 - **Visibility:** `/d/<device>/<id>` opens the editor only for a browser paired to that device. Otherwise it opens the read-only Rune view with no bearer header. Only `GET /public/<device>/<id>/{live,image}` reaches the public handlers. The desktop checks `public_design`, filters the document and checks image references independently of the UI.
-- **Library:** `GET /library` is an event stream of the design list. `GET /design/<id>/live` streams one design: the whole document first, then what changed. A worker wakes on database commits and rechecks external writers every 250 ms. A slow browser skips intermediate states, and reconnecting starts with a fresh document.
+- **Library:** `GET /library` streams the design list and appearance. Changing the desktop language wakes it without requiring a design edit. `GET /design/<id>/live` streams one design: the whole document first, then what changed. A worker wakes on database commits and rechecks external writers every 250 ms. A slow browser skips intermediate states, and reconnecting starts with a fresh document.
 - **Edits:** The page holds its designs in an in-memory SQLite database, so the editor runs unchanged. `Db::record_edits` keeps each change as a typed `sheet_db::remote::Edit`, and `apps/sheet/src/remote.rs` sends them in order to `POST /design/<id>/edit`. The desktop applies each through the same checked transactions, or refuses it with a reason, which undoes it on the page. Edits carry ids, so a resend is not applied twice.
 - **The desktop's copy is the truth.** Each state from the stream carries a `turn`, and the page shows that state with the edits it doesn't have yet applied on top.
-- **Exports** run on the desktop (`sheet_server::export`), because a page can't read its GPU back. Web pictures in them are fetched only from public addresses.
+- **Exports** use the desktop GPU when connected. Otherwise `sheet_server::export` runs on the browser's local document with Rune's CPU painter and cached images. Web pictures on the desktop are fetched only from public addresses.
 
-`apps/sheet/src/pairing.rs` owns the Pair panel. Sheet reconnects at launch if any browser is paired or any design is public. A library's random key in `web_device` authenticates the desktop to the relay. Only its SHA-256 digest appears in links. A separate Durable Object per digest holds the socket and multiplexes requests by ID. The relay does not persist design contents. Do not connect two copies of the same database: they share a key.
+`apps/sheet/src/pairing.rs` owns the Pair panel. A library's random key in `web_device` authenticates the desktop to the relay. Only its SHA-256 digest appears in links. A separate Durable Object per digest holds the socket and multiplexes requests by ID. Do not connect two copies of the same database: they share a key.
+
+`apps/web/sync.mjs` uses the device object's SQLite storage only for opted-in browsers. The authenticated desktop sends a roster at connect and whenever membership changes. Active sync records carry a token digest and expiry. `X-Sheet-Sync: 1` advertises client support, not authorization. After replay, `web/snapshot.rs` mirrors the active designs and their assets even when no browser is connected. The relay also captures authenticated streams and image responses, never public views. Offline streams return `X-Sheet-Sync: cloud` and include the saved document and ordered `cloudEdits` (base64 of the original binary `Outgoing` frames). The library list also reflects queued creates, renames, visibility changes and deletes. A 202 means the journal write committed, **not** that the desktop applied the edit. A 507 leaves the unsent edit in the page.
+
+The Worker replays journal entries over the authenticated socket, never a public HTTP replay route. The desktop checks opt-in, revocation, acceptance inside the session and a 30-day maximum age before calling `Db::apply_outgoing`. Retrying the same ID is safe. A permanent refusal holds the remaining edits for that design for recovery at `GET /design/<id>/recovery`. Once replay finishes, the Worker closes cloud streams so pages reconnect to the live desktop. See [browser workflows](workflows.md#open-sheet-in-a-browser) for limits.
 
 Run these from `apps/native` after changing the web version or Rust code it uses. Install `esbuild` and clang. Match `wasm-bindgen-cli` to `Cargo.lock`.
 
@@ -67,8 +74,10 @@ cargo run -p sheet-server --example web_assets
 cd ../web
 wrangler dev --port 8790
 # In a second terminal in apps/web:
-bun test worker.test.mjs
+bun test --timeout 12000 worker.test.mjs sync.test.mjs
 ```
+
+To exercise the full flow against that local Worker, run `SHEET_DATA_DIR="$(mktemp -d)" SHEET_LOCAL_RELAY=1 cargo run -p sheet` from `apps/native` and use `http://127.0.0.1:8790` instead of the address shown in Pair. The loopback override is a debug-only compile-time setting; never use your real library. Enable cloud sync before copying the code. Open a design, quit the app, edit in the browser, reload after **Saved to cloud**, then restart the same debug build with the same data directory.
 
 Maintainers deploy from `apps/web` with `wrangler deploy`. To test against the deployed Worker with a fresh, isolated test library, pass `--hosted` after the database path in the next command.
 

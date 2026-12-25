@@ -70,7 +70,8 @@ impl Call<'_> {
         };
         let item = kit.item(name).ok_or_else(|| missing(&kit, name))?;
         let sources = match &store { Some(store) => store.sources(id).ok(), None => sheet_kits::store::shadcn_sources().cloned() };
-        let example = sources.as_ref().and_then(|s| s.example(name)).or_else(|| sheet_kits::store::shadcn_sources()?.example(name));
+        // Another kit's code would import parts this one does not have.
+        let example = sources.as_ref().and_then(|s| s.example(name));
         Ok(json!({
             "kit": kit.id, "component": item.name, "title": item.title, "exports": item.exports, "props": props(&kit, name),
             "examples": item.examples.iter().map(|e| &e.name).collect::<Vec<_>>(), "exampleCode": example,
@@ -149,7 +150,9 @@ impl Call<'_> {
                 let (x, y) = doc.free_frame_spot(home.as_deref());
                 (left.unwrap_or(x), top.unwrap_or(y))
             });
-            let planned = sheet_kits::plan(doc, &kit, &layers, &Place { parent: home.clone(), order: doc.next_order(home.as_deref()), at }).map_err(ToolError)?;
+            let mut planned = sheet_kits::plan(doc, &kit, &layers, &Place { parent: home.clone(), order: doc.next_order(home.as_deref()), at }).map_err(ToolError)?;
+            // An axis nobody chose stays open until the measured layers find room.
+            if free { planned.unpin(left.is_none(), top.is_none()) }
             let mut named = serde_json::Map::new();
             let mut instances = Vec::new();
             for op in &planned.operations {
@@ -168,7 +171,7 @@ impl Call<'_> {
             if !instances.is_empty() { result["instances"] = instances.into() }
             let label = component.map_or_else(|| format!("Add {} components", kit.name), |c| format!("Add {c}"));
             let mut tx = Transaction::new(label, planned.operations);
-            if free && left.is_none() && top.is_none() {
+            if free && (left.is_none() || top.is_none()) {
                 crate::frame_placement::place_import(self.db, doc, &home, &mut tx, &planned.roots)?;
             }
             Ok((tx, result))

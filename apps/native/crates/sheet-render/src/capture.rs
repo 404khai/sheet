@@ -2,10 +2,15 @@
 //! back and encoded as PNG, JPG, or WebP. The same paint code draws the editor canvas, so a capture
 //! shows what the person sees.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::cell::RefCell;
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Condvar, Weak};
 
+#[cfg(not(target_arch = "wasm32"))]
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
+#[cfg(not(target_arch = "wasm32"))]
 use rune::wgpu;
 use rune::{Color, Cx, El, Runtime, el};
 use sheet_css::StyledTree;
@@ -19,8 +24,18 @@ use crate::paint::{BoxTransform, DisplayLists, Paint, content_bounds};
 use crate::text_host::color;
 use crate::{lay_out_in, page_box, page_of};
 
+#[cfg(target_arch = "wasm32")]
+#[path = "capture_web.rs"]
+mod web;
+#[cfg(target_arch = "wasm32")]
+pub use web::{SkippedImage, box_pixels, export_image_issues, review};
+#[cfg(target_arch = "wasm32")]
+use web::draw_observed;
+#[cfg(not(target_arch = "wasm32"))]
 mod preview;
+#[cfg(not(target_arch = "wasm32"))]
 pub use preview::review;
+#[cfg(not(target_arch = "wasm32"))]
 pub use preview::{AtlasPage, PagePreview, Preview, PreviewOptions, ShaderSurface, SkippedImage, export_image_issues, page_atlas, page_preview, preview};
 
 /// The largest side a capture may have, in device pixels: GPUs refuse bigger textures.
@@ -164,10 +179,14 @@ pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, Dis
     // The page's own coordinates that land at the thumbnail's top-left corner, at scale `k`.
     let region = [b[0] - ((w - b[2] * k) / 2.0) / k, b[1] - ((h - b[3] * k) / 2.0) / k, w / k, h / k];
     let stage = doc.stage_color(&None).and_then(parse_color).map(|c| color(c.resolve(sheet_css::Rgba::BLACK)));
+    #[cfg(not(target_arch = "wasm32"))]
     let gpu = gpu().ok();
+    #[cfg(not(target_arch = "wasm32"))]
     let shaders = gpu.as_deref()
         .map(|gpu| surface_stills(gpu, &doc, &styled, &layout, images, (k * ratio).clamp(0.25, 2.0), screen, Some(region)))
         .unwrap_or_default();
+    #[cfg(target_arch = "wasm32")]
+    let shaders = Frames::default();
     let scene = Scene { doc, styled, layout, lists: Mutex::new(lists), record_page: false, screen, region, background: stage.unwrap_or(Color::TRANSPARENT), shaders, images: images.clone(), markup: Vec::new() };
     let (pw, ph) = ((w * ratio).ceil() as u32, (h * ratio).ceil() as u32);
     // The scene lays out at page size and the device scale shrinks it into the thumbnail.
@@ -175,9 +194,69 @@ pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, Dis
     // An unset stage lets the card's own canvas show through in either theme.
     rt.set_transparent(true);
     let (pw, ph) = (pw.max(1), ph.max(1));
+    #[cfg(not(target_arch = "wasm32"))]
     let mut pixels = draw_pixels(gpu.as_ref(), pw, ph, &mut rt, true)?.rgba;
+    #[cfg(target_arch = "wasm32")]
+    let mut pixels = draw_cpu_pixels(&mut rt, pw, ph, true)?.rgba;
     straight_alpha(&mut pixels);
     Ok(Some(rune::Pixels::from_rgba(pw, ph, pixels)))
+}
+
+/// Renders one laid-out box and its descendants to straight-alpha pixels, without a window.
+/// `stage` is only the color a backdrop blur picks up from around the box. Returns `None` for
+/// an undrawable box, unsettled images, WARP or GPU failure.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn box_pixels(
+    doc: &Document, styled: &StyledTree, layout: &Layout, images: &crate::Images,
+    root: usize, stage: Color, env: rune::Env,
+) -> Option<rune::Pixels> {
+    let scale = env.scale;
+    let [x, y, w, h] = layout.boxes.get(root)?.rect;
+    let (pw, ph) = ((w * scale).ceil(), (h * scale).ceil());
+    if !scale.is_finite() || scale <= 0.0 || !(1.0..=4096.0).contains(&pw)
+        || !(1.0..=4096.0).contains(&ph) || pw * ph > 4_194_304.0
+    {
+        return None;
+    }
+    let media = Frames::default();
+    let paint = Paint { doc, styled, layout, images, media: &media, skip: None, scale };
+    let ((content, awaits), failed) = crate::Images::failing(|| {
+        crate::Images::awaiting(|| paint.boxed(root, [x, y], &|_| None))
+    });
+    if awaits || failed { return None; }
+    // Device pixels drawn around the box: as far as its widest backdrop blur samples.
+    let pad = (blur_reach(styled, layout, root) * scale).ceil();
+    let (dw, dh) = (pw + 2.0 * pad, ph + 2.0 * pad);
+    if dw.max(dh) > MAX_SIDE as f32 { return None; }
+    let margin = pad / scale;
+    let mut view = el().size(dw / scale, dh / scale).child(el().absolute(margin, margin).size(w, h).child(content?));
+    if pad > 0.0 { view = view.fill(stage); }
+    let mut rt = Runtime::new(view, |view, _| view.clone(), (dw / scale, dh / scale), env);
+    rt.set_transparent(true);
+    let gpu = gpu().ok()?;
+    if skip_warp(&gpu) { return None; }
+    let (pw, ph, pad) = (pw as u32, ph as u32, pad as usize);
+    let mut rgba = draw_gpu_pixels(&gpu, dw as u32, dh as u32, &mut rt)?;
+    if pad > 0 {
+        let (row, line) = (dw as usize * 4, pw as usize * 4);
+        rgba = rgba.chunks_exact(row).skip(pad).take(ph as usize).flat_map(|r| &r[pad * 4..pad * 4 + line]).copied().collect();
+    }
+    straight_alpha(&mut rgba);
+    Some(rune::Pixels::from_rgba(pw, ph, rgba))
+}
+
+/// How far outside a box the backdrop blurs in it sample, in CSS px: Rune reads 3σ + 2.
+#[cfg(not(target_arch = "wasm32"))]
+fn blur_reach(styled: &StyledTree, layout: &Layout, root: usize) -> f32 {
+    let mut reach = 0.0_f32;
+    let mut stack = vec![root];
+    while let Some(i) = stack.pop() {
+        let b = &layout.boxes[i];
+        let blur = if b.anonymous { 0.0 } else { styled.nodes[b.styled].style.backdrop_blur() };
+        if blur > 0.0 { reach = reach.max(3.0 * blur + 2.0); }
+        stack.extend(&b.children);
+    }
+    reach
 }
 
 fn straight_alpha(pixels: &mut [u8]) {
@@ -193,6 +272,7 @@ fn straight_alpha(pixels: &mut [u8]) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layout, images: &crate::Images, scale: f32, screen: Option<usize>, region: Option<[f32; 4]>) -> Frames {
     let mut out = Frames::default();
     let mut shaders = Vec::new();
@@ -262,6 +342,7 @@ fn scene_element(s: &Scene, scale: f32) -> El {
 
 // Capture threads share Rune's device and immutable pipeline cache. A thumbnail
 // worker can exit and release the last reference without a permanent global GPU.
+#[cfg(not(target_arch = "wasm32"))]
 fn gpu() -> Result<Arc<Gpu>, CaptureError> {
     static SHARED: Mutex<Weak<Gpu>> = Mutex::new(Weak::new());
     let acquire = || {
@@ -279,6 +360,7 @@ fn gpu() -> Result<Arc<Gpu>, CaptureError> {
 
 // Initialize this after readback. Queue teardown needs wgpu's thread-local lock
 // tracer, and thread locals are destroyed in reverse order of initialization.
+#[cfg(not(target_arch = "wasm32"))]
 fn retain_gpu(gpu: &Arc<Gpu>) {
     thread_local! {
         static LOCAL: RefCell<Option<Arc<Gpu>>> = const { RefCell::new(None) };
@@ -356,6 +438,7 @@ pub fn capture_play(doc: Arc<Document>, root: &str, viewport: (f32, f32), images
 }
 
 /// Captures a shader node's pixels without baking the authored CSS box or its backdrop.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn capture_surface(doc: &Document, id: &str, viewport: (f32, f32), images: &crate::Images) -> Result<Captured, CaptureError> {
     let page = crate::page_of(doc, id);
     let (styled, layout) = lay_out_in(doc, &page, viewport, images);
@@ -412,6 +495,7 @@ impl Scene {
 }
 
 /// `inspect` sees the scene and what each image drew as in the painted frame.
+#[cfg(not(target_arch = "wasm32"))]
 fn draw_observed<T>(scene: Scene, ratio: f32, format: ImageFormat, transparent: bool, inspect: impl FnOnce(&Scene, &crate::images::Painted) -> T) -> Result<(Captured, T), CaptureError> {
     draw_with(gpu(), scene, ratio, format, transparent, inspect)
 }
@@ -419,6 +503,7 @@ fn draw_observed<T>(scene: Scene, ratio: f32, format: ImageFormat, transparent: 
 /// Draws `scene` with the adapter [`gpu`] found, or on the CPU when the machine has none, the way
 /// a window without an adapter draws itself. `gpu` is a parameter so a test can hand over the
 /// answer a GPU-less machine gets without needing one.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn draw_with<T>(gpu: Result<Arc<Gpu>, CaptureError>, mut scene: Scene, ratio: f32, format: ImageFormat, transparent: bool, inspect: impl FnOnce(&Scene, &crate::images::Painted) -> T) -> Result<(Captured, T), CaptureError> {
     let (pw, ph) = scene.prepare_output(ratio)?;
     let (w, h) = (scene.region[2], scene.region[3]);
@@ -457,7 +542,11 @@ fn draw_cpu_pixels<S: 'static>(rt: &mut Runtime<S>, width: u32, height: u32, tra
     use rune_host::render::cpu_boot::{CpuPainter, Scene as CpuScene, Target};
     rt.frame(0.0);
     let core = rt.core_mut();
-    let mut painter = CpuPainter::new(rune_host::window::cpu_first::painter_threads());
+    #[cfg(not(target_arch = "wasm32"))]
+    let threads = rune_host::window::cpu_first::painter_threads();
+    #[cfg(target_arch = "wasm32")]
+    let threads = 1;
+    let mut painter = CpuPainter::new(threads);
     painter.fill_masks(&mut core.text.atlas);
     let mut scene = CpuScene::new(&core.instances, &core.text.atlas, &core.images, (width, height), core.clear_color_for([width as f32, height as f32]))
         .lcd(!transparent && core.text.atlas.lcd)
@@ -485,12 +574,17 @@ fn draw_cpu_pixels<S: 'static>(rt: &mut Runtime<S>, width: u32, height: u32, tra
 
 // Bound the combined targets, staging buffers and renderers while allowing
 // independent small screenshots to keep the GPU busy during readback.
+#[cfg(not(target_arch = "wasm32"))]
 struct DrawSlots(u32);
 
+#[cfg(not(target_arch = "wasm32"))]
 const SLOTS: u32 = 4;
+#[cfg(not(target_arch = "wasm32"))]
 static IN_USE: Mutex<u32> = Mutex::new(0);
+#[cfg(not(target_arch = "wasm32"))]
 static FREED: Condvar = Condvar::new();
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DrawSlots {
     fn acquire(width: u32, height: u32) -> Self {
         // Only the request at the front waits on the condition. A stream of
@@ -505,6 +599,7 @@ impl DrawSlots {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for DrawSlots {
     fn drop(&mut self) {
         *IN_USE.lock().unwrap_or_else(|e| e.into_inner()) -= self.0;
@@ -516,17 +611,25 @@ struct Drawn {
     rgba: Vec<u8>,
     /// The software painter left out an effect or a transform that only a GPU draws.
     approximate: bool,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     on_gpu: bool,
 }
 
+/// Whether `gpu` is WARP. Newer Windows' WARP draws shaders, but a page can crash it inside
+/// `d3d10warp.dll`, so no page is drawn on it.
+#[cfg(not(target_arch = "wasm32"))]
+fn skip_warp(gpu: &Arc<Gpu>) -> bool {
+    let warp = sheet_shaders::gpu::is_warp(gpu);
+    // Keep it for the next capture's shaders. Polling starts wgpu's thread locals, which
+    // `retain_gpu` needs first, and shows whether the device is still there.
+    if warp && gpu.device.poll(wgpu::PollType::Poll).is_ok() && !gpu.is_lost() { retain_gpu(gpu); }
+    warp
+}
+
 /// The frame's pixels from `gpu`, or painted on the CPU when there is none, it is WARP, or it was lost.
+#[cfg(not(target_arch = "wasm32"))]
 fn draw_pixels<S: 'static>(gpu: Option<&Arc<Gpu>>, width: u32, height: u32, rt: &mut Runtime<S>, transparent: bool) -> Result<Drawn, CaptureError> {
-    // Newer Windows' WARP draws shaders, but a page can crash it inside `d3d10warp.dll`.
-    if let Some(gpu) = gpu.filter(|gpu| sheet_shaders::gpu::is_warp(gpu)) {
-        // Keep it for the next capture's shaders. Polling starts wgpu's thread locals, which
-        // `retain_gpu` needs first, and shows whether the device is still there.
-        if gpu.device.poll(wgpu::PollType::Poll).is_ok() && !gpu.is_lost() { retain_gpu(gpu); }
-    } else if let Some(gpu) = gpu {
+    if let Some(gpu) = gpu.filter(|gpu| !skip_warp(gpu)) {
         if let Some(rgba) = draw_gpu_pixels(gpu, width, height, rt) { return Ok(Drawn { rgba, approximate: false, on_gpu: true }); }
         eprintln!("[sheet] the GPU was lost during a capture; drawing it on the CPU");
     }
@@ -535,6 +638,7 @@ fn draw_pixels<S: 'static>(gpu: Option<&Arc<Gpu>>, width: u32, height: u32, rt: 
 
 /// `None` when the device was lost before the pixels came back. `Offscreen::read` panics then,
 /// which ends the process in release builds, so this reads through its own staging buffer.
+#[cfg(not(target_arch = "wasm32"))]
 fn draw_gpu_pixels<S: 'static>(gpu: &Arc<Gpu>, width: u32, height: u32, rt: &mut Runtime<S>) -> Option<Vec<u8>> {
     // Resolve images and build the frame before reserving GPU capacity.
     rt.frame(0.0);
@@ -590,7 +694,11 @@ pub(crate) fn encode(rgba: &[u8], w: u32, h: u32, format: ImageFormat) -> Result
     match format {
         // Sub filter is ~2x faster than Paeth per scanline on live tiles and screenshots.
         ImageFormat::Png => return png_bytes(rgba, w, h, image::codecs::png::FilterType::Sub),
+        #[cfg(not(target_arch = "wasm32"))]
         ImageFormat::Webp => return webp_bytes(rgba, w, h, 88., 0),
+        #[cfg(target_arch = "wasm32")]
+        ImageFormat::Webp => image::codecs::webp::WebPEncoder::new_lossless(&mut out)
+            .write_image(rgba, w, h, image::ExtendedColorType::Rgba8).map_err(err)?,
         ImageFormat::Jpeg => {
             // JPG has no alpha: flatten over white, as a browser export does.
             let rgb: Vec<u8> = rgba
@@ -609,6 +717,7 @@ pub(crate) fn encode(rgba: &[u8], w: u32, h: u32, format: ImageFormat) -> Result
     Ok(out)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn webp_bytes(rgba: &[u8], w: u32, h: u32, quality: f32, method: i32) -> Result<Vec<u8>, CaptureError> {
     let mut config = webp::WebPConfig::new()
         .map_err(|_| CaptureError::Encode("Could not initialize WebP.".into()))?;
