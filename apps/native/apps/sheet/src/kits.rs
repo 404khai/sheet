@@ -50,7 +50,7 @@ pub struct Kits {
     pub item: Option<String>,
     previews: RefCell<HashMap<String, Shown>>,
     images_seen: std::cell::Cell<u64>,
-    adding: add::Adding,
+    pub adding: add::Adding,
 }
 
 /// A component laid out once, painted at whatever size its tile has.
@@ -436,7 +436,7 @@ fn browse(t: &Theme, kits: &Kits, kit: &Rc<Kit>, width: f32) -> El {
                     }
                     cells
                 },
-            ).virtual_rows_version((&kit.id, group, &query, columns, w.to_bits(), kits.images_seen.get())),
+            ).virtual_rows_version((Rc::as_ptr(kit), group, &query, columns, w.to_bits(), kits.images_seen.get())),
         );
     }
     if !any {
@@ -501,7 +501,7 @@ fn component(t: &Theme, kit: &Rc<Kit>, name: &str, width: f32) -> El {
                     }
                     cells
                 },
-            ).virtual_rows_version((&kit.id, name, &key, columns, w.to_bits())),
+            ).virtual_rows_version((Rc::as_ptr(kit), name, &key, columns, w.to_bits())),
         );
     }
     col().w_full().grow(1.0).min_h(0.0).child(head).child(hint)

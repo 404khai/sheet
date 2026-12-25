@@ -41,7 +41,7 @@ Every layer in Sheet is a real web element styled with authored CSS — there is
 
 The **UI kits** tab in the left panel holds component libraries. [shadcn/ui](https://ui.shadcn.com) is there from the start.
 
-- **Browse:** Pick a component to see every variant, size and example drawn live. Click one to add it, or drag it onto the canvas.
+- **Browse:** Pick a component to see its variants, sizes and available examples drawn live. Click one to add it, or drag it onto the canvas.
 - **Edit:** What you place is ordinary layers. Buttons, badges and other simple pieces stay linked, so you can switch their variant in the Design tab.
 - **Add a kit:** Press **+** to search shadcn's directory, or paste a registry link. Sheet reads the kit once and keeps it in your library. Components that need a browser, such as cursor effects, are left out.
 - **Remove a kit:** Press the trash button beside the kit's name, or **Remove** in the list of kits. Designs keep the components they use. shadcn/ui is built in and stays.

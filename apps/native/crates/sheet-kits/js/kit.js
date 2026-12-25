@@ -234,6 +234,7 @@ function makeAtom(type, file, name) {
   const texts = {};
   if (!slots && /^(input|textarea)$/.test(root.tag)) Object.assign(texts, { placeholder: 'Placeholder', value: '' });
   const [kept, combos] = combosOf(real);
+  if (kept.length > 1 && combos.some((c) => { const t = probe(c); return t && (t.length !== 1 || t[0].tag !== root.tag); })) return null;
   if (!slots && root.children.length === 0 && Object.keys(root.attrs).length === 0 && !root.classes.length) return null;
   const atom = {
     type, file, symbol: name, item: file.item.name, axes: kept, slot: slots === 1, texts,

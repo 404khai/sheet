@@ -33,3 +33,26 @@ fn a_component_page_shows_every_variant() {
     assert_eq!(variant.choices.iter().map(|c| c.caption.as_str()).collect::<Vec<_>>(), ["Default", "Destructive", "Outline", "Secondary", "Ghost", "Link"]);
     assert_eq!(option("icon-sm"), "Icon small");
 }
+
+#[test]
+fn undo_leaves_the_canvas_alone_while_the_add_dialog_is_up() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let kit = app.kits.kit();
+    let button = kit.item("button").expect("button");
+    place(kit.clone(), Choice { key: "button/standard".into(), caption: "Button".into(), layers: kit.standard(button) })(&mut app, None);
+    let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+    rt.frame(0.);
+    let undo = rune::KeyEvent { key: rune::Key::Command('z'), mods: rune::Mods { cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Default::default() } };
+    let placed = |s: &App| s.editor().expect("editor").doc.instances.len();
+    rt.update(|s, tx| {
+        s.kits.adding.show();
+        crate::on_key(s, &undo, tx);
+        assert_eq!(placed(s), 1);
+    });
+    rt.update(|s, tx| {
+        s.kits.adding = Default::default();
+        assert!(crate::on_key(s, &undo, tx));
+        assert_eq!(placed(s), 0, "the same key undoes once it is closed");
+    });
+}

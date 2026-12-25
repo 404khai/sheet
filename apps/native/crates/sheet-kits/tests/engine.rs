@@ -85,16 +85,27 @@ fn styles_settle_as_a_browser_would() {
     assert_eq!((at(siblings, "/0/styles/padding"), at(siblings, "/1/styles/padding")), (json!("8px"), json!("12px")));
     assert_eq!(at(r#"<div className="hover:not-focus:bg-red-500 p-1">x</div>"#, "/0/states/0/selector"), "&:hover:not(:focus)");
     assert_eq!(at(r#"<select value="Banana"><option>Apple</option><option>Banana</option></select>"#, "/0/children/0/text"), "Banana");
+    let shut = r#"<Collapsible open={false}><CollapsibleTrigger>More</CollapsibleTrigger><CollapsibleContent>Hidden</CollapsibleContent></Collapsible>"#;
+    let shown = |code: &str| Value::from(draw(&[], code)).to_string().contains("Hidden");
+    assert!(!shown(shut), "an explicit false stays closed");
+    assert!(shown(&shut.replace(" open={false}", "")), "otherwise it is drawn open");
 }
 
 fn components_link_only_when_props_say_everything() {
     let kit = engine::compile(&sources(vec![
         part("tagged", "export function Tagged({ variant = \"button\", children }: { variant?: \"button\" | \"link\" }) { const C = variant === \"link\" ? \"a\" : \"button\"; return <C className=\"p-1\">{children}</C> }"),
+        part("both", "export function Both({ size = \"sm\", tone = \"a\" }: { size?: \"sm\" | \"lg\", tone?: \"a\" | \"b\" }) { const C = size === \"lg\" && tone === \"b\" ? \"a\" : \"button\"; return <C className={size === \"lg\" ? \"p-4\" : tone === \"b\" ? \"p-2\" : \"p-1\"}>Hi</C> }"),
         part("plain", "export function Plain({ size }: { size?: \"sm\" | \"lg\" }) { return <h2 className={size === \"lg\" ? \"p-4\" : \"p-2\"}>Hi</h2> }"),
     ]), blank(), &mut |_, _| true).expect("kit");
     let atom = |name: &str| kit.item(name).and_then(|i| kit.atom_of(i));
     assert!(atom("tagged").is_none(), "one component cannot be two elements");
+    assert!(atom("both").is_none(), "not even when two props together change it");
     assert!(atom("plain").is_some());
+    let heading = part("heading", "export function Heading({ title = \"Default\", size }: { title?: string, size?: \"sm\" | \"lg\" }) { return <h2 className={size === \"lg\" ? \"p-4\" : \"p-2\"}>{title}</h2> }");
+    let drawn = |code: &str| Value::from(draw(std::slice::from_ref(&heading), code)).to_string();
+    assert!(drawn("<Heading />").contains(r#""t":"use""#), "the default look links");
+    let custom = drawn(r#"<Heading title="Custom" />"#);
+    assert!(custom.contains("Custom") && !custom.contains(r#""t":"use""#), "words no prop carries stay layers: {custom}");
     let border = kit.tokens.get("t-border");
     assert_eq!(border.and_then(|t| t.dark.as_deref()), Some("blue"), "a variable only dark mode sets is kept");
 }

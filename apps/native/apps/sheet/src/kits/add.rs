@@ -39,6 +39,18 @@ struct Job {
     result: Receiver<Result<Kit, String>>,
 }
 
+impl Adding {
+    /// Whether the dialog is up, which keeps canvas shortcuts off.
+    pub fn showing(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn show(&mut self) {
+        self.dialog = Some(Dialog { query: TextEdit::new(""), error: None });
+    }
+}
+
 impl Drop for Job {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
