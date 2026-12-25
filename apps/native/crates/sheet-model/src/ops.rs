@@ -251,6 +251,47 @@ fn comp(reason: impl Into<String>) -> ApplyError {
     ApplyError::Component { reason: reason.into() }
 }
 
+/// Layers keep the same rules at every door: `html.rs` and `jsx.rs` refuse event handlers,
+/// inline `style`, embedded documents and renderer ids, and the ops path must not let them in.
+fn check_layer_attributes<K: AsRef<str>, V>(attributes: &BTreeMap<K, V>) -> Result<(), ApplyError> {
+    for raw in attributes.keys() {
+        let key = raw.as_ref();
+        let lower = key.to_ascii_lowercase();
+        if lower == "style" {
+            return Err(comp(format!("`{key}` is not an attribute: put CSS in `styles`")));
+        }
+        if lower.starts_with("on") {
+            return Err(comp(format!("The `{key}` handler was refused: designs hold no scripts")));
+        }
+        if matches!(lower.as_str(), "srcdoc" | "dangerouslysetinnerhtml") {
+            return Err(comp(format!("`{key}` was refused: designs hold no embedded documents")));
+        }
+        if lower == "data-sheet-node" {
+            return Err(comp(format!("`{key}` is the node id, not an attribute")));
+        }
+    }
+    Ok(())
+}
+
+fn check_layer_tag(tag: &str) -> Result<(), ApplyError> {
+    let low = tag.to_ascii_lowercase();
+    if low == "style" {
+        return Err(comp("a <style> element is not a layer: put CSS in a stylesheet"));
+    }
+    if crate::html::DROPPED.contains(&low.as_str()) {
+        return Err(comp(format!("<{low}> was refused: Sheet designs hold no scripts or embedded documents")));
+    }
+    Ok(())
+}
+
+fn check_layer(node: &Node) -> Result<(), ApplyError> {
+    if let Node::Element(e) = node {
+        check_layer_tag(&e.tag)?;
+        check_layer_attributes(&e.attributes)?;
+    }
+    Ok(())
+}
+
 fn remove_subtree(doc: &mut Document, root: &str, inverse: &mut Vec<Operation>, changed: &mut HashSet<NodeId>) {
     let ids = components::subtree(doc, root);
     let removed: HashSet<NodeId> = ids.iter().cloned().collect();
@@ -363,6 +404,9 @@ impl Document {
                     inverse.push(Operation::PageSetStage { page_id: page_id.clone(), color: prev });
                 }
                 Operation::SubtreeInsert { nodes, instances } => {
+                    for node in nodes {
+                        check_layer(node)?;
+                    }
                     crate::clipboard::insert(&mut doc, nodes, instances, &mut inverse, &mut changed)?;
                 }
                 Operation::SubtreeRestore { id, previous: Some(layers) } => {
@@ -384,6 +428,7 @@ impl Document {
                     if doc.nodes.contains_key(node.id()) {
                         return Err(ApplyError::NodeExists { id: node.id().into() });
                     }
+                    check_layer(node)?;
                     if let Some(parent) = node.parent_id() {
                         if !doc.accepts_children(parent) && !restoring.contains(node.id()) {
                             return Err(ApplyError::BoundToComponent { id: parent.into() });
@@ -431,6 +476,10 @@ impl Document {
                             inverse.push(Operation::NodePatch { id: id.clone(), patch: NodePatch::Text { text: prev } });
                         }
                         (Node::Element(e), NodePatch::Element { tag, attributes, styles }) => {
+                            if let Some(tag) = tag {
+                                check_layer_tag(tag)?;
+                            }
+                            check_layer_attributes(attributes)?;
                             let prev_tag = tag.as_ref().map(|t| std::mem::replace(&mut e.tag, t.clone()));
                             let prev_attrs = merge(&mut e.attributes, attributes);
                             let prev_styles = merge(&mut e.styles, styles);
@@ -663,6 +712,7 @@ impl Document {
                         if doc.nodes.contains_key(n.id()) {
                             return Err(ApplyError::NodeExists { id: n.id().into() });
                         }
+                        check_layer(n)?;
                         if n.parent_id().is_some_and(|p| !ids.contains(p)) {
                             return Err(comp(format!("template node {} has a parent outside the template", n.id())));
                         }

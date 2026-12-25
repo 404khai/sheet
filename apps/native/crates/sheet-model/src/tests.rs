@@ -2880,3 +2880,43 @@ fn two_copies_that_apply_the_same_edit_give_nested_instances_the_same_ids() {
     assert_eq!(doc.instances["third-placeholder-instance"].root_id, "third");
     assert_eq!(doc.instances["third-placeholder-instance-2"].root_id, "third-placeholder");
 }
+
+fn layer_doc() -> Document {
+    Document::empty("d", "D", 0.0)
+}
+
+fn layer_element(id: &str, tag: &str) -> Node {
+    Node::Element(ElementNode {
+        id: id.into(), parent_id: None, order: 1.0, namespace: Namespace::Html,
+        tag: tag.into(), attributes: Default::default(), styles: Default::default(),
+    })
+}
+
+#[test]
+fn moni73_node_patch_rejects_attributes_the_import_path_drops() {
+    let doc = layer_doc()
+        .apply(&Transaction::new("insert", vec![Operation::NodeInsert { node: layer_element("a", "div") }]))
+        .expect("insert").document;
+    let mut attributes = BTreeMap::new();
+    attributes.insert("onclick".to_owned(), Some("alert(1)".to_owned()));
+    attributes.insert("style".to_owned(), Some("color:red".to_owned()));
+    let tx = Transaction::new("patch", vec![Operation::NodePatch {
+        id: "a".into(),
+        patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() },
+    }]);
+    let error = doc.apply(&tx).expect_err("node.patch refuses handler/style attributes");
+    assert!(error.to_string().contains("onclick"), "refusal names the attribute: {error}");
+    assert!(!doc.element("a").expect("a").attributes.contains_key("onclick"));
+}
+
+#[test]
+fn moni73_node_insert_rejects_script_elements() {
+    let tx = Transaction::new("script", vec![
+        Operation::NodeInsert { node: layer_element("sc", "script") },
+        Operation::NodeInsert { node: Node::Text(TextNode {
+            id: "sct".into(), parent_id: Some("sc".into()), order: 1.0, text: "alert(document.domain)".into(),
+        }) },
+    ]);
+    let error = layer_doc().apply(&tx).expect_err("node.insert refuses <script>");
+    assert!(error.to_string().contains("<script>"), "refusal names the tag: {error}");
+}
