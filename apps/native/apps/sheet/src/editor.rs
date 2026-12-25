@@ -4036,7 +4036,10 @@ impl Editor {
             "width" => r(w),
             "height" => r(h),
             "border-width" => r(self.styled.nodes[self.layout.boxes[i].styled].style.border.top.used_width()),
-            "border-radius" => r(self.styled.nodes[self.layout.boxes[i].styled].style.radius[0].resolve(w.min(h)).unwrap_or(0.0)),
+            "border-radius" => {
+                let [rx, ry] = self.styled.nodes[self.layout.boxes[i].styled].style.radius[0];
+                r(rx.resolve(w).unwrap_or(0.0).min(ry.resolve(h).unwrap_or(0.0)))
+            }
             _ => return None,
         })
     }

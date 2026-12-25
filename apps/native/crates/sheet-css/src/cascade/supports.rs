@@ -83,10 +83,10 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "color" | "background-color" | "-webkit-text-fill-color" | "fill" | "stroke" => parse_color(v).is_some(),
         "background" | "background-image" | "mask-image" | "-webkit-mask-image" => name == "background" && parse_color(v).is_some()
             || tokens::split_top(v, ',').iter().all(|s| *s == "none" || paint::parse_image(s).is_some()),
-        "background-position" | "mask-position" | "-webkit-mask-position" => tokens::split_top(v, ',').into_iter().all(|s| {
-            let words = tokens::split_ws(s);
-            (1..=4).contains(&words.len()) && words.into_iter().all(|w| matches!(w, "left" | "right" | "top" | "bottom" | "center") || size(w))
-        }),
+        "background-position" | "mask-position" | "-webkit-mask-position" => tokens::split_top(v, ',').into_iter().all(|s| paint::is_position(s, &units)),
+        "background-origin" => tokens::split_top(v, ',').into_iter().all(|s| paint::BoxArea::parse(s).is_some()),
+        "background-clip" | "-webkit-background-clip" => tokens::split_top(v, ',').into_iter().all(|s| paint::BackgroundClip::parse(s).is_some()),
+        "filter" => v == "none" || tokens::split_ws(v).into_iter().all(|f| paint::filter_op(f, &units).is_some()),
         "mix-blend-mode" => v == "normal" || paint::parse_blend(v) != paint::Blend::Normal,
         "background-blend-mode" => tokens::split_top(v, ',').into_iter()
             .all(|s| s == "normal" || paint::parse_blend(s) != paint::Blend::Normal),
@@ -129,6 +129,7 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
             }
         },
         "object-fit" => matches!(v, "contain" | "cover" | "fill" | "none" | "scale-down"),
+        "object-position" => paint::is_position(v, &units),
         "font-family" => tokens::split_top(v, ',').iter().all(|f| !f.is_empty()),
         "font-size" => style::font_size(v, 16., 16., &units).is_some_and(|n| n >= 0.),
         "font-weight" => matches!(v, "normal" | "bold" | "bolder" | "lighter") || numeric(v).is_some_and(|n| (1.0..=1000.0).contains(&n)),
@@ -171,7 +172,7 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" =>
             parse_color(v).is_some(),
         "border-top-left-radius" | "border-top-right-radius" | "border-bottom-left-radius" | "border-bottom-right-radius" =>
-            tokens::split_ws(v).into_iter().all(size),
+            tokens::split_ws(v).len() <= 2 && tokens::split_ws(v).into_iter().all(|r| !r.starts_with('-') && size(r)),
         "direction" => matches!(v, "ltr" | "rtl"),
         "unicode-bidi" => matches!(v, "normal" | "embed" | "isolate" | "bidi-override" | "isolate-override" | "plaintext"),
         "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block"

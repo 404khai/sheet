@@ -21,7 +21,8 @@ use sheet_model::{Document, Node};
 
 use crate::path::{num, rounded_path};
 use crate::capture::{CaptureError, CaptureOptions, ImageFormat, Scene, encode, scene};
-use crate::paint::{BoxTransform, corners, fitted, gradient_stops, in_paint_order};
+use crate::css_geom::{corners, linear_gradient_line, object_fit_rect};
+use crate::paint::{BoxTransform, gradient_stops, in_paint_order};
 
 /// An SVG document, with what it could not draw as vectors.
 #[derive(Clone, Debug)]
@@ -349,7 +350,7 @@ impl Writer<'_> {
                 }
                 None => {
                     if let Image::Url(src) = img {
-                        self.image(src, rect, &shape, sheet_css::style::ObjectFit::Cover);
+                        self.image(src, rect, &shape, sheet_css::style::ObjectFit::Cover, [sheet_css::Length::pct(50.0); 2]);
                     }
                 }
             }
@@ -403,11 +404,10 @@ impl Writer<'_> {
             out
         };
         match img {
-            Image::Linear { angle, stops: list, repeating } => {
+            Image::Linear { direction, stops: list, repeating } => {
                 let id = self.id("grad");
-                // CSS: 0 points up, clockwise; the line runs through the centre and reaches the corners.
-                let (dx, dy) = (angle.sin(), -angle.cos());
-                let half = (w * dx.abs() + h * dy.abs()) / 2.0;
+                let (dx, dy, line) = linear_gradient_line(*direction, w, h);
+                let half = line / 2.0;
                 let (cx, cy) = (x + w / 2.0, y + h / 2.0);
                 let spread = if *repeating { r#" spreadMethod="repeat""# } else { "" };
                 let period = period(list, half * 2.0, *repeating);
@@ -457,7 +457,7 @@ impl Writer<'_> {
                 let _ = write!(self.body, r#"<svg x="{}" y="{}" width="{}" height="{}" overflow="visible" color="{}">{}</svg>"#, num(x), num(y), num(w), num(h), paint(s.color), strip_outer_svg(&inner));
             }
             Content::Image { src } => {
-                self.image(src, rect, &rounded_path(rect, radii), s.object_fit);
+                self.image(src, rect, &rounded_path(rect, radii), s.object_fit, s.object_position);
             }
             Content::Field(run) => {
                 let pl = s.padding.left.fixed().unwrap_or(0.0) + s.border.left.used_width();
@@ -475,7 +475,7 @@ impl Writer<'_> {
     }
 
     /// An `<image>` with the decoded pixels inlined as PNG, clipped to `shape`.
-    fn image(&mut self, src: &str, [x, y, w, h]: [f32; 4], shape: &str, fit: sheet_css::style::ObjectFit) {
+    fn image(&mut self, src: &str, [x, y, w, h]: [f32; 4], shape: &str, fit: sheet_css::style::ObjectFit, pos: [sheet_css::Length; 2]) {
         let Some((px, natural)) = self.images.get(src) else {
             self.notes.push("Images that were still loading or broken were left out.".into());
             return;
@@ -486,7 +486,7 @@ impl Writer<'_> {
             return;
         };
         let clip = self.id("clip");
-        let [dx, dy, w, h] = fitted(fit, natural, w, h);
+        let [dx, dy, w, h] = object_fit_rect(fit, pos, natural, w, h);
         let (x, y) = (x + dx, y + dy);
         let _ = write!(self.defs, r#"<clipPath id="{clip}"><path d="{shape}"/></clipPath>"#);
         let _ = write!(

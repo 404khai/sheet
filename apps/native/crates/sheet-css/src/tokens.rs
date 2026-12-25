@@ -53,6 +53,28 @@ pub fn split_ws(s: &str) -> Vec<&str> {
     split_at_boundaries(s, char::is_whitespace).filter(|p| !p.is_empty()).collect()
 }
 
+/// One to four values for the four sides or corners, filled in as `margin` fills them.
+pub(crate) fn four<T: Copy>(v: &[T]) -> Option<[T; 4]> {
+    Some(match *v {
+        [a] => [a; 4],
+        [a, b] => [a, b, a, b],
+        [a, b, c] => [a, b, c, b],
+        [a, b, c, d] => [a, b, c, d],
+        _ => return None,
+    })
+}
+
+/// The horizontal and vertical radius of each corner in `10px 20px / 5px`, from the top left
+/// clockwise. Without a slash both are the same.
+pub(crate) fn corner_radii(v: &str) -> Option<[[&str; 2]; 4]> {
+    let sides = split_top(v, '/').into_iter().map(|part| four(&split_ws(part))).collect::<Option<Vec<_>>>()?;
+    match sides[..] {
+        [r] => Some(r.map(|r| [r; 2])),
+        [x, y] => Some(std::array::from_fn(|i| [x[i], y[i]])),
+        _ => None,
+    }
+}
+
 /// `name(args)` → `(name, args)`, lowercased name.
 pub fn function(s: &str) -> Option<(String, &str)> {
     let s = s.trim();

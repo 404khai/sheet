@@ -165,7 +165,7 @@ fn recorded_paint_follows_descendant_changes_with_unchanged_synthetic_roots() {
     let node = Arc::make_mut(&mut styled.nodes[styled.by_id["b"]]);
     let style = Arc::make_mut(&mut node.style);
     style.background_color = sheet_css::Rgba::rgb8(0, 255, 0);
-    style.radius = [sheet_css::length::Length::px(12.); 4];
+    style.radius = [[sheet_css::length::Length::px(12.); 2]; 4];
     let green = draw(&styled, &layout, before_style);
     assert_ne!(original.0, green.0);
     assert_eq!(green.1, 12.);
@@ -1381,7 +1381,7 @@ fn hairline_tiles_and_contained_images_repeat() {
 /// The layers one background image of `style` paints in a `w`×`h` box.
 fn painted(style: &sheet_css::ComputedStyle, w: f32, h: f32, index: usize) -> Vec<crate::paint::Layer> {
     let fx = style.effects.as_deref().expect("background layers");
-    crate::paint::background_layer(&style.background_images()[index], style, w, h, fx, index)
+    crate::paint::background_layer(&style.background_images()[index], style, w, h, crate::css_geom::fixed_padding(style), fx, index)
 }
 
 /// The computed style of one absolutely positioned 260×120 box painted from `decl`.
@@ -2451,4 +2451,872 @@ fn svg_exports_keep_inherited_color_and_stylesheet_visibility() {
     assert!(tag("<ellipse").contains(r#"visibility="hidden""#), "{svg}");
     assert!(tag("<path class").contains(r##"fill="#00ff00""##), "{svg}");
     assert_eq!(svg.matches("opacity=").count(), 1, "the root's opacity applies once: {svg}");
+}
+
+#[test]
+fn corners_shrink_together_and_follow_borders_and_shadows() {
+    use crate::css_geom::*;
+    let near = |a: Radii, b: Radii| a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-3);
+    // The side that is shortest for its corners sets the factor for all of them, even square to it.
+    let s = background_style("border-radius:40px 40px 10px 10px");
+    assert!(near(corners_elliptical(&s, 40., 40.), [[20.; 2], [20.; 2], [5.; 2], [5.; 2]]));
+    assert_eq!(corners(&s, 200., 200.), [40., 40., 10., 10.]);
+    // Percentages are of the width across and of the height down.
+    let oval = corners_elliptical(&background_style("border-radius:50% / 25%"), 200., 80.);
+    assert!(near(oval, [[100., 20.]; 4]), "{oval:?}");
+    assert_eq!(corners(&background_style("border-radius:30px 0 / 10px 20px"), 200., 200.), [10., 0., 10., 0.]);
+    assert!(near(corners_elliptical(&background_style("border-radius:9px"), 0., 0.), [[0.; 2]; 4]));
+    // Whatever the radii, neighbors fit on their side and keep their proportions.
+    for i in 0..400u32 {
+        let v = |k: u32| ((i * 37 + k * 91) % 97) as f32;
+        let (w, h) = (1. + v(1), 1. + v(2) * 2.);
+        let given: Radii = std::array::from_fn(|c| [1. + v(3 + c as u32), 1. + v(13 + c as u32)]);
+        let [tl, tr, br, bl] = fit_radii(given, w, h);
+        for (side, sum) in [(w, tl[0] + tr[0]), (h, tr[1] + br[1]), (w, br[0] + bl[0]), (h, bl[1] + tl[1])] {
+            assert!(sum <= side * 1.0001, "{given:?} in {w}×{h}: {sum}");
+        }
+        let factor = tl[0] / given[0][0];
+        assert!(factor <= 1. && near([tl, tr, br, bl], given.map(|r| r.map(|v| v * factor))), "{given:?} in {w}×{h}");
+    }
+
+    assert_eq!(inner_radii([[20., 10.], [20., 10.], [4., 4.], [0., 0.]], [2., 4., 6., 8.]), [[12., 8.], [16., 8.], [0., 0.], [0., 0.]]);
+    // Spread adds itself to a round corner and less to an almost square one.
+    let spread = shadow_spread_radii([[0.; 2], [5., 10.], [10., 20.], [40.; 2]], 10.);
+    assert!(near(spread, [[0.; 2], [13.75, 20.], [20., 30.], [50.; 2]]), "{spread:?}");
+    assert_eq!(shadow_spread_radii([[4., 12.]; 4], -6.), [[0., 6.]; 4]);
+    let mut last = 0.;
+    for r in 1..60 {
+        let grown = shadow_spread_radii([[r as f32 / 3.; 2]; 4], 10.)[0][0];
+        assert!(grown > last && grown <= r as f32 / 3. + 10. + 1e-3, "{r}: {grown}");
+        last = grown;
+    }
+
+    let s = background_style("border:2px solid red;border-left-width:6px;padding:3px 10%");
+    assert_eq!(padding_box([10., 20., 100., 50.], &s), [16., 22., 92., 46.]);
+    // Layout resolves the percentages, which are of a box around this one.
+    assert_eq!(area_box(sheet_css::paint::BoxArea::Content, [0., 0., 100., 50.], &s, [3., 40., 3., 40.]), [46., 5., 12., 40.]);
+    assert_eq!(area_insets(sheet_css::paint::BoxArea::Padding, &s, [3.; 4]), [2., 2., 2., 6.]);
+    assert_eq!(fixed_padding(&s), [3., 0., 3., 0.]);
+    assert_eq!(rounded_rect_path([1., 2., 10., 20.], [[0.; 2]; 4]), "M1 2h10v20h-10Z");
+    assert_eq!(rounded_rect_path([0., 0., 10., 20.], [[2., 3.], [0.; 2], [0.; 2], [0.; 2]]), "M2 0H10A0 0 0 0 1 10 0V20A0 0 0 0 1 10 20H0A0 0 0 0 1 0 20V3A2 3 0 0 1 2 0Z");
+}
+
+#[test]
+fn pictures_fit_and_shadows_blur_as_css_says() {
+    use crate::css_geom::*;
+    use sheet_css::style::ObjectFit as Fit;
+    let middle = [sheet_css::Length::pct(50.); 2];
+    let corner = [sheet_css::Length::px(3.), sheet_css::Length::pct(100.)];
+    for (fit, natural, pos, want) in [
+        (Fit::Fill, (10., 10.), middle, [0., 0., 100., 40.]), (Fit::Contain, (20., 20.), middle, [30., 0., 40., 40.]), (Fit::Cover, (20., 20.), middle, [0., -30., 100., 100.]),
+        (Fit::None, (20., 20.), middle, [40., 10., 20., 20.]), (Fit::ScaleDown, (20., 20.), middle, [40., 10., 20., 20.]), (Fit::ScaleDown, (80., 80.), middle, [30., 0., 40., 40.]),
+        (Fit::Contain, (20., 20.), corner, [3., 0., 40., 40.]), (Fit::Cover, (20., 20.), corner, [3., -60., 100., 100.]),
+    ] {
+        assert_eq!(object_fit_rect(fit, pos, natural, 100., 40.), want, "{fit:?} {natural:?}");
+    }
+    assert_eq!((box_shadow_sigma(8.), text_shadow_sigma(8.), filter_blur_sigma(8.), drop_shadow_sigma(8.)), (4., 4., 8., 8.));
+}
+
+#[test]
+fn dashes_fit_their_side_as_chrome_draws_them() {
+    use crate::css_geom::chrome_dash_pattern;
+    use sheet_css::style::BorderStyle::{Dashed, Dotted, Solid};
+    // Measured in Chrome.
+    for (length, width, style, want) in [
+        (50., 3., Dashed, Some((6., 2.8, 6))), (33., 8., Dashed, Some((13.2, 6.6, 2))), (20., 5., Dashed, None), (50., 4., Dotted, Some((4., 3.6667, 7))),
+        (50., 3., Solid, None), (0., 3., Dashed, None),
+    ] {
+        let got = chrome_dash_pattern(length, width, style);
+        let same = match (got, want) {
+            (Some(a), Some(b)) => (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3 && a.2 == b.2,
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        assert!(same, "{style:?} {width} on {length}: {got:?}");
+    }
+    // A pattern starts and ends on a dash.
+    for (length, width, style) in (1..60).flat_map(|l| (1..9).flat_map(move |w| [Dashed, Dotted].map(|s| (l as f32 * 7.3, w as f32, s)))) {
+        let Some((dash, gap, count)) = chrome_dash_pattern(length, width, style) else { continue };
+        assert!(dash > 0. && gap >= 0. && count > 0, "{style:?} {width} on {length}");
+        let drawn = count as f32 * dash + (count - 1) as f32 * gap;
+        assert!(count == 1 || (drawn - length).abs() < 1e-2, "{style:?} {width} on {length}: {drawn}");
+    }
+}
+
+#[test]
+fn gradient_stops_hide_what_a_renderer_mixes_differently() {
+    use crate::css_geom::{gradient_stops_exact, linear_gradient_angle, linear_gradient_line};
+    use sheet_css::Rgba;
+    use sheet_css::paint::{Image, Stops};
+    let gradient = |stops: &str| match background_style(&format!("background-image:linear-gradient({stops})")).background_images() {
+        [Image::Linear { direction, stops, .. }] => (*direction, stops.clone()),
+        other => panic!("{stops}: {other:?}"),
+    };
+    // `to top right` runs through the other two corners halfway, whatever the box.
+    let (to_corner, _) = gradient("to top right, red, blue");
+    for (w, h) in [(200f32, 100f32), (30., 170.), (64., 64.)] {
+        let (dx, dy, line) = linear_gradient_line(to_corner, w, h);
+        assert!((dx - h / w.hypot(h)).abs() < 1e-6 && (dy + w / w.hypot(h)).abs() < 1e-6, "{w}×{h}");
+        for (x, y, want) in [(0., 0., 0.5), (w, h, 0.5), (w, 0., 1.), (0., h, 0.)] {
+            let at = ((x - w / 2.) * dx + (y - h / 2.) * dy) / line + 0.5;
+            assert!((at - want).abs() < 1e-5, "{w}×{h} at {x},{y}: {at}");
+        }
+        let angle = linear_gradient_angle(to_corner, w, h);
+        assert!((angle.sin() - dx).abs() < 1e-6 && (-angle.cos() - dy).abs() < 1e-6);
+    }
+    let (right, _) = gradient("to right, red, blue");
+    assert_eq!(linear_gradient_line(right, 200., 100.), (1., 0., 200.));
+
+    // What CSS shows: channels weighed by their opacity.
+    let shown = |c: Rgba| [c.r * c.a, c.g * c.a, c.b * c.a, c.a];
+    let mixed = |a: Rgba, b: Rgba, t: f32| {
+        let mix = |x: f32, y: f32| x + (y - x) * t;
+        Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: mix(a.a, b.a) }
+    };
+    let worst = |ramp: &[(f32, Rgba)], stops: &Stops, straight: bool| {
+        (0..=2000).map(|i| i as f32 / 2000.).map(|x| {
+            let k = ramp.windows(2).position(|p| p[0].0 <= x && x <= p[1].0 && p[1].0 > p[0].0).expect("covered");
+            let ((from, a), (to, b)) = (ramp[k], ramp[k + 1]);
+            let t = (x - from) / (to - from);
+            let drawn = if straight { mixed(a, b, t) } else { a.mix(b, t, false) };
+            let want = stops.space.mix(stops.list[0].color.resolve(Rgba::BLACK), stops.list[1].color.resolve(Rgba::BLACK), x);
+            shown(drawn).into_iter().zip(shown(want)).fold(0f32, |most, (x, y)| most.max((x - y).abs()))
+        }).fold(0f32, f32::max)
+    };
+    let half_step = 0.5 / 255. + 2e-5;
+    for from in ["#ffffffff", "#000000ff", "#ff000080", "#00ff0001", "#0000ff02", "#12345600"] {
+        for to in ["#000000ff", "#ffffff01", "#00ffff40", "#ffffff00", "#fefefeff"] {
+            let (_, stops) = gradient(&format!("{from}, {to}"));
+            let ramp = gradient_stops_exact(&stops, Rgba::BLACK, 100., true, None);
+            assert!(ramp.len() <= 24, "{from} to {to}: {} pieces", ramp.len() - 1);
+            let off = worst(&ramp, &stops, true);
+            assert!(off <= half_step, "{from} to {to}: off by {} steps", off * 255.);
+            assert_eq!(gradient_stops_exact(&stops, Rgba::BLACK, 100., false, None).len(), 2, "nothing to add for {from} to {to}");
+        }
+    }
+    // A clear end takes the color it fades into, to the bit, and needs no more stops.
+    let (_, fade) = gradient("#3366cc, transparent");
+    let ramp = gradient_stops_exact(&fade, Rgba::BLACK, 100., true, None);
+    assert_eq!(ramp.len(), 2);
+    assert_eq!((ramp[1].1.r, ramp[1].1.g, ramp[1].1.b, ramp[1].1.a), (ramp[0].1.r, ramp[0].1.g, ramp[0].1.b, 0.));
+    // Between two colors it is one stop of each.
+    let (_, dip) = gradient("red, transparent, blue");
+    let ramp = gradient_stops_exact(&dip, Rgba::BLACK, 100., true, None);
+    assert_eq!(ramp.iter().map(|(at, c)| (*at, c.r, c.b, c.a)).collect::<Vec<_>>(), [(0., 1., 0., 1.), (0.5, 1., 0., 0.), (0.5, 0., 1., 0.), (1., 0., 1., 1.)]);
+
+    // Colors mixed in another space bend, and get as many stops as they are allowed.
+    for space in ["in oklch", "in oklab", "in hsl longer hue"] {
+        let (_, stops) = gradient(&format!("{space}, #f00, #00ff0080"));
+        for straight in [false, true] {
+            let off = worst(&gradient_stops_exact(&stops, Rgba::BLACK, 100., straight, None), &stops, straight);
+            assert!(off <= 1.5 / 255., "{space}: off by {} steps", off * 255.);
+        }
+        assert!(gradient_stops_exact(&stops, Rgba::BLACK, 100., false, Some(16)).len() <= 16);
+    }
+}
+
+#[test]
+fn stops_past_the_line_are_cut_or_stretch_it() {
+    use crate::css_geom::{cut_stops, line_around_stops, stops_within_line};
+    use sheet_css::Rgba;
+    let gray = |v: f32| Rgba { r: v, g: v, b: v, a: 1. };
+    let seen = |ramp: &[(f32, Rgba)]| ramp.iter().map(|(at, c)| ((at * 100.).round() as i32, (c.r * 100.).round() as i32)).collect::<Vec<_>>();
+    let ramp = vec![(-0.5, gray(0.)), (1.5, gray(1.))];
+    assert_eq!(seen(&stops_within_line(ramp.clone())), [(0, 25), (100, 75)]);
+    let (lo, hi, along) = line_around_stops(&ramp);
+    assert_eq!((lo, hi, seen(&along)), (-0.5, 1.5, vec![(0, 0), (100, 100)]));
+    // Inside the line there is nothing to do.
+    let inside = vec![(0.2, gray(0.)), (0.8, gray(1.))];
+    assert_eq!(seen(&stops_within_line(inside.clone())), [(20, 0), (80, 100)]);
+    let (lo, hi, along) = line_around_stops(&inside);
+    assert_eq!((lo, hi, seen(&along)), (0., 1., vec![(20, 0), (80, 100)]));
+    // Rune's limit counts the stops in sight, not the ones before them.
+    let early: String = (0..18).map(|i| format!("#f00 {}%, ", (i - 18) * 5)).collect();
+    let style = background_style(&format!("background-image:linear-gradient({early}#0f0 50%, #00f 100%)"));
+    let [sheet_css::paint::Image::Linear { stops, .. }] = style.background_images() else { panic!("one gradient") };
+    let ramp = crate::paint::gradient_stops(stops, Rgba::BLACK, 100.);
+    assert_eq!(ramp.last().map(|(at, c)| (*at, c.r, c.b)), Some((1., 0., 1.)));
+    // All on one side leaves the nearest color, and a hard stop on the edge the color on its inside.
+    assert_eq!(seen(&stops_within_line(vec![(1.2, gray(0.3)), (1.4, gray(1.))])), [(100, 30)]);
+    assert_eq!(seen(&cut_stops(&[(0., gray(0.)), (0.5, gray(0.)), (0.5, gray(1.)), (1., gray(1.))], 0.5, 1.)), [(50, 100), (100, 100)]);
+}
+
+const HALVES: &str = "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2740%27 height=%2720%27%3E%3Crect width=%2720%27 height=%2720%27 fill=%27%23f00%27/%3E%3Crect x=%2720%27 width=%2720%27 height=%2720%27 fill=%27%2300f%27/%3E%3C/svg%3E";
+
+#[test]
+fn borders_draw_over_every_kind_of_background() {
+    let boxed = |css: &str, inside: &str| format!("<div style='width:40px;height:40px;box-sizing:border-box;border:6px solid #0f0;{css}'>{inside}</div>");
+    let kid = "<div style='width:60px;height:60px;margin:-10px;background:#00f'></div>";
+    let tiles = [
+        boxed("background:linear-gradient(#f00,#f00)", ""),
+        boxed(&format!("background-image:url(&quot;{HALVES}&quot;);background-size:100% 100%"), ""),
+        boxed("background:radial-gradient(#f00,#f00);border-radius:8px", ""),
+        boxed("background:#f00", ""),
+        // Halfway see-through, over the gradient that goes on below it.
+        boxed("background:linear-gradient(#f00,#f00);border-color:#0000ff80", ""),
+        boxed("background:linear-gradient(#f00,#f00);border-right-color:#ff0", ""),
+        boxed("background:linear-gradient(#f00,#f00);overflow:hidden", kid),
+        boxed("background:linear-gradient(#f00,#f00);border-right-color:#ff0;overflow:hidden", kid),
+        format!("<img src=\"{HALVES}\" style='width:40px;height:40px;box-sizing:border-box;border:6px solid #0f0;padding:4px;background:#ff0;object-fit:fill'>"),
+        // Dashes from corner to corner, with the background between them.
+        boxed("background:#f00;border-style:dashed", ""),
+        // See-through dashes are no darker where two sides cross.
+        boxed("border:6px dashed #0000ff80", ""),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let (red, green, blue, yellow) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]);
+    for (tile, x, y, want) in [
+        (0, 3, 20, green), (0, 20, 37, green), (0, 20, 20, red), (1, 20, 2, green), (1, 3, 20, green), (1, 10, 20, red), (1, 30, 20, blue),
+        (2, 3, 20, green), (2, 20, 3, green), (2, 20, 20, red), (3, 3, 20, green), (3, 20, 20, red),
+        (4, 3, 20, [127, 0, 128]), (4, 20, 20, red), (5, 3, 20, green), (5, 37, 20, yellow), (5, 20, 20, red),
+        (6, 3, 20, green), (6, 37, 20, green), (6, 20, 3, green), (6, 20, 20, blue), (7, 3, 20, green), (7, 37, 20, yellow), (7, 20, 20, blue),
+        (8, 3, 20, green), (8, 8, 20, yellow), (8, 12, 20, red), (8, 28, 20, blue),
+        (9, 3, 3, green), (9, 10, 3, green), (9, 13, 3, red), (9, 37, 37, green), (9, 20, 20, red),
+        (10, 3, 3, [127, 127, 255]), (10, 10, 3, [127, 127, 255]), (10, 37, 37, [127, 127, 255]), (10, 20, 20, [255; 3]),
+    ] {
+        assert!(near(&at(tile, x, y), want), "tile {tile} at {x},{y}: {:?}", at(tile, x, y));
+    }
+}
+
+#[test]
+fn backgrounds_and_pictures_start_where_css_puts_them() {
+    let picture = |css: &str| format!("<img src=\"{HALVES}\" style='display:block;width:40px;height:40px;{css}'>");
+    let tiles = [
+        // The first color ends at the inner edge of the border, not below it.
+        "<div style='width:40px;height:40px;box-sizing:border-box;border-left:20px solid transparent;background:linear-gradient(90deg,#f00 50%,#00f 50%) no-repeat'></div>".to_owned(),
+        "<div style='width:40px;height:40px;box-sizing:border-box;border-left:20px solid transparent;background:linear-gradient(90deg,#f00 50%,#00f 50%) border-box'></div>".to_owned(),
+        // The color ends where the lowest layer does.
+        "<div style='width:40px;height:40px;box-sizing:border-box;padding:10px;background:linear-gradient(#f00,#f00) content-box #00f'></div>".to_owned(),
+        // Halfway along `to top right` lies on the other two corners.
+        "<div style='width:40px;height:10px;background:linear-gradient(to top right,#f00 50%,#00f 50%)'></div>".to_owned(),
+        picture("object-fit:none;object-position:right bottom"),
+        picture("object-fit:contain;object-position:left top"),
+        picture("object-fit:cover;object-position:100% 0"),
+        picture("object-fit:cover"),
+        picture("object-fit:none;object-position:-10px 5px"),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let (red, blue, white) = ([255, 0, 0], [0, 0, 255], [255; 3]);
+    for (tile, x, y, want) in [
+        (0, 10, 20, white), (0, 25, 20, red), (0, 35, 20, blue), (1, 10, 20, red), (1, 25, 20, blue), (2, 5, 20, white), (2, 20, 20, red), (2, 20, 35, white),
+        // The line between the colors falls from the top left to the bottom right corner.
+        (3, 10, 1, blue), (3, 10, 5, red), (3, 30, 5, blue), (3, 30, 9, red),
+        (4, 10, 10, white), (4, 10, 30, red), (4, 30, 30, blue), (5, 10, 10, red), (5, 30, 10, blue), (5, 10, 30, white),
+        (6, 5, 20, blue), (6, 35, 20, blue), (7, 10, 20, red), (7, 30, 20, blue), (8, 5, 10, red), (8, 15, 10, blue), (8, 35, 10, white), (8, 5, 2, white), (8, 5, 30, white),
+    ] {
+        assert!(near(&at(tile, x, y), want), "tile {tile} at {x},{y}: {:?}", at(tile, x, y));
+    }
+}
+
+#[test]
+fn corners_too_large_for_their_box_shrink_together() {
+    let Some(at) = tiles_or_skip(&[
+        "<div style='width:40px;height:40px;background:#f00;border-radius:40px 40px 10px 10px'></div>",
+        "<div style='width:40px;height:40px;background:#f00;border-radius:20px 20px 5px 5px'></div>",
+        "<div style='width:40px;height:40px;background:#f00;border-radius:20px 20px 10px 10px'></div>",
+    ]) else { return };
+    let same = |a: usize, b: usize| (0..40).flat_map(|y| (0..40).map(move |x| (x, y))).all(|(x, y)| at(a, x, y) == at(b, x, y));
+    assert!(same(0, 1), "the bottom corners halve with the top ones");
+    assert!(!same(0, 2), "the bottom corners keep a size that fits by itself");
+}
+
+#[test]
+fn shadows_blur_by_half_their_length_and_filters_by_all_of_it() {
+    let cut = |css: &str, inside: &str| format!("<div style='width:40px;height:40px;position:relative;overflow:hidden'><div style='position:absolute;left:-40px;width:120px;{css}'>{inside}</div></div>");
+    let letters = "position:absolute;left:52px;top:0;margin:0;font:700 18px/18px Inter";
+    let tiles = [
+        cut("top:-60px;height:80px;box-shadow:0 0 10px #f0f", ""),
+        cut("top:-60px;height:80px;background:#f0f;filter:blur(5px)", ""),
+        cut("top:-160px;height:80px;background:#f0f;filter:drop-shadow(0 100px 5px #f0f)", ""),
+        cut("top:0;height:40px", &format!("<p style='{letters};color:#f0f;text-shadow:0 20px 6px #f0f'>H</p>")),
+        cut("top:0;height:40px", &format!("<p style='{letters};color:#f0f;filter:drop-shadow(0 20px 3px #f0f)'>H</p>")),
+        cut("top:0;height:40px", &format!("<p style='{letters};color:#f0f;filter:drop-shadow(0 20px 6px #f0f)'>H</p>")),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let dark = |tile: usize, x: u32, y: u32| 1. - f32::from(at(tile, x, y)[1]) / 255.;
+    for tile in 0..3 {
+        // One standard deviation past the lower edge of a wide block, 16% of its shadow is left.
+        let left = 0.1587;
+        let y = (20..39).find(|&y| dark(tile, 20, y) <= left).expect("it fades");
+        let (above, below) = (dark(tile, 20, y - 1), dark(tile, 20, y));
+        let sigma = y as f32 - 0.5 + (above - left) / (above - below) - 20.;
+        assert!((sigma - 5.).abs() < 0.5, "tile {tile}: {sigma}");
+    }
+    // Letters cast the same shadow either way, once their blurs name the same deviation.
+    let apart = |a: usize, b: usize| (0..40).flat_map(|y| (0..40).map(move |x| (x, y))).map(|(x, y)| (dark(a, x, y) - dark(b, x, y)).abs()).fold(0f32, f32::max);
+    assert!((0..40).any(|x| dark(3, x, 29) > 0.2), "the shadow is there");
+    assert!(apart(3, 4) < 0.05, "{}", apart(3, 4));
+    assert!(apart(3, 5) > 0.1, "{}", apart(3, 5));
+}
+
+#[test]
+fn filters_draw_in_order_and_shadows_fall_from_any_box() {
+    let Some(at) = tiles_or_skip(&[
+        "<div style='position:absolute;left:4px;top:4px;width:16px;height:16px;background:#f00;filter:drop-shadow(16px 16px 0 #00f)'></div>",
+        // The color steps reach only the shadows cast before them.
+        "<div style='position:absolute;left:4px;top:4px;width:16px;height:16px;background:#f00;filter:drop-shadow(16px 16px 0 #00f) invert(1)'></div>",
+        "<div style='position:absolute;left:4px;top:4px;width:16px;height:16px;background:#f00;filter:invert(1) drop-shadow(16px 16px 0 #00f)'></div>",
+        // A second shadow falls from the first one too.
+        "<div style='position:absolute;left:2px;top:2px;width:10px;height:10px;background:#f00;filter:drop-shadow(12px 0 0 #00f) drop-shadow(0 12px 0 #0f0)'></div>",
+        // A box with nothing in it casts nothing; its child does.
+        "<div style='position:absolute;inset:0;filter:drop-shadow(16px 16px 0 #00f)'><div style='width:16px;height:16px;background:#f00'></div></div>",
+        "<div style='position:absolute;left:4px;top:4px;width:16px;height:16px;background:#f00;filter:brightness(.5) drop-shadow(16px 16px 0 #00f)'></div>",
+        "<div style='position:absolute;left:4px;top:4px;width:16px;height:16px;background:#f00;filter:drop-shadow(16px 16px 0 #00f) brightness(.5)'></div>",
+        // Brightness darkens every shadow cast before it, and none cast after.
+        "<div style='position:absolute;left:2px;top:2px;width:10px;height:10px;background:#f00;filter:drop-shadow(12px 0 #00f) drop-shadow(0 12px #0f0) brightness(.5)'></div>",
+        "<div style='position:absolute;left:2px;top:2px;width:10px;height:10px;background:#f00;filter:drop-shadow(12px 0 #00f) brightness(.5) drop-shadow(0 12px #0f0)'></div>",
+    ]) else { return };
+    let (red, green, blue, white) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255; 3]);
+    let (cyan, yellow) = ([0, 255, 255], [255, 255, 0]);
+    for (tile, x, y, want) in [
+        (0, 10, 10, red), (0, 30, 30, blue), (0, 30, 10, white), (1, 10, 10, cyan), (1, 30, 30, yellow), (2, 10, 10, cyan), (2, 30, 30, blue),
+        (3, 6, 6, red), (3, 18, 6, blue), (3, 6, 18, green), (3, 18, 18, green), (3, 30, 6, white), (4, 8, 8, red), (4, 24, 24, blue), (4, 36, 36, white),
+        (5, 10, 10, [128, 0, 0]), (5, 30, 30, blue), (6, 10, 10, [128, 0, 0]), (6, 30, 30, [0, 0, 128]),
+        (7, 6, 6, [128, 0, 0]), (7, 18, 6, [0, 0, 128]), (7, 6, 18, [0, 128, 0]), (7, 18, 18, [0, 128, 0]), (7, 30, 6, white),
+        (8, 6, 6, [128, 0, 0]), (8, 18, 6, [0, 0, 128]), (8, 6, 18, green), (8, 18, 18, green),
+    ] {
+        assert!(near(&at(tile, x, y), want), "tile {tile} at {x},{y}: {:?}", at(tile, x, y));
+    }
+}
+
+#[test]
+fn percentages_of_padding_move_pictures_and_backgrounds() {
+    let boxed = |css: &str| format!("<div style='width:20px;height:20px;padding:25%;{css}'></div>");
+    let tiles = [
+        format!("<img src=\"{HALVES}\" style='display:block;width:40px;height:40px;box-sizing:border-box;padding:25%;object-fit:fill'>"),
+        format!("<img src=\"{HALVES}\" style='display:block;width:40px;height:40px;box-sizing:border-box;padding:0 0 0 50%;object-fit:none;object-position:right top'>"),
+        boxed("background:linear-gradient(#f00,#f00) content-box #00f"),
+        boxed("background:linear-gradient(90deg,#f00 50%,#00f 50%) no-repeat;background-origin:content-box"),
+        boxed(&format!("background:url(&quot;{HALVES}&quot;) no-repeat;background-size:100% 100%;background-origin:content-box")),
+        boxed("background-color:#0f0;background-image:linear-gradient(#ff0,#ff0);background-blend-mode:multiply;background-clip:content-box"),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let (red, green, blue, white) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255; 3]);
+    for (tile, x, y, want) in [
+        (0, 5, 20, white), (0, 35, 20, white), (0, 20, 5, white), (0, 15, 20, red), (0, 25, 20, blue),
+        // The right half of the picture is all that fits.
+        (1, 15, 10, white), (1, 22, 10, blue), (1, 37, 10, blue), (1, 30, 30, white),
+        (2, 5, 20, white), (2, 20, 5, white), (2, 12, 12, red), (2, 27, 27, red), (2, 35, 20, white),
+        (3, 5, 20, white), (3, 15, 20, red), (3, 25, 20, blue), (3, 35, 20, white),
+        (4, 5, 20, white), (4, 15, 20, red), (4, 25, 20, blue), (4, 35, 20, white),
+        (5, 5, 20, white), (5, 20, 20, green), (5, 20, 35, white),
+    ] {
+        assert!(near(&at(tile, x, y), want), "tile {tile} at {x},{y}: {:?}", at(tile, x, y));
+    }
+}
+
+#[test]
+fn a_shadow_spreads_almost_square_corners_by_less() {
+    let boxed = |css: &str| format!("<div style='position:absolute;left:10px;top:10px;width:20px;height:20px;border-radius:2px;{css}'></div>");
+    let tiles = [
+        boxed("background:#00f;box-shadow:0 0 0 10px #f00"),
+        // Nothing shows through a box without a fill, or through one that is half clear.
+        boxed("box-shadow:0 0 0 10px #f00"),
+        boxed("background:rgba(0,0,255,.5);box-shadow:0 0 0 10px #f00"),
+        boxed("box-shadow:4px 0 0 6px #f00"),
+        boxed("background:#00f;opacity:.5;box-shadow:0 0 0 10px #f00"),
+        boxed("background:#00f;box-shadow:0 0 1px 9px #f00"),
+        // The first of two lies on top.
+        boxed("background:#00f;box-shadow:0 0 0 5px #0f0, 0 0 0 10px #f00"),
+        boxed("background:#00f;border:3px solid #0f0;box-sizing:border-box;box-shadow:0 0 0 10px #f00"),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let (red, green, blue, white) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255; 3]);
+    // The corner is 2 + 10 × (1 - .8³) = 6.88 round, which passes between these two pixels. One 12
+    // round leaves both white.
+    for tile in [0, 1, 2, 6, 7] {
+        assert!(near(&at(tile, 1, 1), white) && near(&at(tile, 38, 1), white), "tile {tile}: {:?}", at(tile, 1, 1));
+        assert!(near(&at(tile, 2, 2), red) && near(&at(tile, 37, 2), red) && near(&at(tile, 37, 37), red) && near(&at(tile, 2, 37), red), "tile {tile}: {:?}", at(tile, 2, 2));
+    }
+    for (tile, x, y, want) in [
+        (0, 20, 5, red), (0, 20, 20, blue), (1, 20, 20, white), (1, 12, 12, white), (1, 20, 5, red), (2, 20, 20, [127, 127, 255]), (2, 5, 20, red),
+        (3, 20, 20, white), (3, 5, 20, white), (3, 9, 20, red), (3, 36, 20, red), (3, 20, 5, red), (3, 20, 2, white),
+        (4, 20, 20, [127, 127, 255]), (4, 5, 20, [255, 127, 127]), (5, 20, 20, blue), (5, 5, 20, red), (6, 7, 20, green), (6, 2, 20, red), (6, 20, 20, blue),
+        (7, 11, 20, green), (7, 5, 20, red), (7, 20, 20, blue),
+    ] {
+        assert!(near(&at(tile, x, y), want), "tile {tile} at {x},{y}: {:?}", at(tile, x, y));
+    }
+}
+
+#[test]
+fn corners_rounder_than_half_their_box_and_ellipses_draw_whole() {
+    let kid = "<div style='width:60px;height:60px;margin:-10px;background:#00f'></div>";
+    let round = "border-radius:32px 0 0 0";
+    let boxed = |css: &str, inside: &str| format!("<div style='width:40px;height:40px;box-sizing:border-box;{css}'>{inside}</div>");
+    let tiles = [
+        boxed(&format!("{round};background:#00f"), ""),
+        boxed(&format!("{round};background:linear-gradient(#00f,#00f)"), ""),
+        boxed(&format!("{round};background:url(&quot;{HALVES}&quot;) -100px 0/400% 100%"), ""),
+        // None of the red shows along the edge.
+        boxed(&format!("{round};background:#f00;overflow:hidden"), kid),
+        boxed(&format!("{round};background:#00f;border:4px solid #00f"), ""),
+        boxed(&format!("{round};background:#00f;overflow:hidden;border:4px solid #00f"), kid),
+        boxed(&format!("{round};background:#00f;box-shadow:inset 0 0 0 4px #00f"), ""),
+        boxed("height:20px;border-radius:50%;background:#00f", ""),
+        boxed("height:20px;border-radius:20px / 10px;overflow:hidden", kid),
+        boxed("height:20px;border-radius:50%;background:#00f;color:#00f;font:10px/20px Inter;text-align:center", "ab"),
+        boxed("border-radius:0 32px 0 0;background:#00f", ""),
+        boxed("border-radius:0 0 32px 0;background:#00f", ""),
+        boxed("border-radius:0 0 0 32px;background:#00f", ""),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let (blue, white) = ([0, 0, 255], [255; 3]);
+    // How much of a pixel the top left corner with this middle and these radii covers.
+    let covered = |[cx, cy]: [f32; 2], [rx, ry]: [f32; 2], x: u32, y: u32| {
+        let points = (0..16).flat_map(|i| (0..16).map(move |j| [x as f32 + (i as f32 + 0.5) / 16., y as f32 + (j as f32 + 0.5) / 16.]));
+        points.filter(|[px, py]| *px >= cx || *py >= cy || ((px - cx) / rx).hypot((py - cy) / ry) <= 1.).count() as f32 / 256.
+    };
+    for tile in 0..10 {
+        let radii = if tile < 7 { [32.; 2] } else { [20., 10.] };
+        for (x, y) in (0..radii[1] as u32).flat_map(|y| (0..radii[0] as u32).map(move |x| (x, y))) {
+            let (drawn, want) = (1. - f32::from(at(tile, x, y)[0]) / 255., covered(radii, radii, x, y));
+            assert!((drawn - want).abs() < 0.12, "tile {tile} at {x},{y} covers {drawn}, not {want}");
+        }
+    }
+    for tile in 0..7 {
+        assert!(near(&at(tile, 7, 7), white) && near(&at(tile, 11, 11), blue) && near(&at(tile, 1, 34), blue) && near(&at(tile, 38, 1), blue) && near(&at(tile, 38, 38), blue), "tile {tile}: {:?}", at(tile, 7, 7));
+    }
+    for (x, y) in (0..40).flat_map(|y| (0..40).map(move |x| (x, y))) {
+        let first = at(0, x, y).0;
+        for (tile, x, y) in [(10, 39 - x, y), (11, 39 - x, 39 - y), (12, x, 39 - y)] {
+            assert!(near(&at(tile, x, y), [first[0], first[1], first[2]]), "tile {tile} at {x},{y}: {:?}, not {first:?}", at(tile, x, y));
+        }
+    }
+    for tile in 7..10 {
+        assert!(near(&at(tile, 3, 3), white) && near(&at(tile, 36, 16), white) && near(&at(tile, 20, 1), blue) && near(&at(tile, 1, 10), blue), "tile {tile}: {:?}", at(tile, 3, 3));
+    }
+}
+
+#[test]
+fn barely_elliptical_corners_look_like_round_ones() {
+    let kid = "<div style='width:60px;height:60px;margin:-10px;background:linear-gradient(#0f0,#00f)'></div>";
+    let looks = [
+        ("background:#00f", ""),
+        ("background:#00f;border:4px solid #0f0", ""),
+        ("border:4px solid rgba(255,0,0,.5)", ""),
+        ("background:#00f;border:4px solid #0f0;overflow:hidden", kid),
+        ("background:linear-gradient(#0f0,#00f)", ""),
+        ("overflow:hidden", kid),
+        ("background:#fff;box-shadow:inset 3px 2px 0 1px #f00", ""),
+        ("background:#fff;box-shadow:inset 3px 2px 6px 1px #f00", ""),
+        ("background:#fff;border:3px solid #00f;box-shadow:inset 0 0 8px 2px #f00", ""),
+        ("background:#00f;box-shadow:2px 2px 6px #f00", ""),
+        ("box-shadow:2px 2px 6px #f00", ""),
+        ("box-shadow:0 0 0 2px #f00", ""),
+        ("background:#00f;outline:2px solid #f00;outline-offset:1px", ""),
+        ("background:#00f;filter:brightness(.5);box-shadow:2px 2px 6px #f00", ""),
+        ("background:#00f;opacity:.5;border:4px solid #0f0;box-shadow:2px 2px 6px #f00", ""),
+    ];
+    let boxed = |radius: &str, (css, inside): (&str, &str)| format!("<div style='width:40px;height:40px;overflow:hidden'><div style='position:absolute;left:5px;top:5px;width:30px;height:30px;box-sizing:border-box;border-radius:{radius};{css}'>{inside}</div></div>");
+    let tiles: Vec<_> = looks.iter().flat_map(|look| ["10px", "10px / 10.05px"].map(|radius| boxed(radius, *look))).collect();
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    for (i, (css, _)) in looks.iter().enumerate() {
+        for (x, y) in (0..40).flat_map(|y| (0..40).map(move |x| (x, y))) {
+            let (round, ellipse) = (at(i * 2, x, y), at(i * 2 + 1, x, y));
+            assert!(round.0.iter().zip(ellipse.0).all(|(a, b)| a.abs_diff(b) <= 16), "{css} at {x},{y}: {round:?} and {ellipse:?}");
+        }
+    }
+}
+
+#[test]
+fn blur_before_brightness_brightens_the_blurred_edge() {
+    let half = "<div style='position:absolute;left:0;top:0;width:20px;height:40px;background:#000'></div><div style='position:absolute;left:20px;top:0;width:20px;height:40px;background:#fff'></div>";
+    let tiles = [
+        format!("<div style='width:40px;height:40px;overflow:hidden;filter:blur(4px) brightness(2)'>{half}</div>"),
+        format!("<div style='width:40px;height:40px;overflow:hidden;filter:brightness(2) blur(4px)'>{half}</div>"),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let blur_then_bright = at(0, 20, 20).0[0];
+    let bright_then_blur = at(1, 20, 20).0[0];
+    assert!(blur_then_bright >= 220, "blur(4px) brightness(2) must brighten the 50% blurred seam toward white, got {blur_then_bright}");
+    assert!(bright_then_blur <= 160, "brightness(2) blur(4px) clamps before blurring, got {bright_then_blur}");
+}
+
+#[test]
+fn blended_background_cache_tracks_color_clip_with_trailing_none() {
+    let tiles = [
+        "<div style='width:40px;height:40px;box-sizing:border-box;padding:10px;background-color:#ff0000;background-image:linear-gradient(transparent,transparent);background-clip:border-box,content-box;background-blend-mode:multiply'></div>",
+        "<div style='width:40px;height:40px;box-sizing:border-box;padding:10px;background-color:#ff0000;background-image:linear-gradient(transparent,transparent),none;background-clip:border-box,content-box;background-blend-mode:multiply'></div>",
+    ];
+    let Some(at) = tiles_or_skip(&tiles) else { return };
+    assert!(near(&at(0, 4, 4), [255, 0, 0]), "single-layer clip keeps border-box red in padding: {:?}", at(0, 4, 4));
+    assert!(near(&at(1, 4, 4), [255, 255, 255]), "trailing none selects content-box clip, leaving padding white: {:?}", at(1, 4, 4));
+    assert!(near(&at(1, 20, 20), [255, 0, 0]), "content box stays red: {:?}", at(1, 20, 20));
+}
+
+#[test]
+fn blended_backgrounds_end_at_the_inner_corners_of_their_boxes() {
+    let boxed = |css: &str| format!("<div style='width:40px;height:40px;box-sizing:border-box;{css}'></div>");
+    let circle = "padding:8px;border-radius:20px;background:linear-gradient(red, red) content-box white;background-blend-mode";
+    let looks = [
+        circle.to_owned(),
+        // The color ends there too, and so do corners that aren't round.
+        "padding:8px;border-radius:20px;background:linear-gradient(transparent,transparent), #f00 content-box;background-blend-mode".to_owned(),
+        "padding:4px 8px;border-radius:20px 8px 20px 0 / 12px 20px 16px 0;background:linear-gradient(red,red) content-box, #ff0 border-box;background-blend-mode".to_owned(),
+        "border:8px dashed transparent;border-radius:20px;background:linear-gradient(red,red) padding-box, #ff0 padding-box;background-blend-mode".to_owned(),
+        // Nothing but the corners differs from the first.
+        circle.replace("border-radius:20px", "border-radius:0"),
+        circle.replace("border-radius:20px", "border-radius:20px 0"),
+        // Nothing but the corners of the image, and then of the color, differs in each of these pairs.
+        "padding:8px;border-radius:20px;background:linear-gradient(red,red) content-box, #ff0;background-blend-mode".to_owned(),
+        "padding:8px;border-radius:0;background:linear-gradient(red,red) content-box, #ff0;background-blend-mode".to_owned(),
+        "padding:8px;border-radius:0;background:linear-gradient(transparent,transparent), #f00 content-box;background-blend-mode".to_owned(),
+    ];
+    let tiles: Vec<_> = looks.iter().flat_map(|look| ["multiply", "normal"].map(|mode| boxed(&format!("{look}:{mode}")))).collect();
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let (red, white) = ([255, 0, 0], [255; 3]);
+    for (look, corner) in [(0, white), (1, white), (3, white), (4, red), (5, white), (6, [255, 255, 0]), (7, red), (8, red)] {
+        assert!(near(&at(look * 2, 8, 8), corner), "look {look} at its corner: {:?}", at(look * 2, 8, 8));
+        assert!(near(&at(look * 2, 20, 20), red), "look {look} in the middle: {:?}", at(look * 2, 20, 20));
+    }
+    assert!(near(&at(10, 31, 8), red) && near(&at(10, 8, 31), red) && near(&at(10, 31, 31), white), "each corner has its own radius");
+    // Red over white or yellow is the same red either way, so both ways to draw it agree.
+    for (look, css) in looks.iter().enumerate() {
+        for (x, y) in (0..40).flat_map(|y| (0..40).map(move |x| (x, y))) {
+            let (mixed, plain) = (at(look * 2, x, y), at(look * 2 + 1, x, y));
+            assert!(mixed.0.iter().zip(plain.0).all(|(a, b)| a.abs_diff(b) <= 48), "{css} at {x},{y}: {mixed:?}, not {plain:?}");
+        }
+    }
+}
+
+/// `inside` on a green tile, and black type to fill in it.
+fn filled_type(tag: &str, css: &str, inside: &str) -> String {
+    format!("<div style='width:40px;height:40px;background:#0f0'><{tag} style='margin:0;width:40px;height:40px;box-sizing:border-box;font:900 40px/40px Inter;{css}'>{inside}</{tag}></div>")
+}
+
+#[test]
+fn each_background_layer_is_clipped_to_its_own_box_or_to_the_letters() {
+    let text = |css: &str| filled_type("p", &format!("color:transparent;{css}"), "H");
+    let tiles = [
+        text("line-height:32px;border:4px solid transparent;background:linear-gradient(red, blue) text, white padding-box"),
+        // The letters mix with what lies below them.
+        text("background:linear-gradient(#f0f,#f0f) text, #ff0;background-blend-mode:multiply"),
+        text("background:linear-gradient(#fff,#fff), #00f text"),
+        text("background:linear-gradient(#f00,#f00) text, linear-gradient(#ff0,#ff0) 0 0/20px 40px no-repeat"),
+        // Only as many clips count as there are layers.
+        text("background:linear-gradient(#ff0,#ff0);background-clip:border-box, text"),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let count = |tile: usize, color: [u8; 3], xs: std::ops::Range<u32>| xs.flat_map(|x| (0..40).map(move |y| (x, y))).filter(|&(x, y)| near(&at(tile, x, y), color)).count();
+    let (red, green, blue, yellow, white) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [255; 3]);
+
+    assert!(near(&at(0, 20, 6), white) && near(&at(0, 5, 34), white), "white around the letters: {:?}", at(0, 20, 6));
+    assert!(near(&at(0, 2, 20), green) && near(&at(0, 20, 38), green), "which ends at the border: {:?}", at(0, 2, 20));
+    // The gradient is as tall as the box inside the border.
+    let inked: Vec<_> = (4..36).flat_map(|y| (4..36).map(move |x| (x, y))).map(|(x, y)| (y, at(0, x, y).0)).filter(|(_, [_, g, ..])| *g < 8).collect();
+    assert!(inked.len() > 80, "letters in the gradient: {}", inked.len());
+    assert!(inked.iter().all(|(y, [r, _, b, _])| (f32::from(*b) - (*y as f32 - 3.5) / 32.0 * 255.0).abs() < 12.0 && r.abs_diff(255 - b) < 12), "{inked:?}");
+
+    assert!(count(1, red, 0..40) > 120 && count(1, yellow, 0..40) > 400 && count(1, [255, 0, 255], 0..40) == 0, "{}, {}", count(1, red, 0..40), count(1, yellow, 0..40));
+    assert_eq!(count(2, white, 0..40), 1600, "a layer on the box covers the letters below it");
+    assert!(count(3, red, 0..40) > 120 && count(3, yellow, 0..20) > 200 && count(3, green, 20..40) > 200, "{}, {}, {}", count(3, red, 0..40), count(3, yellow, 0..20), count(3, green, 20..40));
+    assert_eq!((count(4, yellow, 0..40), count(4, blue, 0..40)), (1600, 0));
+}
+
+#[test]
+fn letters_show_the_layers_above_and_below_their_own_once() {
+    let text = |css: &str| filled_type("p", &format!("color:transparent;{css}"), "H");
+    let bare = |css: &str| filled_type("p", css, "");
+    let tiles = [
+        text("background:linear-gradient(#f00,#f00) 0 0/20px 40px no-repeat, linear-gradient(#00f,#00f) text, #ff0"),
+        // Where the letters are, see-through layers look as they do on a box without the clip.
+        text("background:linear-gradient(#f008,#f008) text, #00f8"), bare("background:linear-gradient(#f008,#f008), #00f8"),
+        text("background:linear-gradient(#f008,#f008), linear-gradient(#00f8,#00f8) text"), bare("background:linear-gradient(#f008,#f008), linear-gradient(#00f8,#00f8)"),
+        text("background:linear-gradient(#f008,#f008) text, #00f8;background-blend-mode:screen"), bare("background:linear-gradient(#f008,#f008), #00f8;background-blend-mode:screen"),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let count = |tile: usize, color: [u8; 3], xs: std::ops::Range<u32>| xs.flat_map(|x| (0..40).map(move |y| (x, y))).filter(|&(x, y)| near(&at(tile, x, y), color)).count();
+    assert_eq!((count(0, [255, 0, 0], 0..20), count(0, [0, 0, 255], 0..20)), (800, 0), "the layer on top covers its letters");
+    assert!(count(0, [0, 0, 255], 20..40) > 60 && count(0, [255, 255, 0], 20..40) > 200, "and the others show beside it");
+    for tile in [1, 3, 5] {
+        let [letter, around] = [at(tile + 1, 20, 20).0, at(tile, 20, 3).0].map(|[r, g, b, _]| [r, g, b]);
+        assert!(!near(&image::Rgba([letter[0], letter[1], letter[2], 255]), around), "tile {tile}: {letter:?} on {around:?}");
+        assert!(count(tile, letter, 0..40) > 120 && count(tile, around, 0..40) > 400, "tile {tile}: {letter:?} on {around:?}, {}, {}", count(tile, letter, 0..40), count(tile, around, 0..40));
+    }
+}
+
+#[test]
+fn inline_letters_are_filled_over_their_own_chip() {
+    let chip = |css: &str| filled_type("p", "color:#000", &format!("<span style='color:transparent;padding:0 4px;{css}'>I</span>"));
+    let tiles = [
+        chip("background:linear-gradient(#f00,#f00) text, #ff0"), chip("background:#00f text"),
+        // What a layer with a blend mode finds behind it is the box without the letters.
+        "<div style='position:relative;width:40px;height:40px;background:linear-gradient(red,red) text, linear-gradient(#ff0,#ff0)'><div style='position:absolute;inset:0;background:#fff;mix-blend-mode:difference'></div></div>".to_owned(),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let count = |tile: usize, color: [u8; 3]| (0..40).flat_map(|x| (0..40).map(move |y| (x, y))).filter(|&(x, y)| near(&at(tile, x, y), color)).count();
+    let (red, green, blue, yellow) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]);
+    assert!(count(0, red) > 60 && count(0, yellow) > 60, "red letters on yellow: {}, {}", count(0, red), count(0, yellow));
+    assert!(count(1, blue) > 60 && near(&at(1, 1, 20), green), "a color for the letters draws no chip: {}, {:?}", count(1, blue), at(1, 1, 20));
+    assert!(near(&at(2, 20, 20), blue), "{:?}", at(2, 20, 20));
+}
+
+#[test]
+fn inline_backgrounds_draw_behind_the_letters_on_each_line() {
+    let boxed = |css: &str, inside: &str| filled_type("p", "color:#000", &format!("<span style='color:transparent;{css}'>{inside}</span>"));
+    let tiles = [
+        boxed("padding:0 4px;background:linear-gradient(red,red) text,linear-gradient(yellow,yellow)", "I"),
+        // It takes neither padding nor letters to fill.
+        boxed("background:linear-gradient(red,red) text,linear-gradient(yellow,yellow)", "I"),
+        boxed("background:linear-gradient(yellow,yellow)", "I"),
+        // The color, the backgrounds and the border stack in this order, and an inner box covers an outer one.
+        boxed("padding:0 8px;border:4px solid #00f;background:linear-gradient(yellow,yellow) content-box,#f00", "I"),
+        boxed("padding:0 8px;background:linear-gradient(yellow,yellow)", "<b style='padding:0 1px;background:#00f'>I</b>"),
+        // Each line has a part of the box. Only the first has its left side and only the last its right.
+        filled_type("p", "font-size:16px;line-height:20px", "<span style='color:transparent;padding:0 6px;background:linear-gradient(yellow,yellow) content-box,#f00'>I<br>I</span>"),
+        // Unpadded inline text with a text-clipped gradient and a solid box color keeps both.
+        boxed("background:linear-gradient(red,red) text,#ff0", "H"),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let count = |tile: usize, color: [u8; 3]| (0..40).flat_map(|x| (0..40).map(move |y| (x, y))).filter(|&(x, y)| near(&at(tile, x, y), color)).count();
+    let (red, green, blue, yellow) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]);
+    assert!(near(&at(0, 1, 20), yellow), "yellow in the padding: {:?}", at(0, 1, 20));
+    assert!(count(0, red) > 60 && count(0, yellow) > 60, "red letters on yellow: {}, {}", count(0, red), count(0, yellow));
+    assert!(near(&at(0, 38, 20), green), "and nothing past the box: {:?}", at(0, 38, 20));
+    assert!(count(1, red) > 60 && count(1, yellow) > 60, "without padding: {}, {}", count(1, red), count(1, yellow));
+    assert!(count(2, yellow) > 200 && count(2, green) > 200, "without letters to fill: {}, {}", count(2, yellow), count(2, green));
+    assert_eq!([1, 6, 12].map(|x| at(3, x, 20).0[..3].to_vec()), [blue, red, yellow].map(|c| c.to_vec()), "border, padding, content");
+    assert_eq!([2, 12].map(|x| at(4, x, 20).0[..3].to_vec()), [yellow, blue].map(|c| c.to_vec()), "an inner box over an outer one");
+    assert!(near(&at(5, 2, 10), red) && near(&at(5, 1, 30), yellow), "the left side: {:?}, {:?}", at(5, 2, 10), at(5, 1, 30));
+    assert!((0..40).all(|x| !near(&at(5, x, 10), red) || x < 6) && (4..40).any(|x| near(&at(5, x, 30), red)), "the right side");
+    assert!(count(6, red) > 60 && count(6, yellow) > 60, "unpadded text gradient over solid box color: {}, {}", count(6, red), count(6, yellow));
+}
+
+#[test]
+fn an_inline_picture_of_one_color_draws_where_the_color_does() {
+    let hebrew = "\u{5d0}\u{5d1}\u{5d2}\u{5d3} \u{5d4}\u{5d5}\u{5d6}\u{5d7} \u{5d8}\u{5d9}\u{5db}\u{5dc} \u{5de}\u{5e0}\u{5e1}\u{5e2}";
+    let latin = "wrapped chip that goes on";
+    let chip = |dir: &str, inside: &str| format!("<p style='direction:{dir}'>One <span style='padding:0 20px 0 6px;border-radius:8px;border:2px solid #00f;background:COLOR'>{inside}</span> end</p>");
+    let rows = [
+        chip("ltr", latin), chip("rtl", latin), chip("ltr", hebrew), chip("rtl", hebrew),
+        chip("ltr", "outer <b style='padding:0 6px;background:#fff'>in</b> side"),
+    ].concat();
+    let draw = |color: &str| {
+        let base = Document::empty("chips", "Chips", 0.);
+        let html = format!("<style>p{{margin:0;width:180px;font:700 20px/30px Inter}}</style><main style='width:180px;background:#fff'>{}</main>", rows.replace("COLOR", color));
+        let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = base.apply(&sheet_model::Transaction::new("Chips", plan.operations)).expect("insert").document;
+        capture_or_skip(doc, &opts(None, 1.0)).map(|page| decode(&page))
+    };
+    let (Some(plain), Some(picture)) = (draw("#0c0"), draw("linear-gradient(#0c0,#0c0)")) else { return };
+    assert_eq!(plain.dimensions(), picture.dimensions());
+    assert!(plain.pixels().filter(|p| near(p, [0, 204, 0])).count() > 5_000, "the chips show");
+    let apart: Vec<_> = plain.enumerate_pixels().filter(|&(x, y, p)| p.0.iter().zip(picture.get_pixel(x, y).0).any(|(a, b)| a.abs_diff(b) > 48))
+        .map(|(x, y, p)| (x, y, p.0, picture.get_pixel(x, y).0)).collect();
+    assert!(apart.is_empty(), "{} pixels: {:?}", apart.len(), &apart[..apart.len().min(8)]);
+}
+
+#[test]
+fn letters_in_a_later_frame_are_filled_with_their_own_background() {
+    let text = "<p id='late' style='position:absolute;left:0;top:0;margin:0;font:900 40px/40px Inter'><span style='color:transparent;background:linear-gradient(#f0f,#f0f) text'>H</span></p>";
+    // Frames without anything in common are recorded apart, then joined as one page.
+    let doc = multi_frame("", text);
+    let (styled, layout, mut lists) = lay_out_recorded(&doc, &None, no_images());
+    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1. };
+    let holds = |b: &sheet_layout::LaidBox| matches!(&b.content, sheet_layout::Content::Text(run) if run.text == "H");
+    let at = layout.boxes.iter().position(|b| holds(b)).expect("text");
+    let root = *layout.boxes[0].children.iter().rfind(|&&root| root < at).expect("frame");
+    assert!(root > layout.boxes[0].children[0], "a later frame");
+    let from = [layout.boxes[at].rect[0], layout.boxes[at].rect[1]];
+    let views = vec![
+        paint.boxed_with(root, from, &|_| None, &|_, _, _, e| e).expect("direct"),
+        lists.paint(&paint, root, from, &|_| None, &|_, _, _, e| e).expect("replay"),
+    ];
+    let Some((drawn, _)) = window_or_skip(views) else { return };
+    let inked = |pixels: &[u8]| pixels.chunks(4).filter(|p| p[0] > 240 && p[1] < 16 && p[2] > 240).count();
+    assert!(inked(&drawn[0]) > 60, "the letters show: {}", inked(&drawn[0]));
+    assert_eq!(inked(&drawn[1]), inked(&drawn[0]));
+}
+
+#[test]
+fn a_layer_mixes_with_a_clipped_color_only_where_it_shows() {
+    let layer = "<div style='position:absolute;inset:0;background:#fff;mix-blend-mode:difference'></div>";
+    let over = |inside: &str| format!("<div style='position:absolute;inset:0'>{inside}</div>");
+    let clipped = |css: &str, inside: &str| format!("<div style='position:relative;box-sizing:border-box;width:40px;height:40px;padding:10px;{css}'>{inside}</div>");
+    let on = |inside: &str| format!("<div style='position:relative;width:40px;height:40px;background:#0f0'>{inside}</div>");
+    let red_inside = "background:#f00 content-box";
+    let tiles = [
+        on(&clipped(red_inside, layer)),
+        on(&clipped("background:rgba(255,0,0,.5) content-box", layer)),
+        on(&clipped("border:4px dashed transparent;padding:6px;background:#f00 padding-box", &layer.replace("inset:0", "inset:-4px"))),
+        // Letters are the only part of the box this color shows in, and there are none.
+        on(&clipped("background:#f00 text", layer)),
+        // One that fills the box still hides what is behind it.
+        on(&clipped("background:#f00", layer)),
+        // Whatever else is behind the box shows beside the color too.
+        on(&format!("<div style='position:absolute;inset:0;background:#000'></div>{}", clipped(red_inside, layer))),
+        // A second layer finds the first behind it, mixed with the same colors.
+        on(&format!("{}{}", over(&clipped(red_inside, layer)), over(layer))),
+        on(&clipped(red_inside, &format!("<div style='position:relative;width:20px;height:20px'>{}{}</div>", over(layer), over(layer)))),
+        on(&clipped(red_inside, &format!("{}{}", over(layer), over(layer)))),
+        on(&clipped(red_inside, &format!("<div style='position:absolute;inset:0;background:rgba(0,0,255,.5)'>{layer}</div>{}", over(layer)))),
+        on(&clipped(red_inside, &format!("<div style='position:absolute;inset:0;background:linear-gradient(rgba(255,255,255,.5),rgba(255,255,255,.5)),rgba(0,0,255,.5)'>{layer}</div>{}", over(layer)))),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let (red, green, magenta, cyan, white) = ([255, 0, 0], [0, 255, 0], [255, 0, 255], [0, 255, 255], [255; 3]);
+    let wants = [
+        (magenta, cyan), (magenta, [128, 128, 255]), (magenta, cyan), (magenta, magenta), (cyan, cyan), (white, cyan), (green, red), (green, red), (green, red), ([0, 128, 128], [128, 0, 128]), ([128, 191, 191], [191, 128, 191]),
+    ];
+    for (tile, (padding, content)) in wants.into_iter().enumerate() {
+        // Tiles 9 and 10 nest two `packed()` blend shaders (each scaled 0.5x horizontally), so sample
+        // the middle of their 10px padding strip instead of 2px from the tile boundary.
+        let sides = if tile >= 9 { [(5, 20), (34, 20), (20, 5), (20, 34)] } else { [(2, 20), (37, 20), (20, 2), (20, 37)] };
+        for (x, y) in sides {
+            assert!(near(&at(tile, x, y), padding), "tile {tile} beside its color at {x},{y}: {:?}", at(tile, x, y));
+        }
+        assert!(near(&at(tile, 20, 20), content), "tile {tile} on its color: {:?}", at(tile, 20, 20));
+    }
+    // With nothing below the box, the layer beside its color keeps its own.
+    let base = Document::empty("frame", "Frame", 0.);
+    let html = format!("<main style='position:relative;box-sizing:border-box;width:40px;height:40px;padding:10px;{red_inside}'>{}</main>", layer.replace("#fff", "#00f").replace("difference", "darken"));
+    let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = base.apply(&sheet_model::Transaction::new("Frame", plan.operations)).expect("insert").document;
+    let page = decode(&capture_or_skip(doc, &opts(None, 1.0)).expect("frame"));
+    assert!(near(page.get_pixel(2, 20), [0, 0, 255]) && near(page.get_pixel(20, 20), [0; 3]), "{:?}, {:?}", page.get_pixel(2, 20), page.get_pixel(20, 20));
+}
+
+#[test]
+fn clipped_split_border_box_keeps_inset_shadow() {
+    let tiles = [
+        "<div style='width:40px;height:40px;box-sizing:border-box;overflow:hidden;border:4px dashed #0000ff;background:#ffffff;box-shadow:inset 0 0 0 8px #ff0000'></div>",
+        "<div style='width:40px;height:40px;box-sizing:border-box;border:4px dashed #0000ff;background:#ffffff;box-shadow:inset 0 0 0 8px #ff0000'></div>",
+    ];
+    let Some(at) = tiles_or_skip(&tiles) else { return };
+    for tile in 0..2 {
+        assert!(near(&at(tile, 2, 20), [255, 255, 255]), "tile {tile}: dash gap outside padding box stays white: {:?}", at(tile, 2, 20));
+        assert!(near(&at(tile, 6, 20), [255, 0, 0]), "tile {tile}: inset shadow starts at padding edge x=4: {:?}", at(tile, 6, 20));
+        assert!(near(&at(tile, 10, 20), [255, 0, 0]), "tile {tile}: 8px inset shadow reaches x=12 from padding edge: {:?}", at(tile, 10, 20));
+        assert!(near(&at(tile, 20, 20), [255, 255, 255]), "tile {tile}: center stays white: {:?}", at(tile, 20, 20));
+    }
+}
+
+/// A 40 by 40 white tile with `box_` on it, painted as the canvas paints it.
+fn painted_tile(box_: &str) -> rune::El {
+    let html = format!("<main style='width:40px;height:40px;position:relative;background:#fff'>{box_}</main>");
+    let base = Document::empty("tile", "Tile", 0.0);
+    let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = base.apply(&sheet_model::Transaction::new("Tile", plan.operations)).expect("insert").document;
+    let images = no_images();
+    let (styled, layout) = lay_out(&doc, &None, images);
+    let frames = Frames::default();
+    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
+    let root = layout.boxes[0].children[0];
+    let [x, y, ..] = layout.boxes[root].rect;
+    paint.boxed(root, [x, y], &|_| None).expect("the tile draws")
+}
+
+#[test]
+fn the_element_that_blurs_is_the_one_kept_as_a_texture() {
+    // From the first blur of the filter to the last, whether Rune may keep each.
+    fn blurs(e: &rune::El, kept: &mut Vec<bool>) {
+        for child in &e.children {
+            blurs(child, kept);
+        }
+        if e.vis.blur > 0.0 {
+            kept.push(e.vis_flags.cache());
+        } else {
+            assert!(!e.vis_flags.cache(), "only a blur is worth a texture");
+        }
+    }
+    for (css, want) in [
+        ("filter:blur(4px)", &[true][..]),
+        ("overflow:hidden;border-radius:6px;box-shadow:2px 2px 6px #00f;filter:blur(4px)", &[true]),
+        ("opacity:.5;mix-blend-mode:multiply;clip-path:circle(8px);filter:blur(4px)", &[true]),
+        // Colors before the blur are in the texture, and colors after it work on the texture.
+        ("filter:brightness(.5) blur(4px)", &[true]), ("filter:saturate(.5) blur(4px)", &[true]),
+        ("filter:blur(4px) brightness(.5)", &[true]), ("filter:blur(4px) invert(1) blur(2px)", &[true, true]),
+        // Rune would not draw a texture while only a shadow around an element in it shows.
+        ("filter:blur(4px) drop-shadow(30px 0 2px #00f)", &[true]), ("filter:drop-shadow(30px 0 2px #00f) blur(4px)", &[false]),
+        ("filter:blur(4px) drop-shadow(30px 0 #00f) blur(2px)", &[true, false]),
+        ("box-shadow:30px 0 #00f;filter:blur(4px) invert(1) blur(2px)", &[true, false]),
+        ("border-radius:2px;box-shadow:0 0 0 9px #00f;filter:blur(4px)", &[false]),
+        ("backdrop-filter:blur(4px);filter:blur(4px)", &[false]), ("filter:brightness(.5)", &[]),
+    ] {
+        let mut kept = Vec::new();
+        blurs(&painted_tile(&format!("<div style='width:20px;height:20px;background:#f00;{css}'></div>")), &mut kept);
+        assert_eq!(kept, want, "{css}");
+    }
+}
+
+/// Draws each of `views` a few times in one 40 by 40 window, as Rune keeps textures only from frame
+/// to frame. Gives the last pixels of each, with the textures the window kept in the end.
+fn window_or_skip(views: Vec<rune::El>) -> Option<(Vec<Vec<u8>>, usize)> {
+    use rune::render::{OFFSCREEN_FORMAT, Offscreen, Renderer};
+    let gpu = match sheet_shaders::gpu::offscreen_gpu() {
+        Ok(gpu) if sheet_shaders::gpu::is_warp(&gpu) => return None,
+        Ok(gpu) => gpu,
+        Err(why) if std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() => {
+            eprintln!("skipping: no GPU ({why})");
+            return None;
+        }
+        Err(why) => panic!("gpu: {why}"),
+    };
+    let count = views.len();
+    let mut rt = rune::Runtime::new((views, 0), |(views, at): &(Vec<rune::El>, usize), _| views[*at].clone(), (40.0, 40.0), rune::Env::new(false, 1.0));
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let target = Offscreen::new(&gpu.device, 40, 40);
+    let mut drawn = Vec::new();
+    for at in 0..count {
+        rt.state.1 = at;
+        rt.invalidate();
+        for frame in 0..3 {
+            rt.frame((at * 3 + frame) as f64);
+            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        }
+        drawn.push(target.read(&gpu.device));
+    }
+    Some((drawn, rt.core_mut().text.atlas.resident_caches.len()))
+}
+
+/// `e` drawn anew in every frame.
+fn unkept(mut e: rune::El) -> rune::El {
+    fn clear(e: &mut rune::El) {
+        e.vis_flags.set(rune::el::VisualFlags::CACHE, false);
+        e.children.iter_mut().for_each(clear);
+    }
+    clear(&mut e);
+    e
+}
+
+fn most_apart(a: &[u8], b: &[u8]) -> Option<u8> {
+    a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max()
+}
+
+#[test]
+fn a_kept_blur_draws_as_a_live_one_through_every_other_filter() {
+    // One step of the filter changes while the texture is kept.
+    for [from, to] in [
+        ["blur(3px)", "blur(5px)"],
+        ["blur(3px) brightness(.9)", "blur(3px) brightness(.2)"], ["brightness(.9) blur(3px)", "brightness(.2) blur(3px)"],
+        ["blur(3px) invert(1)", "blur(3px) hue-rotate(90deg)"], ["invert(1) blur(3px)", "hue-rotate(90deg) blur(3px)"],
+        ["blur(3px) drop-shadow(9px 9px 0 #00f)", "blur(3px) drop-shadow(-6px 9px 0 #0a0)"],
+        ["drop-shadow(9px 9px 0 #00f) blur(3px)", "drop-shadow(-6px 9px 0 #0a0) blur(3px)"],
+        ["blur(3px) brightness(.5)", "brightness(.5) blur(3px) drop-shadow(9px 9px 0 #00f)"],
+    ] {
+        let tiles = || [from, to].map(|filter| {
+            painted_tile(&format!("<div style='position:absolute;left:10px;top:10px;width:20px;height:20px;background:linear-gradient(90deg,#fc8 50%,#840 50%);filter:{filter}'></div>"))
+        });
+        let Some((kept, textures)) = window_or_skip(tiles().into()) else { return };
+        let Some((redrawn, none)) = window_or_skip(tiles().map(unkept).into()) else { return };
+        assert_eq!((textures > 0, none), (!from.starts_with("drop-shadow"), 0), "{from} to {to}");
+        assert_ne!(redrawn[0], redrawn[1], "{from} to {to} changes something");
+        for (filter, (kept, redrawn)) in [from, to].iter().zip(kept.iter().zip(&redrawn)) {
+            assert!(most_apart(kept, redrawn) <= Some(2), "{from} to {to}: {filter} is off by {:?}", most_apart(kept, redrawn));
+        }
+    }
+}
+
+#[test]
+fn shadows_show_while_the_blurred_box_that_casts_them_is_out_of_view() {
+    for css in [
+        "filter:blur(2px) drop-shadow(75px 0 #00f)", "filter:drop-shadow(75px 0 #00f) blur(2px)", "filter:blur(2px) drop-shadow(75px 0 #00f) blur(2px)",
+        "box-shadow:75px 0 #00f;filter:blur(2px)", "box-shadow:75px 0 #00f;filter:blur(2px) hue-rotate(20deg) blur(2px)",
+        "border-radius:2px;box-shadow:75px 0 0 3px #00f;filter:blur(2px)",
+    ] {
+        let tile = || painted_tile(&format!("<div style='position:absolute;left:-65px;top:10px;width:20px;height:20px;background:#f00;{css}'></div>"));
+        let Some((kept, _)) = window_or_skip(vec![tile()]) else { return };
+        let Some((redrawn, _)) = window_or_skip(vec![unkept(tile())]) else { return };
+        let middle = &redrawn[0][(20 * 40 + 20) * 4..][..3];
+        assert!(middle[2] > 200 && middle[0] < 100, "{css}: the shadow falls in view: {middle:?}");
+        assert!(most_apart(&kept[0], &redrawn[0]) <= Some(2), "{css} is off by {:?}", most_apart(&kept[0], &redrawn[0]));
+    }
 }

@@ -194,10 +194,15 @@ fn keyframes(doc: &Document, name: &str, viewport: (f32, f32)) -> BTreeMap<Strin
                 by_prop.clear();
             }
             let easing = rule.declarations.get("animation-timing-function").map(|e| Easing::parse(e));
+            // An important or invalid declaration doesn't count, so the one before it still does.
+            let mut declarations: Vec<_> = rule.declarations.iter().filter(|(k, _)| *k != "animation-timing-function").filter_map(|(k, v)| {
+                let (value, important) = crate::motion::priority(v);
+                let has_var = value.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"var("));
+                (!important && (has_var || !sheet_css::cascade::drops_declaration(k, value))).then_some((k, value))
+            }).collect();
+            declarations.sort_by_key(|(k, _)| sheet_css::shorthand::declaration_order(k.as_str()));
             for offset in rule.selector.split(',').filter_map(offset) {
-                for (k, v) in rule.declarations.iter().filter(|(k, _)| *k != "animation-timing-function") {
-                    let (value, important) = crate::motion::priority(v);
-                    if important { continue; }
+                for &(k, value) in &declarations {
                     for (property, value) in sheet_css::shorthand::expand(k, value) {
                         let points = by_prop.entry(property).or_default();
                         points.retain(|(o, _, _)| (*o - offset).abs() > f32::EPSILON);
@@ -689,6 +694,48 @@ fn initial(prop: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keyframe_counts_a_longhand_over_the_shorthand_beside_it() {
+        let doc = Document::empty("d", "D", 0.0);
+        let html = "<style>@keyframes round{from,to{border-radius:20px;border-bottom-left-radius:0px}}</style><div></div>";
+        let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+        let doc = doc.apply(&sheet_model::Transaction::new("Import", import.operations)).unwrap().document;
+        let frames = keyframes(&doc, "round", (1440.0, 900.0));
+        let values = |name: &str| frames[name].iter().map(|(_, value, _)| value.as_str()).collect::<Vec<_>>();
+        assert_eq!((values("border-bottom-left-radius"), values("border-top-left-radius")), (vec!["0px"; 2], vec!["20px"; 2]));
+    }
+
+    #[test]
+    fn a_radius_css_cannot_read_leaves_the_keyframe_before_it() {
+        let frames = |keyframes: &str| {
+            let doc = Document::empty("d", "D", 0.0);
+            let html = format!("<style>@keyframes round{{{keyframes}}}</style><div></div>");
+            let import = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).unwrap();
+            let doc = doc.apply(&sheet_model::Transaction::new("Import", import.operations)).unwrap().document;
+            super::keyframes(&doc, "round", (1440.0, 900.0))
+        };
+        let corners = ["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"];
+        let twenty: Points = vec![(0.0, "20px".into(), None), (1.0, "20px".into(), None)];
+        for css in [
+            "from,to{border-radius:20px;border-bottom-left-radius:-3px}",
+            "from,to{border-radius:20px;border-bottom-left-radius:auto}",
+            "from,to{border-radius:20px} from,to{border-bottom-left-radius:-3px}",
+            // None of the corners of an invalid shorthand count, not even the ones that could.
+            "from,to{border-radius:20px} from,to{border-radius:5px -3px}",
+        ] {
+            let frames = frames(css);
+            for corner in corners {
+                assert_eq!(frames.get(corner), Some(&twenty), "{css}: {corner}");
+            }
+        }
+        // With nothing before it there is no keyframe at all, and a variable is still a value.
+        assert!(frames("from,to{border-bottom-left-radius:-3px}").is_empty());
+        assert_eq!(frames("from,to{border-radius:20px;border-bottom-left-radius:var(--r)}")["border-bottom-left-radius"][0].1, "var(--r)");
+        let bg = frames("from{background:red var(--pos,0% 0%)}to{background:blue var(--pos,0% 0%)}");
+        let bg_colors: Vec<_> = bg["background-color"].iter().map(|(_, v, _)| v.as_str()).collect();
+        assert_eq!(bg_colors, vec!["red", "blue"]);
+    }
 
     #[test]
     fn repeat_sampling_and_scheduling_agree_near_the_float_boundary() {

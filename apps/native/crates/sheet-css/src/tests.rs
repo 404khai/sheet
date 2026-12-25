@@ -3,7 +3,7 @@ use sheet_model::Document;
 use crate::cascade::{Env, StyledTree};
 use crate::color::Rgba;
 use crate::length::Length;
-use crate::style::{Display, FlexDirection};
+use crate::style::{ComputedStyle, Display, FlexDirection};
 
 fn doc() -> Document {
     let json = r##"{
@@ -379,7 +379,7 @@ fn direction_dir_and_flow_relative_properties_resolve_as_a_browser_does() {
     assert_eq!((both.padding.right, both.padding.left), (Length::px(1.0), Length::px(2.0)));
     assert_eq!(both.border.right.width, 4.0);
     assert_eq!(both.inset.left, Length::px(5.0));
-    assert_eq!(both.radius[0], Length::px(6.0));
+    assert_eq!(both.radius[0], [Length::px(6.0); 2]);
 
     // `text-align: right` stays physical; `direction` inherits.
     let p = style(&kids[3]);
@@ -947,4 +947,332 @@ fn background_shorthand_inherits_its_size_and_drops_invalid_values() {
     for bad in ["", "bogus", "red bogus", "red, url(a)", "red blue", "url(a) / 20px", "url(a) 0 0 /", "url(a) url(b)", "10bogus", "url(a),"] {
         assert!(!crate::shorthand::valid_background(bad), "{bad}");
     }
+}
+
+#[test]
+fn corners_keep_both_radii_through_shorthands_and_longhands() {
+    let px = Length::px;
+    let ellipses = style_of(r#"<div style="border-radius:10px 20% 30px / 5px 15px"></div>"#).radius;
+    assert_eq!(ellipses, [[px(10.0), px(5.0)], [Length::pct(20.0), px(15.0)], [px(30.0), px(5.0)], [Length::pct(20.0), px(15.0)]]);
+    let four = style_of(r#"<div style="border-radius:1px 2px 3px 4px/5px 6px 7px 8px"></div>"#).radius;
+    assert_eq!(four, [[px(1.0), px(5.0)], [px(2.0), px(6.0)], [px(3.0), px(7.0)], [px(4.0), px(8.0)]]);
+
+    // One radius is a round corner, and what CSS can't read leaves the corner as it was.
+    let mixed = style_of(
+        r#"<div style="border-radius:9px;border-top-left-radius:50% 25%;border-top-right-radius:4px;border-bottom-right-radius:-3px;border-bottom-left-radius:1px 2px 3px"></div>"#,
+    )
+    .radius;
+    assert_eq!(mixed, [[Length::pct(50.0), Length::pct(25.0)], [px(4.0); 2], [px(9.0); 2], [px(9.0); 2]]);
+
+    for (value, longhands) in [
+        ("6px 12px", ["6px", "12px", "6px", "12px"]),
+        ("10px / 5px", ["10px 5px"; 4]),
+        ("50% 20px / 10px", ["50% 10px", "20px 10px", "50% 10px", "20px 10px"]),
+        ("calc(1px + 2px) / var(--r)", ["calc(1px + 2px) var(--r)"; 4]),
+    ] {
+        let mut into = Vec::new();
+        crate::shorthand::expand_into("border-radius", value, |k, v| into.push((k.to_owned(), v.to_owned())));
+        assert_eq!(into, crate::shorthand::expand("border-radius", value), "{value}");
+        assert_eq!(into.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), longhands, "{value}");
+    }
+    for bad in ["1px 2px 3px 4px 5px", "1px / 2px / 3px", "4px /", "/ 4px"] {
+        assert_eq!(style_of(&format!(r#"<div style="border-radius:{bad}"></div>"#)).radius, [[Length::ZERO; 2]; 4], "{bad}");
+    }
+
+    let clip = style_of(r#"<div style="clip-path:inset(1px 2px round 20px / 10px)"></div>"#);
+    let clip = clip.effects.as_deref().and_then(|fx| fx.clip.clone());
+    let Some(crate::paint::ClipShape::Inset(sides, radii)) = clip else { panic!("{clip:?}") };
+    assert_eq!((sides, radii), ([px(1.0), px(2.0), px(1.0), px(2.0)], [[px(20.0), px(10.0)]; 4]));
+}
+
+/// Every name of a corner's radius, with the corner it is in text that runs to the right.
+const RADII: [(&str, usize); 8] = [
+    ("border-top-left-radius", 0), ("border-top-right-radius", 1), ("border-bottom-right-radius", 2), ("border-bottom-left-radius", 3),
+    ("border-start-start-radius", 0), ("border-start-end-radius", 1), ("border-end-end-radius", 2), ("border-end-start-radius", 3),
+];
+
+#[test]
+fn a_longhand_counts_over_the_shorthand_beside_it_whatever_their_names() {
+    let px = Length::px;
+    // As a rule and inline: both keep their declarations by name.
+    let both = |css: &str| [style_over(css, ""), style_over("", css)];
+    for (longhand, corner) in RADII {
+        for style in both(&format!("border-radius:20px / 8px;{longhand}:0")) {
+            assert_eq!(style.radius, std::array::from_fn(|i| if i == corner { [Length::ZERO; 2] } else { [px(20.0), px(8.0)] }), "{longhand}");
+        }
+    }
+    for style in both("gap:1px;column-gap:2px;border:5px solid red;border-width:6px;border-bottom-width:7px;border-color:red;border-bottom-color:#00f") {
+        assert_eq!((style.row_gap, style.column_gap), (px(1.0), px(2.0)));
+        assert_eq!([style.border.top.width, style.border.bottom.width], [6.0, 7.0]);
+        assert_eq!([style.border.top.color.to_hex(), style.border.bottom.color.to_hex()], ["#ff0000", "#0000ff"]);
+    }
+}
+
+#[test]
+fn a_radius_css_cannot_read_leaves_the_one_before_it() {
+    let px = Length::px;
+    let ellipse = [px(20.0), px(8.0)];
+    for (longhand, corner) in RADII {
+        for bad in ["invalid", "-3px", "1px 2px 3px", "auto"] {
+            let css = format!("border-radius:20px / 8px;{longhand}:{bad}");
+            for style in [style_over(&css, ""), style_over("", &css), style_over("border-radius:20px / 8px", &format!("{longhand}:{bad}"))] {
+                assert_eq!(style.radius, [ellipse; 4], "{longhand}: {bad}");
+            }
+            assert_eq!(style_over(&format!("{longhand}:5px"), &format!("{longhand}:{bad}")).radius[corner], [px(5.0); 2], "{longhand}: {bad}");
+        }
+    }
+    for bad in ["invalid", "9px invalid", "9px / -1px", "1px 2px 3px 4px 5px"] {
+        assert_eq!(style_over("border-radius:20px / 8px", &format!("border-radius:{bad}")).radius, [ellipse; 4], "no corner of {bad} counts");
+    }
+    // One that only its variable makes invalid is `unset`, and words every property takes are valid.
+    for value in ["var(--r)", "initial", "UNSET"] {
+        for name in ["border-radius", "border-top-left-radius"] {
+            assert_eq!(style_over("--r:invalid;border-radius:20px / 8px", &format!("{name}:{value}")).radius[0], [Length::ZERO; 2], "{name}: {value}");
+        }
+    }
+}
+
+#[test]
+fn linear_gradients_turn_to_the_corner_of_their_box() {
+    use crate::paint::{Image, LinearDirection};
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let direction = |given: &str| {
+        let style = style_of(&format!(r#"<div style="background-image:linear-gradient({given} red, blue)"></div>"#));
+        match style.background_images() {
+            [Image::Linear { direction, stops, .. }] => {
+                assert_eq!(stops.list.len(), 2, "{given}");
+                *direction
+            }
+            other => panic!("{given}: {other:?}"),
+        }
+    };
+    for (given, angle, line) in [
+        ("to top,", 0.0, (0.0, -1.0)), ("to bottom,", PI, (0.0, 1.0)), ("to left,", -FRAC_PI_2, (-1.0, 0.0)), ("to right,", FRAC_PI_2, (1.0, 0.0)),
+        ("", PI, (0.0, 1.0)), ("90deg,", FRAC_PI_2, (1.0, 0.0)),
+    ] {
+        let direction = direction(given);
+        assert_eq!(direction, LinearDirection::Angle(angle), "{given}");
+        assert_eq!(direction.resolve(300.0, 70.0), line, "{given}");
+    }
+    let hypot = 300f32.hypot(100.0);
+    for (given, right, bottom, line) in [
+        ("to top right,", true, false, (100.0, -300.0)), ("to right top,", true, false, (100.0, -300.0)),
+        ("to bottom right,", true, true, (100.0, 300.0)), ("to left bottom,", false, true, (-100.0, 300.0)), ("to top left,", false, false, (-100.0, -300.0)),
+    ] {
+        let direction = direction(given);
+        assert_eq!(direction, LinearDirection::Corner { right, bottom }, "{given}");
+        let (dx, dy) = direction.resolve(300.0, 100.0);
+        assert!((dx - line.0 / hypot).abs() < 1e-6 && (dy - line.1 / hypot).abs() < 1e-6, "{given}: {dx},{dy}");
+    }
+}
+
+#[test]
+fn filters_run_in_the_order_they_are_written() {
+    use crate::paint::{ColorFilter, FilterOp};
+    let style = style_of(
+        r#"<div style="color:#102030;filter:drop-shadow(1px 2px 3px red) brightness(1.5) blur(3px) drop-shadow(4px 5px) blur(4px)"></div>"#,
+    );
+    let fx = style.effects.as_deref().expect("effects");
+    let kinds: Vec<_> = fx.filter.iter().map(|op| match op {
+        FilterOp::Blur(sigma) => format!("blur {sigma}"),
+        FilterOp::DropShadow(shadow) => format!("shadow {} {} {}", shadow.x, shadow.y, shadow.blur),
+        FilterOp::Color(ColorFilter::Brightness(by)) => format!("brightness {by}"),
+        FilterOp::Color(other) => format!("{other:?}"),
+    }).collect();
+    assert_eq!(kinds, ["shadow 1 2 3", "brightness 1.5", "blur 3", "shadow 4 5 0", "blur 4"]);
+    // Blurs one after another add up as their variances do.
+    assert_eq!((style.filter_blur(), style.brightness(), style.drop_shadows().len()), (5.0, 1.5, 2));
+    assert_eq!(style.drop_shadows()[1].x, 4.0);
+
+    // A second color step leaves no single brightness to speak of.
+    let both = style_of(r#"<div style="filter:brightness(2) invert()"></div>"#);
+    assert_eq!((both.brightness(), both.effects.as_deref().map(|fx| fx.color_filters().count())), (1.0, Some(2)));
+    let none = style_of(r#"<div style="filter:none"></div>"#);
+    assert_eq!((none.filter_blur(), none.brightness(), none.drop_shadows().len()), (0.0, 1.0, 0));
+    for (good, bad) in [("blur(2px) invert(1)", "blur(2px) shine(1)"), ("drop-shadow(0 1px 2px red)", "drop-shadow(red)"), ("none", "blur(-1px)")] {
+        assert!(crate::cascade::supports_declaration("filter", good), "{good}");
+        assert!(!crate::cascade::supports_declaration("filter", bad), "{bad}");
+    }
+}
+
+/// The box a background ends at that isn't clipped to the letters.
+fn ends_at(clip: crate::paint::BackgroundClip) -> crate::paint::BoxArea {
+    match clip {
+        crate::paint::BackgroundClip::Box(area) => area,
+        crate::paint::BackgroundClip::Text => panic!("clipped to the letters"),
+    }
+}
+
+#[test]
+fn each_background_layer_has_its_own_clip_and_text_is_one() {
+    use crate::paint::{BackgroundClip::{Box, Text}, BoxArea::{Border, Content, Padding}};
+    let white = crate::color::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let image = "linear-gradient(red, blue)";
+    for (css, images, color) in [
+        (format!("background:{image} text, white padding-box"), vec![Text], Box(Padding)),
+        (format!("background:{image} content-box, white text"), vec![Box(Content)], Text),
+        (format!("background:{image} padding-box text, none, white"), vec![Text], Box(Border)),
+        (format!("background:{image}, {image} text, {image} padding-box, white"), vec![Box(Border), Text, Box(Padding)], Box(Border)),
+        (format!("background:{image} text, white;-webkit-background-clip:content-box, text"), vec![Box(Content)], Text),
+        (format!("background-image:{image}, {image}, {image};background-color:white;background-clip:text, padding-box"), vec![Text, Box(Padding), Text], Text),
+        // Only as many clips count as there are layers.
+        (format!("background-image:{image};background-color:white;background-clip:border-box, text"), vec![Box(Border)], Box(Border)),
+    ] {
+        for style in [style_over(&css, ""), style_over("", &css)] {
+            let fx = style.effects.as_deref().expect("effects");
+            assert_eq!(((0..fx.background_images.len()).map(|k| fx.image_clip(k)).collect::<Vec<_>>(), style.color_clip()), (images.clone(), color), "{css}");
+            assert_eq!(style.clips_to_text(), images.contains(&Text) || color == Text, "{css}");
+            // A color for the letters alone draws no box behind them.
+            assert_eq!((style.background_color, style.box_color()), (white, (color != Text).then_some(white)), "{css}");
+        }
+    }
+    // The letters it was clear for still show with a color of the box below them.
+    let clear = style_over("", &format!("color:#123456;-webkit-text-fill-color:transparent;background:{image} text, white"));
+    assert!(!clear.color.is_visible());
+    let covered = style_over("", &format!("color:#123456;-webkit-text-fill-color:transparent;background:{image}, white;background-clip:border-box, border-box, text"));
+    assert!(covered.color.is_visible(), "no layer of it fills the letters");
+    for (value, valid) in [("text, padding-box", true), ("text", true), ("text, sideways", false), ("text padding-box", false)] {
+        assert_eq!(crate::cascade::supports_declaration("background-clip", value), valid, "{value}");
+    }
+    assert_eq!(style_over("", &format!("background-image:{image};background-clip:text, sideways")).color_clip(), Box(Border), "a value CSS can't read clips nothing");
+}
+
+#[test]
+fn pictures_and_backgrounds_know_the_box_they_are_placed_in() {
+    use crate::paint::BoxArea::{Border, Content, Padding};
+    let position = |css: &str| style_of(&format!(r#"<div style="{css}"></div>"#)).object_position;
+    let (px, pct) = (Length::px, Length::pct);
+    for (css, want) in [
+        ("", [pct(50.0); 2]), ("object-position:left", [pct(0.0), pct(50.0)]), ("object-position:bottom", [pct(50.0), pct(100.0)]),
+        ("object-position:25% 10px", [pct(25.0), px(10.0)]), ("object-position:top right", [pct(100.0), pct(0.0)]),
+        ("object-position:right 4px bottom 25%", [Length::Calc { px: -4.0, pct: 100.0 }, pct(75.0)]), ("object-position:10px sideways", [pct(50.0); 2]),
+    ] {
+        assert_eq!(position(css), want, "{css}");
+    }
+    assert!(crate::cascade::supports_declaration("object-position", "right 4px top 2px"));
+    assert!(!crate::cascade::supports_declaration("object-position", "middle"));
+
+    let boxes = |css: &str| {
+        let style = style_of(&format!(r#"<div style="{css}"></div>"#));
+        let fx = style.effects.unwrap_or_default();
+        ([fx.background_origin_for(0), fx.background_origin_for(1)], [fx.background_clip_for(0), fx.background_clip_for(1)].map(ends_at), ends_at(fx.color_clip()))
+    };
+    let two = "background-image:linear-gradient(red,red),linear-gradient(blue,blue)";
+    assert_eq!(boxes(two), ([Padding; 2], [Border; 2], Border));
+    assert_eq!(boxes(&format!("{two};background-origin:content-box;background-clip:padding-box,content-box")), ([Content; 2], [Padding, Content], Content));
+    // One box in the shorthand is both; two are where the layer starts and where it ends.
+    assert_eq!(boxes("background:linear-gradient(red,red) content-box").0[0], Content);
+    let (origin, clip, _) = boxes("background:linear-gradient(red,red) border-box padding-box, linear-gradient(blue,blue)");
+    assert_eq!((origin, clip), ([Border, Padding], [Padding, Border]));
+
+    // Nothing here is inherited by itself, only when told to.
+    let base = Document::empty("d", "D", 0.0);
+    let html = r#"<div style="object-fit:cover;object-position:1px 2px;filter:blur(3px);background-origin:content-box">
+        <p style="object-fit:inherit;object-position:inherit;filter:inherit;background-origin:inherit"></p><p></p></div>"#;
+    let import = base.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let d = base.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let kids = d.index().children(&d.roots[0]).to_vec();
+    let [told, plain] = [0, 1].map(|i| tree.nodes[tree.by_id[&kids[i]]].style.clone());
+    assert_eq!((told.object_fit, told.object_position, told.filter_blur()), (crate::style::ObjectFit::Cover, [px(1.0), px(2.0)], 3.0));
+    assert_eq!(told.effects.as_deref().map(|fx| fx.background_origin_for(0)), Some(Content));
+    assert_eq!((plain.object_position, plain.effects.is_none()), ([pct(50.0); 2], true));
+}
+
+/// The style of an element with a class whose rule sets `rule`, and `inline` over it.
+fn style_over(rule: &str, inline: &str) -> std::sync::Arc<ComputedStyle> {
+    let base = Document::empty("d", "D", 0.0);
+    let html = format!("<style>.a{{{rule}}}</style><p class='a' style='{inline}'></p>");
+    let import = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let d = base.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    tree.nodes[tree.by_id[&d.roots[0]]].style.clone()
+}
+
+#[test]
+fn a_background_shorthand_resets_the_boxes_and_size_set_before_it() {
+    use crate::paint::BoxArea::{Border, Content, Padding};
+    let boxes = "background-origin:content-box;background-clip:content-box;background-size:10px 10px";
+    for given in ["red", "none", "transparent", "NONE", "linear-gradient(red,blue)", "linear-gradient(red,blue), red"] {
+        let reset = style_over(boxes, &format!("background:{given}"));
+        let fx = reset.effects.as_deref().cloned().unwrap_or_default();
+        assert_eq!((fx.background_origin_for(0), ends_at(fx.background_clip_for(0)), ends_at(fx.color_clip())), (Padding, Border, Border), "{given}");
+        assert!(fx.background_size_for(0).is_none_or(|size| size == "auto"), "{given}");
+        // What the shorthand names itself still counts.
+        let named = style_over(boxes, &format!("background:linear-gradient(red,blue) border-box padding-box, {given}"));
+        let fx = named.effects.as_deref().expect("effects");
+        assert_eq!((fx.background_origin_for(0), ends_at(fx.background_clip_for(0))), (Border, Padding), "{given}");
+        // Declared over the shorthand, they win.
+        let over = style_over(&format!("background:{given}"), boxes);
+        assert_eq!(ends_at(over.color_clip()), Content, "{given}");
+    }
+    assert!(style_over("", "background:red").effects.is_none(), "a plain color adds no effects");
+}
+
+#[test]
+fn prefixed_longhands_and_their_shorthand_reset_each_other() {
+    let fill = "background:linear-gradient(red,blue)";
+    // Whatever the names a block is sorted by, its longhand counts over its shorthand.
+    assert!(style_over("", &format!("{fill};-webkit-background-clip:text")).clips_to_text());
+    assert!(style_over(&format!("{fill};-webkit-background-clip:text"), "").clips_to_text());
+    assert!(style_over(fill, "-webkit-background-clip:text").clips_to_text());
+    assert!(!style_over("-webkit-background-clip:text", fill).clips_to_text());
+    let mask = style_over("", "-webkit-mask:linear-gradient(red,blue);-webkit-mask-size:10px 10px");
+    assert_eq!(mask.effects.as_deref().map(|fx| fx.mask_size.clone()), Some(vec!["10px 10px".to_owned()]));
+    for given in ["none", "linear-gradient(red,blue)"] {
+        let names: Vec<_> = crate::shorthand::expand("-webkit-mask", given).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["mask-image", "mask-position", "mask-repeat", "mask-size"], "{given}");
+    }
+}
+
+#[test]
+fn a_background_color_is_clipped_like_the_lowest_declared_layer() {
+    use crate::paint::BoxArea::{Border, Content, Padding};
+    let clip = |css: &str| style_of(&format!(r#"<div style="background-color:red;{css}"></div>"#)).effects.map(|fx| ends_at(fx.color_clip()));
+    let image = "linear-gradient(red,blue)";
+    for (images, clips, want) in [
+        // Only as many clips count as there are layers, painted or not.
+        ("none".to_owned(), "border-box, content-box", Border),
+        (image.to_owned(), "padding-box, content-box", Padding),
+        (format!("{image}, none"), "border-box, content-box", Content),
+        // Too few start over.
+        (format!("{image}, none, none"), "content-box, padding-box", Content),
+        ("none, none, none".to_owned(), "border-box, content-box", Border),
+        ("none, none".to_owned(), "border-box, content-box", Content),
+    ] {
+        assert_eq!(clip(&format!("background-image:{images};background-clip:{clips}")), Some(want), "{images} / {clips}");
+        assert_eq!(clip(&format!("background-clip:{clips};background-image:{images}")), Some(want), "{clips} / {images}");
+    }
+    // Without an image there is one layer.
+    assert_eq!(clip("background-clip:padding-box, content-box"), Some(Padding));
+    assert_eq!(clip(&format!("background-image:{image}, {image};background-image:none;background-clip:padding-box, content-box")), Some(Padding));
+}
+
+#[test]
+fn a_background_told_to_inherit_takes_its_boxes_too() {
+    use crate::paint::BoxArea::{Border, Content, Padding};
+    let child = |outer: &str, inner: &str| {
+        let base = Document::empty("d", "D", 0.0);
+        let html = format!("<div style='{outer}'><p style='{inner}'></p></div>");
+        let import = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).unwrap();
+        let d = base.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+        let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+        tree.nodes[tree.by_id[&d.index().children(&d.roots[0])[0]]].style.clone()
+    };
+    let layers = "background:linear-gradient(red,red) 1px 2px/3px 4px border-box padding-box, content-box blue";
+    let told = child(layers, "background:inherit");
+    let fx = told.effects.as_deref().expect("effects");
+    assert_eq!((fx.background_origin_for(0), ends_at(fx.background_clip_for(0))), (Border, Padding));
+    // The color ends at the lowest layer's box, though that layer has no picture.
+    assert_eq!((fx.background_images.len(), fx.background_layer_count, ends_at(fx.color_clip())), (1, 2, Content));
+    assert_eq!((fx.background_size[0].as_str(), fx.background_position[0]), ("3px 4px", [Length::px(1.0), Length::px(2.0)]));
+    assert!(child(layers, "").background_images().is_empty());
+
+    // `text` is a box of the shorthand like any other, and the next shorthand takes it back.
+    let text = "background:linear-gradient(red,blue) text";
+    assert!(style_over(text, "").clips_to_text() && child(text, "background:inherit").clips_to_text());
+    assert!(!child(text, "").clips_to_text());
+    assert!(!style_over(text, "background:linear-gradient(red,blue)").clips_to_text());
+    // A value CSS can't read takes nothing back.
+    assert!(style_over(text, "background:linear-gradient(red,blue) sideways").clips_to_text());
 }

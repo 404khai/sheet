@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use sheet_css::cascade::{Source, StyledTree};
 use sheet_css::length::Length;
-use sheet_css::paint::Transform;
+use sheet_css::paint::{FilterOp, Transform};
 use sheet_css::style::{ComputedStyle, Display, Overflow, Position, TextAlign};
 use taffy::prelude::*;
 use taffy::style::{AlignContent, AlignItems};
@@ -63,6 +63,8 @@ pub struct LaidBox {
     /// coordinates (including shadows, blur, unclipped children, device chrome, and this
     /// box's transform) for universal viewport culling.
     pub paint_bounds: [f32; 4],
+    /// The padding on each side: top, right, bottom, left. Percentages are resolved.
+    pub padding: [f32; 4],
     /// Dimensions inside the resolved padding, borders, and scrollbars.
     pub content_size: (f32, f32),
     pub children: Vec<usize>,
@@ -683,9 +685,8 @@ fn box_bounds(
     let mut unclipped_svg = !b.anonymous && !clips && matches!(b.content, Content::Svg);
     if !clips {
         if let Content::Field(run) = &b.content {
-            let pl = s.padding.left.fixed().unwrap_or(0.0) + s.border.left.used_width();
-            let pt = s.padding.top.fixed().unwrap_or(0.0) + s.border.top.used_width();
-            let pr = s.padding.right.fixed().unwrap_or(0.0) + s.border.right.used_width();
+            let [pt, pr, _, pl] = b.padding;
+            let (pl, pt, pr) = (pl + s.border.left.used_width(), pt + s.border.top.used_width(), pr + s.border.right.used_width());
             let inner_w = (w - pl - pr).max(0.0);
             let line = run.base.line_height;
             let top = if run.wrap { pt } else { ((h - line) / 2.0).max(0.0) };
@@ -724,18 +725,13 @@ fn box_bounds(
             if fx.outline.used_width() > 0.0 && ring > 0.0 {
                 paint = union_aabb(paint, [own[0] - ring, own[1] - ring, own[2] + ring, own[3] + ring]);
             }
-            for sh in &fx.drop_shadows {
-                let outset = sh.blur.max(0.0) * 3.0;
-                paint = union_aabb(paint, [
-                    paint[0] + sh.x - outset,
-                    paint[1] + sh.y - outset,
-                    paint[2] + sh.x + outset,
-                    paint[3] + sh.y + outset,
-                ]);
-            }
-            let blur = fx.filter_blur.max(0.0) * 3.0;
-            if blur > 0.0 {
-                paint = [paint[0] - blur, paint[1] - blur, paint[2] + blur, paint[3] + blur];
+            for op in &fx.filter {
+                let grown = |by: f32, [x, y]: [f32; 2]| [paint[0] + x - by, paint[1] + y - by, paint[2] + x + by, paint[3] + y + by];
+                paint = match op {
+                    FilterOp::Blur(blur) => grown(blur * 3.0, [0.0; 2]),
+                    FilterOp::DropShadow(sh) => union_aabb(paint, grown(sh.blur * 3.0, [sh.x, sh.y])),
+                    FilterOp::Color(_) => paint,
+                };
             }
             if i != 0 && !fx.transforms.is_empty() {
                 hit = transform_aabb(b.rect, hit, &fx.transforms, fx.transform_origin);
@@ -833,9 +829,12 @@ fn collect(
         (l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right - l.scrollbar_size.width).max(0.0),
         (l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom - l.scrollbar_size.height).max(0.0),
     );
+    // Borders are drawn at the width they are authored with, and so is the padding inside them.
+    let padding = taffy.unrounded_layout(id).padding;
+    let padding = [padding.top, padding.right, padding.bottom, padding.left];
     let rect = [x, y, l.size.width, l.size.height];
     let own = [x, y, x + l.size.width.max(0.0), y + l.size.height.max(0.0)];
-    boxes.push(LaidBox { content_size, styled: m.styled, anonymous: m.anonymous, unclipped_svg: false, content: m.content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() });
+    boxes.push(LaidBox { padding, content_size, styled: m.styled, anonymous: m.anonymous, unclipped_svg: false, content: m.content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() });
     let kids: Vec<NodeId> = taffy.children(id).unwrap_or_default();
     let mut child_indices = Vec::with_capacity(kids.len());
     for k in kids {

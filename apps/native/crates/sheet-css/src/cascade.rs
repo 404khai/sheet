@@ -10,7 +10,7 @@ use sheet_model::{Condition, Document, Node, NodeId};
 
 use crate::container::{Container, ContainerQuery, ContainerSizes};
 use crate::selector::{AttrOp, Element, Selector, Specificity, matches, parse_list};
-use crate::shorthand::{expand_into, valid_background};
+use crate::shorthand::{declaration_order, expand_into, valid_background};
 use crate::style::{ComputedStyle, compute_slice};
 
 /// Reusable flat declaration map that retains String capacities across nodes in a cascade,
@@ -401,7 +401,7 @@ impl Sheets {
                     _ => None,
                 }).collect();
                 let Some(selectors) = parse_list(&rule.selector) else { continue };
-                let declarations = rule
+                let mut declarations: Vec<_> = rule
                     .declarations
                     .iter()
                     .map(|(k, v)| {
@@ -409,6 +409,7 @@ impl Sheets {
                         (k.trim().to_ascii_lowercase_keep_custom(), v, imp)
                     })
                     .collect();
+                declarations.sort_by(|a, b| declaration_order(&a.0).cmp(&declaration_order(&b.0)));
                 rules.push(CompiledRule { sheet: sheet.id.clone(), rule_id: rule.id.clone(), selector: rule.selector.clone(), selectors, declarations, containers });
             }
         }
@@ -957,6 +958,7 @@ impl StyledTree {
                         }
                     }
                     if let Some(Node::Element(e)) = node {
+                        let start = decls.len();
                         for (k, v) in &e.styles {
                             let (val, imp) = split_important_ref(v);
                             let key = if k.starts_with("--") || !k.bytes().any(|b| b.is_ascii_uppercase()) {
@@ -965,6 +967,10 @@ impl StyledTree {
                                 Cow::Owned(k.to_ascii_lowercase())
                             };
                             decls.push(((imp, 1, Specificity::default(), seq), key, val, None));
+                        }
+                        decls[start..].sort_by(|a, b| declaration_order(&a.1).cmp(&declaration_order(&b.1)));
+                        for decl in &mut decls[start..] {
+                            decl.0.3 = seq;
                             seq += 1;
                         }
                     }
@@ -1017,7 +1023,7 @@ impl StyledTree {
                         } else {
                             v
                         };
-                        let v = match k == "background" && !valid_background(&v) {
+                        let v = match drops_declaration(k, &v) {
                             true if raw.contains("var(") => Cow::Borrowed("unset"),
                             true => continue,
                             false => v,
@@ -1102,6 +1108,17 @@ impl StyledTree {
             nodes.push(Arc::new(Styled { source, parent, children: std::mem::take(&mut children_of[i]), style, attributes, uses, container }));
         }
         StyledTree { nodes, by_id: Arc::new(by_id), container_queries, sibling_selectors }
+    }
+}
+
+/// Whether `name: value` is invalid, so that the declaration before it still applies. Ask before
+/// expanding a shorthand: none of its longhands count then. Only the properties whose whole value
+/// is checked, backgrounds and corner radii, are ever dropped here.
+pub fn drops_declaration(name: &str, value: &str) -> bool {
+    match name {
+        "background" => !valid_background(value),
+        _ if name.starts_with("border-") && name.ends_with("-radius") => !supports_declaration(name, value),
+        _ => false,
     }
 }
 

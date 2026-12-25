@@ -2,7 +2,7 @@
 
 use crate::color::{ColorValue, Rgba, parse_color};
 use crate::length::{Length, Units, parse_length, split_number};
-use crate::tokens::{function, split_top, split_ws};
+use crate::tokens::{corner_radii, four, function, split_top, split_ws};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stop {
@@ -170,10 +170,41 @@ fn stop_at(s: &str) -> Option<StopAt> {
     }
 }
 
+/// Where a linear gradient's line points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LinearDirection {
+    /// Radians, CSS convention (0 up, π/2 right).
+    Angle(f32),
+    /// `to top right` and the like: its angle follows the box's proportions, so that the color
+    /// halfway runs through the two corners beside the one it names.
+    Corner { right: bool, bottom: bool },
+}
+
+impl LinearDirection {
+    /// The unit vector the line follows in a `w`×`h` box, y pointing down.
+    pub fn resolve(self, w: f32, h: f32) -> (f32, f32) {
+        match self {
+            // What `sin` and `cos` leave of a zero would tilt the line of `to right`.
+            Self::Angle(angle) => {
+                let flat = |v: f32| if v.abs() < 1e-6 { 0.0 } else { v };
+                (flat(angle.sin()), flat(-angle.cos()))
+            }
+            Self::Corner { right, bottom } => {
+                let (sx, sy) = (if right { 1.0 } else { -1.0 }, if bottom { 1.0 } else { -1.0 });
+                let diagonal = w.hypot(h);
+                if diagonal > 0.0 {
+                    (sx * h / diagonal, sy * w / diagonal)
+                } else {
+                    (sx * std::f32::consts::FRAC_1_SQRT_2, sy * std::f32::consts::FRAC_1_SQRT_2)
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Image {
-    /// Angle in radians, CSS convention (0 up, π/2 right).
-    Linear { angle: f32, stops: Stops, repeating: bool },
+    Linear { direction: LinearDirection, stops: Stops, repeating: bool },
     Radial { center: [f32; 2], circle: bool, reach: Reach, stops: Stops, repeating: bool },
     /// Angular origin in radians, clockwise from the top.
     Conic { from: f32, center: [f32; 2], stops: Stops },
@@ -210,23 +241,19 @@ fn angle(s: &str) -> Option<f32> {
     })
 }
 
-fn side_angle(s: &str) -> Option<f32> {
-    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+fn side_or_corner(s: &str) -> Option<LinearDirection> {
+    use std::f32::consts::{FRAC_PI_2, PI};
     let words: Vec<String> = split_ws(s).into_iter().map(str::to_ascii_lowercase).collect();
     if words.first().map(String::as_str) != Some("to") {
         return None;
     }
     let has = |w: &str| words.iter().any(|x| x == w);
-    Some(match (has("top"), has("bottom"), has("left"), has("right")) {
-        (true, _, true, _) => -FRAC_PI_4,
-        (true, _, _, true) => FRAC_PI_4,
-        (_, true, true, _) => PI + FRAC_PI_4,
-        (_, true, _, true) => PI - FRAC_PI_4,
-        (true, _, _, _) => 0.0,
-        (_, true, _, _) => PI,
-        (_, _, true, _) => -FRAC_PI_2,
-        (_, _, _, true) => FRAC_PI_2,
-        _ => return None,
+    let (top, bottom, left, right) = (has("top"), has("bottom"), has("left"), has("right"));
+    Some(match (top || bottom, left || right) {
+        (true, true) => LinearDirection::Corner { right, bottom },
+        (true, false) => LinearDirection::Angle(if top { 0.0 } else { PI }),
+        (false, true) => LinearDirection::Angle(if left { -FRAC_PI_2 } else { FRAC_PI_2 }),
+        (false, false) => return None,
     })
 }
 
@@ -338,9 +365,10 @@ pub fn parse_image(s: &str) -> Option<Image> {
     let rest = |given: bool| if given || first.is_empty() { &parts[1..] } else { &parts[..] };
     match name.as_str() {
         "linear-gradient" | "repeating-linear-gradient" | "-webkit-linear-gradient" => {
-            let turn = side_angle(first).or_else(|| angle(first).filter(|_| parse_color(first).is_none()));
-            let stops = Stops { list: stops(rest(turn.is_some()), stop_at), space };
-            Some(Image::Linear { angle: turn.unwrap_or(std::f32::consts::PI), stops, repeating: name.starts_with("repeating") })
+            let given = side_or_corner(first).or_else(|| angle(first).filter(|_| parse_color(first).is_none()).map(LinearDirection::Angle));
+            let stops = Stops { list: stops(rest(given.is_some()), stop_at), space };
+            let direction = given.unwrap_or(LinearDirection::Angle(std::f32::consts::PI));
+            Some(Image::Linear { direction, stops, repeating: name.starts_with("repeating") })
         }
         "radial-gradient" | "repeating-radial-gradient" => {
             let given = parse_color(split_ws(first).first().copied().unwrap_or("")).is_none();
@@ -531,7 +559,33 @@ pub enum ColorFilter {
     HueRotate(f32),
 }
 
-pub fn parse_color_filters(s: &str) -> Vec<ColorFilter> {
+/// One function of a `filter`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FilterOp {
+    /// The standard deviation of the blur.
+    Blur(f32),
+    /// Its `blur` is the shadow's standard deviation, where a `box-shadow`'s is twice that.
+    DropShadow(Shadow),
+    Color(ColorFilter),
+}
+
+/// The functions of a `filter` in order: each works on what the ones before it drew. One that
+/// Sheet can't read is left out.
+pub fn parse_filter(s: &str, u: &Units) -> Vec<FilterOp> {
+    split_ws(s).into_iter().filter_map(|f| filter_op(f, u)).collect()
+}
+
+pub(crate) fn filter_op(s: &str, u: &Units) -> Option<FilterOp> {
+    let (name, body) = function(s)?;
+    Some(match name.as_str() {
+        "blur" if body.trim().is_empty() => FilterOp::Blur(0.0),
+        "blur" => FilterOp::Blur(parse_length(body, u)?.fixed().filter(|v| v.is_finite() && *v >= 0.0)?),
+        "drop-shadow" => FilterOp::DropShadow(parse_drop_shadow(body, u)?),
+        name => FilterOp::Color(color_filter(name, body)?),
+    })
+}
+
+fn color_filter(name: &str, body: &str) -> Option<ColorFilter> {
     let amount = |body: &str| {
         let body = body.trim();
         if body.is_empty() {
@@ -543,7 +597,7 @@ pub fn parse_color_filters(s: &str) -> Vec<ColorFilter> {
         };
         value.is_finite().then_some(value.max(0.0))
     };
-    split_ws(s).into_iter().filter_map(function).filter_map(|(name, body)| Some(match name.as_str() {
+    Some(match name {
         "brightness" => ColorFilter::Brightness(amount(body)?),
         "contrast" => ColorFilter::Contrast(amount(body)?),
         "saturate" => ColorFilter::Saturate(amount(body)?),
@@ -551,13 +605,59 @@ pub fn parse_color_filters(s: &str) -> Vec<ColorFilter> {
         "sepia" => ColorFilter::Sepia(amount(body)?.min(1.0)),
         "invert" => ColorFilter::Invert(amount(body)?.min(1.0)),
         "opacity" => ColorFilter::Opacity(amount(body)?.min(1.0)),
+        "hue-rotate" if body.trim().is_empty() => ColorFilter::HueRotate(0.0),
         "hue-rotate" => ColorFilter::HueRotate(angle(body.trim())?),
         _ => return None,
-    })).collect()
+    })
 }
 
-/// A `background-position` or the center of a clip shape: an offset on each axis whose
-/// percentage is of the space left over. `right 10px` is `100% - 10px`.
+/// The rectangle of a box that a background is placed in (`background-origin`) or ends at
+/// (`background-clip`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxArea {
+    Border,
+    Padding,
+    Content,
+}
+
+impl BoxArea {
+    pub fn parse(word: &str) -> Option<Self> {
+        Some(match word {
+            "border-box" => Self::Border,
+            "padding-box" => Self::Padding,
+            "content-box" => Self::Content,
+            _ => return None,
+        })
+    }
+}
+
+/// Where a background layer shows (`background-clip`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackgroundClip {
+    /// Up to the edges of this box.
+    Box(BoxArea),
+    /// Only in the letters.
+    Text,
+}
+
+impl BackgroundClip {
+    pub fn parse(word: &str) -> Option<Self> {
+        if word == "text" { Some(Self::Text) } else { BoxArea::parse(word).map(Self::Box) }
+    }
+}
+
+/// Whether `s` is one to four of the words a position is written with.
+pub(crate) fn is_position(s: &str, u: &Units) -> bool {
+    let words = split_ws(s);
+    (1..=4).contains(&words.len())
+        && words.iter().all(|w| {
+            matches!(w.to_ascii_lowercase().as_str(), "left" | "right" | "top" | "bottom" | "center")
+                || matches!(parse_length(w, u), Some(Length::Calc { px, pct }) if px.is_finite() && pct.is_finite())
+        })
+}
+
+/// A `background-position`, `object-position` or the center of a clip shape: an offset on each
+/// axis whose percentage is of the space left over. `right 10px` is `100% - 10px`.
 pub fn parse_position(s: &str, u: &Units) -> [Length; 2] {
     let lower = s.to_ascii_lowercase();
     let words = split_ws(&lower);
@@ -594,11 +694,19 @@ pub fn parse_position(s: &str, u: &Units) -> [Length; 2] {
     [out[0].unwrap_or(Length::pct(50.0)), out[1].unwrap_or(Length::pct(50.0))]
 }
 
+fn parse_radii(s: &str, u: &Units) -> Option<[[Length; 2]; 4]> {
+    let mut out = [[Length::ZERO; 2]; 4];
+    for (to, from) in out.iter_mut().flatten().zip(corner_radii(s)?.iter().flatten()) {
+        *to = parse_length(from, u)?;
+    }
+    Some(out)
+}
+
 /// A `clip-path` shape.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClipShape {
-    /// Insets from the top, right, bottom and left, then the corner radii.
-    Inset([Length; 4], [Length; 4]),
+    /// Insets from the top, right, bottom and left, then each corner's horizontal and vertical radius.
+    Inset([Length; 4], [[Length; 2]; 4]),
     /// Horizontal and vertical radii, and the center.
     Ellipse { circle: bool, radii: [ClipRadius; 2], center: [Length; 2] },
     Polygon { points: Vec<[Length; 2]>, even_odd: bool },
@@ -621,23 +729,13 @@ pub fn parse_clip(s: &str, u: &Units) -> Option<ClipShape> {
         Some((first, rest)) if matches!(first.trim(), "evenodd" | "nonzero") => (first.trim() == "evenodd", rest),
         _ => (false, body),
     };
-    // One to four values for the sides or corners, as `margin` takes them.
-    let four = |words: &[&str]| -> Option<[Length; 4]> {
-        let v: Vec<Length> = words.iter().map(|w| len(w)).collect::<Option<_>>()?;
-        Some(match v.as_slice() {
-            [a] => [*a; 4],
-            [a, b] => [*a, *b, *a, *b],
-            [a, b, c] => [*a, *b, *c, *b],
-            [a, b, c, d] => [*a, *b, *c, *d],
-            _ => return None,
-        })
-    };
     match name.as_str() {
         "inset" => {
             let words = split_ws(body);
             let round = words.iter().position(|w| *w == "round").unwrap_or(words.len());
-            let radii = words.get(round + 1..).and_then(|w| four(w.split(|w| *w == "/").next()?));
-            Some(ClipShape::Inset(four(&words[..round])?, radii.unwrap_or([Length::ZERO; 4])))
+            let sides = words[..round].iter().map(|w| len(w)).collect::<Option<Vec<_>>>()?;
+            let radii = words.get(round + 1..).and_then(|w| parse_radii(&w.join(" "), u));
+            Some(ClipShape::Inset(four(&sides)?, radii.unwrap_or([[Length::ZERO; 2]; 4])))
         }
         "circle" | "ellipse" => {
             let words = split_ws(body);

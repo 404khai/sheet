@@ -56,7 +56,7 @@ impl Reveal {
             let [_, _, w, h] = b.rect;
             if !style.visible || style.opacity == 0. || w < 1. || h < 1. { continue; }
             let shape = if b.children.is_empty() || style.background_color.a > 0. {
-                Shape::Block(style.radius[0].resolve(w.min(h)).unwrap_or(0.))
+                Shape::Block(sheet_render::css_geom::corners(style, w, h)[0])
             } else if let [child] = b.children.as_slice()
                 && let Content::Text(run) = &ed.layout.boxes[*child].content
             {
