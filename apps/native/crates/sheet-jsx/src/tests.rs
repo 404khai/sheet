@@ -565,3 +565,163 @@ fn quoted_aria_and_data_props_are_renamed_to_local_names() {
         assert!(err.contains(message), "{code}: {err}");
     }
 }
+
+#[test]
+fn effect_ui_preserves_string_conversion_class_values_and_builder_keys() {
+    let source = r#"const Badge = (h: Html.H<M>, { flag = false, tone = "brand" }) =>
+        h.span.key(7).class(tone ? tone : "fallback", flag && "active").children(String(flag))"#;
+    let badge = parse(source, "Badge").unwrap();
+    let root = element(&badge.body[0]);
+    assert_eq!(root.attrs["key"], Expr::Literal(Value::Number(7.into())));
+    let Child::Text(label) = &root.children[0] else { panic!("expected text") };
+    for (flag, tone, classes) in [(false, "brand", "brand"), (true, "", "fallback active")] {
+        let props = [("flag".into(), Value::Bool(flag)), ("tone".into(), string(tone))].into();
+        assert_eq!(label.eval(&props), string(&flag.to_string()));
+        assert_eq!(root.attrs["class"].eval(&props), string(classes));
+    }
+    for invalid in ["true", "null", "tone"] {
+        assert!(parse(&source.replace("key(7)", &format!("key({invalid})")), "Badge").is_err());
+    }
+}
+
+#[test]
+fn effect_ui_usage_requires_unambiguous_props_and_ignores_unrelated_calls() {
+    for props in [r#"label: "old", ...extra"#, r#"label: "old", "label": "new""#, "label, label", "[field]: 1"] {
+        let code = format!("const Page = (ui: Html.H<M>) => Badge(ui, {{ {props} }})");
+        assert!(usage(&code, "Page", "Badge", None).is_err(), "{props}");
+    }
+    let code = r#"function Page(h) {
+        Badge(data, options);
+        Badge(h, options);
+        Badge(data, { key: "live" });
+        return <Badge key="live" label="Old" />;
+    }"#;
+    let found = usage(code, "Page", "Badge", Some("live")).unwrap();
+    assert_eq!(found.literals["label"], string("Old"));
+    assert_eq!(found.effect_helper, None);
+}
+
+#[test]
+fn effect_ui_pure_views_and_html_components_lower_and_enforce_safety() {
+    let source = r#"
+import type { View } from "effect/ui";
+import { Html } from "effect/ui/html";
+
+export type CardProps<M> = {
+  readonly tone?: "brand" | "ink";
+  readonly title?: string;
+  readonly showIcon?: boolean;
+  readonly children?: View.Input<M>;
+};
+
+export const Badge = <M>(h: Html.H<M>, { label = "New" }: { readonly label?: string } = {}) =>
+  h.span.class("badge").children(label);
+
+export const Card = <M>(
+  h: Html.H<M>,
+  { tone = "ink", title = "Card", showIcon = true, children }: CardProps<M> = {},
+) =>
+  h.article
+    .id("main-card")
+    .class(Html.classNames("card", tone === "brand" && "card-brand"))
+    .attr("data-tone", tone)
+    .style({ backgroundColor: tone === "brand" ? "var(--brand)" : "var(--ink)", "--pad": "12px" })
+    .children(
+      h.header(
+        showIcon ? h.svg.attrs({ viewBox: "0 0 16 16" }).children(h.svgText.children("i")) : null,
+        h.h2.children(title),
+        Badge(h, { label: "Live" }),
+      ),
+      children ?? h.p.children("Empty"),
+    );
+"#;
+    let card = parse(source, "Card").expect("parse Effect UI pure view");
+    assert_eq!(card.props.len(), 4);
+    assert_eq!(card.props[0].kind, Kind::Options(vec![Value::Text("brand".into()), Value::Text("ink".into())]));
+    assert_eq!(card.props[1].kind, Kind::Text);
+    assert_eq!(card.props[2].kind, Kind::Bool);
+    assert_eq!(card.props[3].kind, Kind::Slot);
+
+    let root = element(&card.body[0]);
+    assert_eq!(root.tag, "article");
+    assert_eq!(root.attrs["id"], Expr::Literal(Value::Text("main-card".into())));
+    assert_eq!(root.attrs["data-tone"], prop("tone"));
+    assert_eq!(root.styles["--pad"], Expr::Literal(Value::Text("12px".into())));
+    assert!(root.styles.contains_key("background-color"));
+
+    let header = element(&root.children[0]);
+    assert_eq!(header.tag, "header");
+    let Child::If { yes, .. } = &header.children[0] else { panic!("conditional icon") };
+    let svg = element(&yes[0]);
+    assert_eq!(svg.tag, "svg");
+    assert_eq!(svg.attrs["viewBox"], Expr::Literal(Value::Text("0 0 16 16".into())));
+    assert_eq!(element(&svg.children[0]).tag, "text");
+
+    let badge_call = element(&header.children[2]);
+    assert_eq!(badge_call.tag, "Badge");
+    assert_eq!(badge_call.attrs["label"], Expr::Literal(Value::Text("Live".into())));
+
+    assert!(matches!(&root.children[1], Child::Slot { name, fallback } if name == "children" && fallback.len() == 1));
+
+    // usage() locates nested Effect UI component calls.
+    let found = usage(source, "Card", "Badge", None).expect("locate Badge(h, ...)");
+    assert_eq!(found.literals["label"], Value::Text("Live".into()));
+
+    // Html.component(...).make({ view: ... }) is supported too.
+    let comp = r#"
+import { Schema } from "effect";
+import { Html } from "effect/ui/html";
+export const Banner = Html.component({
+  name: "Banner",
+  model: Schema.Null,
+  message: Schema.Never,
+}).make({
+  init: () => null,
+  update: ($) => $.model,
+  view: (h, _model, { heading = "Hello" }: { readonly heading?: string }) =>
+    h.section.class("banner").children(h.h1(heading)),
+});
+"#;
+    assert_eq!(single_component_name(comp).unwrap(), "Banner");
+    let banner = parse(comp, "Banner").expect("parse Html.component");
+    assert_eq!(banner.props.len(), 1);
+    assert_eq!(banner.props[0].name, "heading");
+    assert_eq!(element(&banner.body[0]).tag, "section");
+
+    // Interactive/unsafe Effect UI methods and URLs are refused.
+    for bad in [
+        r#"export const Bad = <M>(h: Html.H<M>) => h.button.on("click", "x").children("Go");"#,
+        r#"export const Bad = <M>(h: Html.H<M>) => h.div.onMount(x);"#,
+        r#"export const Bad = <M>(h: Html.H<M>) => h.a.attr("href", "javascript:alert(1)").children("x");"#,
+        r#"export const Bad = <M>(h: Html.H<M>) => h.el("script").children("alert(1)");"#,
+        r#"export const Bad = <M>(h: Html.H<M>) => Badge(h, { href: "javascript:alert(1)" });"#,
+        r#"export const Bad = (h: string) => <span>{h}</span>;"#,
+    ] {
+        assert!(parse(bad, "Bad").is_err(), "expected error for: {bad}");
+    }
+
+    // Html.classNames with a falsy conditional never evaluates to "false".
+    let ink: BTreeMap<String, Value> = [("tone".into(), Value::Text("ink".into()))].into();
+    let brand: BTreeMap<String, Value> = [("tone".into(), Value::Text("brand".into()))].into();
+    assert_eq!(root.attrs["class"].eval(&ink), Value::Text("card".into()));
+    assert_eq!(root.attrs["class"].eval(&brand), Value::Text("card card-brand".into()));
+
+    // exactOptionalPropertyTypes `| undefined` unions parse cleanly.
+    let exact = r#"
+export type ExactProps<M> = {
+  readonly tone?: "brand" | "ink" | undefined;
+  readonly label?: string | undefined;
+  readonly children?: View.Input<M> | undefined;
+};
+export const Exact = <M>(h: Html.H<M>, { tone = "ink", label = "Hi", children }: ExactProps<M> = {}) =>
+  h.span.attr("data-tone", tone).children(label, children);
+"#;
+    let parsed_exact = parse(exact, "Exact").expect("parse exactOptionalPropertyTypes");
+    assert_eq!(parsed_exact.props[0].kind, Kind::Options(vec![Value::Text("brand".into()), Value::Text("ink".into())]));
+    assert_eq!(parsed_exact.props[1].kind, Kind::Text);
+    assert_eq!(parsed_exact.props[2].kind, Kind::Slot);
+
+    // 0-prop Effect UI component refuses inline variant_parameter insertion before `h`.
+    let zero_prop = r#"export const Dot = <M>(h: Html.H<M>) => h.span.children("•");"#;
+    assert!(variant_parameter(zero_prop, "Dot", "variant", false).is_err());
+}

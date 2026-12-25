@@ -168,7 +168,14 @@ impl Document {
                     }
                     if attrs.is_empty() && styles.is_empty() { continue }
                     let usage = source.locations.get(id).ok_or("A generated wrapper changed. Edit the source element instead.")?;
+                    let is_effect_ui = !code[usage.range.clone()].trim_start().starts_with('<');
                     let part = source.component.program.as_ref().and_then(|p| p.parts.get(id));
+                    if !attrs.is_empty() && is_effect_ui {
+                        return Err("Supply a proposedDefinition (for example from getComponent with format: \"effect-ui\") to sync attribute edits on an Effect UI component.".into());
+                    }
+                    if !styles.is_empty() && usage.style_insert.is_none() && is_effect_ui {
+                        return Err("Supply a proposedDefinition (for example from getComponent with format: \"effect-ui\") to add inline styles on an Effect UI component.".into());
+                    }
                     for (key, value) in attrs {
                         jsx::check_attr(&key)?;
                         if variant.is_none() && part.is_some_and(|p| p.attrs.contains_key(&key)) {
@@ -192,7 +199,11 @@ impl Document {
                     if self.index().children(parent).len() != 1 {
                         return Err("Text shares its element with other layers. Provide a proposedDefinition to preserve the other children.".into());
                     }
-                    let range = source.locations.get(parent).and_then(|location| location.children.clone()).ok_or("Cannot locate this text in JSX.")?;
+                    let parent_loc = source.locations.get(parent);
+                    if parent_loc.is_some_and(|loc| !code[loc.range.clone()].trim_start().starts_with('<')) {
+                        return Err("Supply a proposedDefinition (for example from getComponent with format: \"effect-ui\") to sync text edits on an Effect UI component.".into());
+                    }
+                    let range = parent_loc.and_then(|location| location.children.clone()).ok_or("Cannot locate this text in JSX.")?;
                     let previous = source.component.program.as_ref().and_then(|p| p.parts.get(id)).and_then(|p| p.text.as_ref());
                     if previous.is_some() && variant.is_none() {
                         return Err("This text is computed. Change its prop on the usage or supply a proposedDefinition preserving the expression.".into());

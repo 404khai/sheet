@@ -129,6 +129,24 @@ pub(crate) fn attr_value(name: &str, value: Value) -> Result<Option<String>, Str
 }
 
 impl Program {
+    pub fn attribute_bindings(&self) -> Vec<(&str, &str, &str)> {
+        let mut bindings = Vec::new();
+        for (target, part) in &self.parts {
+            for (attribute, expr) in &part.attrs {
+                let mut values = vec![expr];
+                while let Some(value) = values.pop() {
+                    match value {
+                        Expr::Prop(name) => bindings.push((target.as_str(), attribute.as_str(), name.as_str())),
+                        Expr::If(_, yes, no) | Expr::Coalesce(yes, no) => values.extend([yes.as_ref(), no.as_ref()]),
+                        Expr::Concat(parts) if parts.len() == 1 => values.extend(parts),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        bindings
+    }
+
     pub(crate) fn validate(&self) -> Result<(), String> {
         if let Some(link) = &self.source {
             link.validate()?;

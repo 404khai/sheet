@@ -814,8 +814,8 @@ impl Call<'_> {
             "exportDesign" => {
                 let design = str_arg(args, "designId")?;
                 let format = str_arg(args, "format")?;
-                if !matches!(format, "html" | "png" | "jpg" | "webp" | "json" | "tsx" | "jsx") {
-                    return Err(ToolError(format!("`format` must be html, tsx, jsx, png, jpg, webp or json, not \"{format}\". Nothing was exported.")));
+                if !matches!(format, "html" | "png" | "jpg" | "webp" | "json" | "tsx" | "jsx" | "effect-ui") {
+                    return Err(ToolError(format!("`format` must be html, tsx, jsx, effect-ui, png, jpg, webp or json, not \"{format}\". Nothing was exported.")));
                 }
                 let tailwind = match opt_str(args, "styling").unwrap_or("css") {
                     "css" => false,
@@ -842,15 +842,21 @@ impl Call<'_> {
                 }
                 let options = crate::web_export::Options::from_args(args, format).map_err(ToolError)?;
                 let (document, revision) = load(db, design)?;
-                let filename = format!("{}.{format}", slug(&document.name));
+                let ext = if format == "effect-ui" { "ts" } else { format };
+                let filename = format!("{}.{ext}", slug(&document.name));
                 let mut meta = json!({ "filename": filename, "revision": revision });
                 let (mime, bytes, size) = match format {
-                    "html" | "tsx" | "jsx" => {
+                    "html" | "tsx" | "jsx" | "effect-ui" => {
                         let styling = if tailwind { sheet_model::code::Styling::Tailwind } else { sheet_model::code::Styling::Inline };
-                        let lang = match format { "tsx" => Some(sheet_model::code::Lang::Tsx), "jsx" => Some(sheet_model::code::Lang::Jsx), _ => None };
-                        let export = crate::web_export::export(db, &document, opt_str(args, "rootId"), styling, lang, options).map_err(ToolError)?;
+                        let target = match format {
+                            "tsx" => crate::web_export::Target::React(sheet_model::code::Lang::Tsx),
+                            "jsx" => crate::web_export::Target::React(sheet_model::code::Lang::Jsx),
+                            "effect-ui" => crate::web_export::Target::EffectUi,
+                            _ => crate::web_export::Target::Html,
+                        };
+                        let export = crate::web_export::export(db, &document, opt_str(args, "rootId"), styling, target, options).map_err(ToolError)?;
                         export.annotate(&mut meta);
-                        (if lang.is_some() { "text/plain" } else { "text/html" }, export.code.into_bytes(), None)
+                        (if target.is_component_code() { "text/plain" } else { "text/html" }, export.code.into_bytes(), None)
                     }
                     "json" => ("application/json", serde_json::to_string_pretty(&*document)?.into_bytes(), None),
                     _ => {

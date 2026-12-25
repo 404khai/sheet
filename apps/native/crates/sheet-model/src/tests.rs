@@ -795,6 +795,108 @@ mod linked {
     }
 
     #[test]
+    fn effect_ui_refresh_keeps_overrides_on_the_keyed_sibling() {
+        let mut input = source("Row", "Row.ts", r#"const Row = (h: Html.H<M>) =>
+            h.div(h.span.key("a").children("A"), h.span.key("b").children("B"))"#);
+        let (doc, component) = import(&Document::empty("d", "Row", 0.), &input);
+        let html = doc.import_html("<Row />", crate::html::Target::Append { parent: None }).unwrap();
+        let doc = edit(&doc, html.operations);
+        let root = &html.roots[0];
+        let first = doc.index().children(root)[0].clone();
+        let text = doc.index().children(&first)[0].clone();
+        let doc = edit(&doc, doc.plan_text_edit(&text, "Mine".into()).unwrap());
+        input.base_revision = Some(doc.components[&component].source().unwrap().revision.clone());
+        input.code = r#"const Row = (h: Html.H<M>) =>
+            h.div(h.span.key("b").children("B"), h.span.key("a").children("A"))"#.into();
+        let (updated, _) = import(&doc, &input);
+        let html = updated.node_html(root);
+        assert!(html.find("B").unwrap() < html.find("Mine").unwrap(), "{html}");
+    }
+
+    #[test]
+    fn effect_ui_sync_combines_removals_insertions_and_aliased_slot_edits() {
+        let input = source("Panel", "Panel.ts", r#"const Panel = (h: Html.H<M>,
+            { label = "New", tone = "ink", children }: { label?: string; tone?: string; children?: View.Input<M> } = {}) =>
+            h.article.attr("title", label).attr("data-tone", tone).children(children)"#);
+        let (doc, _) = import(&Document::empty("d", "Panel", 0.), &input);
+        let html = doc.import_html(r#"<Panel label="Old"><b>Original</b></Panel>"#, crate::html::Target::Append { parent: None }).unwrap();
+        let doc = edit(&doc, html.operations);
+        let root = &html.roots[0];
+        let id = doc.instance_rooted_at(root).unwrap().id.clone();
+        let text = doc.descendants(&doc.index(), root)[1].clone();
+        for props in [r#"label: "Old""#, r#"children: ui.b.children("Original"), label: "Old""#] {
+            let code = format!("const Page = (ui: Html.H<M>) => Panel(ui, {{ {props} }})");
+            let linked = edit(&doc, doc.link_usage(&LinkUsage {
+                instance_id: id.clone(), path: "Page.ts".into(), owner: "Page".into(), code: code.clone(), ..Default::default()
+            }).unwrap());
+            let changed = edit(&linked, vec![Operation::InstanceSetProps {
+                instance_id: id.clone(),
+                props: [("label".into(), None), ("tone".into(), Some(PropValue::Text("brand".into())))].into(),
+            }]);
+            let changed = edit(&changed, changed.plan_text_edit(&text, "New".into()).unwrap());
+            let mut request = Sync { instance_id: Some(id.clone()), code: code.clone(), include_slots: true, ..Default::default() };
+            let mut preview = changed.preview_component_sync(&request).unwrap();
+            let updated = preview.files[0].apply(&code).unwrap();
+            assert!(updated.contains(r#"tone: "brand""#) && !updated.contains("label:"), "{updated}");
+            assert!(updated.contains(r#"children: ui.b.children("New")"#), "{updated}");
+            let after = edit(&changed, preview.confirm(&[("Page.ts".into(), updated.clone())].into()).unwrap());
+            request.code = updated;
+            assert!(after.preview_component_sync(&request).unwrap().files.is_empty());
+        }
+    }
+
+    #[test]
+    fn effect_ui_exports_bound_custom_styles_textarea_values_and_distinct_names() {
+        let input = source("Html", "Field.ts", r#"const Html = (h: Html.H<M>,
+            { label = "New", color = "navy" }: { label?: string; color?: string } = {}) =>
+            h.el("my-field").style({ display: "flex", color }).children(h.textarea.value(label))"#);
+        let (doc, component) = import(&Document::empty("d", "Html", 0.), &input);
+        let doc = edit(&doc, vec![Operation::InstanceCreate {
+            id: Some("field".into()), root_id: Some("live".into()), component_id: component, parent_id: None,
+            order: 1., props: Default::default(), slots: Default::default(),
+        }]);
+        for styling in [Styling::Inline, Styling::Tailwind] {
+            let code = doc.to_effect_ui(None, styling).unwrap();
+            for expected in ["export const Html2 = <M>", "export const Html3 = Html.component(", "Html2(h",
+                r#""color:" + (color ?? "")"#, "h.textarea.value(label)"] {
+                assert!(code.contains(expected), "missing {expected} in {code}");
+            }
+            if styling == Styling::Inline {
+                assert!(code.contains(r#".attr("style", "display:flex" + ";" + "color:""#), "{code}");
+            } else {
+                assert!(code.contains(r#"class: "flex""#) && code.contains("style: \"color:\""), "{code}");
+            }
+        }
+        let text = doc.descendants(&doc.index(), "live")[1].clone();
+        let changed = edit(&doc, vec![Operation::InstanceSetOverride {
+            instance_id: "field".into(), id: text, value: Override::Text { text: "Local".into() },
+        }]);
+        let code = changed.to_effect_ui(None, Styling::Inline).unwrap();
+        assert!(code.contains("h.textarea.value($parts?.[") && code.contains("?.text ?? label)"), "{code}");
+    }
+
+    #[test]
+    fn effect_ui_reserves_imports_and_prototype_bindings() {
+        use crate::interactions::{Action, Interaction, Trigger};
+        let doc = Document::empty("d", "Schema", 0.);
+        let html = doc.import_html("<button>Play</button>", crate::html::Target::Append { parent: None }).unwrap();
+        let root = &html.roots[0];
+        let doc = edit(&doc, html.operations);
+        let mut doc = edit(&doc, vec![Operation::InteractionAdd {
+            id: root.clone(),
+            interaction: Interaction {
+                id: "toggle".into(), trigger: Trigger::Click,
+                action: Action::ToggleClass { target: root.clone(), class: "active".into() },
+            },
+        }]);
+        for name in ["Schema", "HtmlHead", "Effect", "Component", "Mount", "SheetPrototype"] {
+            doc.name = name.into();
+            let code = doc.to_effect_ui(None, Styling::Inline).unwrap();
+            assert!(code.contains(&format!("export const {name}2 = Html.component(")), "{code}");
+        }
+    }
+
+    #[test]
     fn conditions_drive_classes_styles_and_tokens_without_code_execution() {
         let doc = Document::empty("d", "Card", 0.);
         let input = source("Badge", "src/Badge.tsx", r#"

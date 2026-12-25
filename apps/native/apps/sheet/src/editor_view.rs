@@ -752,6 +752,16 @@ fn component_menu(id: &str, at: crate::menu::Anchor) -> Menu {
                 Err(reason) => e.status = Some(reason),
             }
         }
+        "effect-ui" => {
+            let Some(e) = s.editor_mut() else { return };
+            match e.doc.component_effect_ui(&id) {
+                Ok(code) => {
+                    tx.copy_rich(rune::ClipboardContent::new(code));
+                    e.status = Some("Copied the component definition as Effect UI.".into());
+                }
+                Err(reason) => e.status = Some(reason),
+            }
+        }
         "code" => {
             let Some(e) = s.editor_mut() else { return };
             match e.component_code(&id) {
@@ -775,6 +785,7 @@ fn component_menu(id: &str, at: crate::menu::Anchor) -> Menu {
     .item(Item::new("insert", tr!("Insert instance")).icon(&solid::PLUS))
     .item(Item::new("rename", tr!("Rename")).icon(&solid::PENCIL))
     .item(Item::new("tsx", tr!("Copy as TSX")).icon(&solid::CODE_XML))
+    .item(Item::new("effect-ui", tr!("Copy as Effect UI")).icon(&solid::CODE_XML))
     .item(Item::new("code", tr!("Copy as HTML")).icon(&solid::CODE_XML))
     .separator()
     .item(Item::new("delete", tr!("Delete component")).icon(&solid::TRASH).destructive())

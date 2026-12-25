@@ -23,6 +23,7 @@ Large library files live alongside the database, so backups need both
 | PNG / JPG / WebP | `getWebScreenshot` for a PNG check, or `exportDesign` with `format: "png"`, `"jpg"` or `"webp"`. WebP keeps transparency like PNG. Use `rootId` for a frame crop. Set `pixelRatio` between 1 and 3 |
 | HTML | `exportDesign` with `format: "html"`. Defaults to Page 1. Pass `rootId` for a page, frame or layer. Local images are embedded. The optional Tailwind browser script needs network access |
 | React / Tailwind | `exportCode` with `format: "react"` or `"tailwind"`, `language: "tsx"` or `"jsx"`, and optional `rootId`. Or use `exportDesign` with `format: "tsx"` or `"jsx"` and optional `styling` |
+| Effect UI | `exportCode` with `format: "effect-ui"` (or `format: "tailwind"`, `language: "effect-ui"`), or `exportDesign` with `format: "effect-ui"` and optional `styling: "css"` or `"tailwind"`. Outputs TypeScript for `effect/ui` and `effect/ui/html` |
 | JSON | `exportDesign` with `format: "json"` for the **whole document** including other pages, regardless of `rootId`. Local assets stay references. Don't send it for a frame-only request. |
 | SVG / PDF | Use the native Export inspector. SVG retains supported vector shapes, gradients, images and text; shaders and blur need a raster capture. PDF is one page with a flattened raster image |
 
