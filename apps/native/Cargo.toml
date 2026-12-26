@@ -28,6 +28,7 @@ members = [
   "crates/sheet-icons",
   "crates/sheet-kits",
   "crates/sheet-figma",
+  "crates/sheet-sketch",
   "crates/sheet-paper",
   "crates/sheet-render",
   "crates/sheet-shaders",
@@ -55,6 +56,7 @@ sheet-icons = { path = "crates/sheet-icons" }
 sheet-kits = { path = "crates/sheet-kits" }
 sheet-appkit = { path = "crates/sheet-appkit" }
 sheet-figma = { path = "crates/sheet-figma" }
+sheet-sketch = { path = "crates/sheet-sketch" }
 sheet-paper = { path = "crates/sheet-paper" }
 sheet-render = { path = "crates/sheet-render" }
 sheet-shaders = { path = "crates/sheet-shaders" }
@@ -109,6 +111,8 @@ strip = true
 [profile.release.package.sheet-mcp-launcher]
 opt-level = "z"
 [profile.release.package.sheet-figma]
+opt-level = "z"
+[profile.release.package.sheet-sketch]
 opt-level = "z"
 [profile.release.package.sheet-jsx]
 opt-level = "z"

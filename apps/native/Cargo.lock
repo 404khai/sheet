@@ -3721,6 +3721,7 @@ dependencies = [
  "sheet-server",
  "sheet-setup",
  "sheet-shaders",
+ "sheet-sketch",
  "sheet-updates",
  "sheet-web",
  "tempfile",
@@ -3932,6 +3933,16 @@ dependencies = [
  "serde_json",
  "sheet-css",
  "sheet-model",
+]
+
+[[package]]
+name = "sheet-sketch"
+version = "1.0.6"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sheet-model",
+ "zip",
 ]
 
 [[package]]
