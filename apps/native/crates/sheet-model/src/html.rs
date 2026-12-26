@@ -91,20 +91,34 @@ fn is_component_tag(tag: &str, components: &HashSet<String>) -> bool {
     tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && components.contains(&squash(tag))
 }
 
-/// Whether `next` ends `open` under the HTML Standard's optional end-tag rules (13.1.2.4) and
-/// the start-tag handlers that imply the same ends.
-fn implies_end_tag(open: &str, next: &str) -> bool {
-    match open {
-        "p" => P_CLOSERS.contains(&next) || matches!(next, "li" | "dt" | "dd"),
-        "li" => next == "li",
-        "dt" | "dd" => matches!(next, "dt" | "dd"),
-        "option" => matches!(next, "option" | "optgroup"),
-        "optgroup" => next == "optgroup",
-        "thead" | "tbody" => matches!(next, "tbody" | "tfoot"),
-        "tr" => next == "tr",
-        "td" | "th" => matches!(next, "td" | "th"),
-        _ => false,
+type OpenElement = (String, Vec<(String, String)>, Vec<Raw>);
+
+/// Find the outermost element ended by this start tag within its container.
+/// For example, a new `li` can end both a paragraph and the item containing it.
+fn implied_close(stack: &[OpenElement], next: &str, components: &HashSet<String>) -> Option<usize> {
+    let (ends, boundaries): (&[&str], &[&str]) = match next {
+        "li" => (&["p", "li"], &["ul", "ol", "menu"]),
+        "dt" | "dd" => (&["p", "dt", "dd"], &["dl"]),
+        "option" => (&["option"], &["select", "datalist", "optgroup"]),
+        "optgroup" => (&["option", "optgroup"], &["select", "datalist"]),
+        "tbody" | "tfoot" => (&["thead", "tbody"], &[]),
+        "tr" => (&["tr"], &["thead", "tbody", "tfoot"]),
+        "td" | "th" => (&["td", "th"], &["tr"]),
+        _ if P_CLOSERS.contains(&next) => (&["p"], &["button"]),
+        _ => return None,
+    };
+    let mut at = None;
+    for (i, (open, ..)) in stack.iter().enumerate().rev() {
+        if is_component_tag(open, components) || open.eq_ignore_ascii_case("table")
+            || boundaries.iter().any(|name| open.eq_ignore_ascii_case(name))
+        {
+            break;
+        }
+        if ends.iter().any(|name| open.eq_ignore_ascii_case(name)) {
+            at = Some(i);
+        }
     }
+    at
 }
 
 fn expand_icon(attrs: &mut Vec<(String, String)>, children: &mut Vec<Raw>, resolve: IconResolver, remaining: &mut usize) -> Result<(), String> {
@@ -195,10 +209,10 @@ fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>, co
     let b = html.as_bytes();
     let mut css = String::new();
     // Open elements: (tag, attrs, children). The bottom one collects the top level.
-    let mut stack: Vec<(String, Vec<(String, String)>, Vec<Raw>)> = vec![(String::new(), Vec::new(), Vec::new())];
+    let mut stack: Vec<OpenElement> = vec![(String::new(), Vec::new(), Vec::new())];
     let mut i = 0;
     let mut remaining = MAX_IMPORT_NODES;
-    let mut push = |stack: &mut Vec<(String, Vec<(String, String)>, Vec<Raw>)>, raw: Raw| {
+    let mut push = |stack: &mut Vec<OpenElement>, raw: Raw| {
         let top = stack.last_mut().ok_or("Missing import root.")?;
         push_raw(&mut top.2, raw, &mut remaining, icons)
     };
@@ -311,17 +325,17 @@ fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>, co
             warnings.push("A <link rel=stylesheet> was left out: put the CSS in a <style> block.".into());
             continue;
         }
-        if stack.len() > MAX_ELEMENT_DEPTH {
-            return Err(format!("The markup exceeds {MAX_ELEMENT_DEPTH} nested elements. Flatten the wrappers and try again. Nothing was imported."));
-        }
         if !is_component_tag(&tag, components)
-            && let Some(at) = stack.iter().rposition(|(open, _, _)| !is_component_tag(open, components) && implies_end_tag(&open.to_ascii_lowercase(), &low))
+            && let Some(at) = implied_close(&stack, &low, components)
         {
             while stack.len() > at {
                 if let Some((tag, attrs, children)) = stack.pop() {
                     push(&mut stack, Raw::El { tag, attrs, children })?;
                 }
             }
+        }
+        if stack.len() > MAX_ELEMENT_DEPTH {
+            return Err(format!("The markup exceeds {MAX_ELEMENT_DEPTH} nested elements. Flatten the wrappers and try again. Nothing was imported."));
         }
         if self_closing || VOID.contains(&low.as_str()) {
             push(&mut stack, Raw::El { tag, attrs, children: Vec::new() })?;

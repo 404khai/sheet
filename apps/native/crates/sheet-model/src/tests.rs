@@ -1660,6 +1660,8 @@ fn html_limits_nesting_before_building_the_raw_tree_but_allows_wide_imports() {
         let error = import(&format!("{open}{extra}{close}")).expect_err("too deep");
         assert!(error.contains("nested elements"), "{error}");
     }
+    let wrappers = "<div>".repeat(MAX_ELEMENT_DEPTH - 1);
+    import(&format!("{wrappers}<p>one<p>two")).expect("sibling paragraphs at the depth limit");
     let wide = "<i/>".repeat(html::MAX_IMPORT_NODES);
     assert_eq!(import(&wide).expect("siblings").node_count, html::MAX_IMPORT_NODES);
 }
@@ -1886,6 +1888,43 @@ fn moni73_import_closes_optional_end_tags() {
     assert_eq!(tags(&doc, &rows[1]), ["td"]);
 }
 
+// Import under a frame so the subtree has no canvas positioning styles.
+fn imported_subtree(doc: &Document, markup: &str) -> String {
+    let plan = doc.import_html(&format!("<main>{markup}</main>"), html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&Transaction::new("Import", plan.operations)).expect("apply").document;
+    let index = doc.index();
+    let children = index.children(&plan.roots[0]);
+    assert_eq!(children.len(), 1, "{markup}");
+    doc.portable_node_html(&children[0])
+}
+
+#[test]
+fn implied_end_tags_do_not_cross_nested_containers() {
+    let doc = Document::empty("d", "D", 0.);
+    for markup in [
+        "<ul><li>a<ul><li>b</li></ul></li></ul>",
+        "<ol><li>a<ol><li>b</li></ol></li></ol>",
+        "<dl><dd><dl><dt>term</dt><dd>value</dd></dl></dd></dl>",
+        "<table><tbody><tr><td><table><tbody><tr><td>cell</td></tr></tbody></table></td></tr></tbody></table>",
+    ] {
+        assert_eq!(imported_subtree(&doc, markup), markup);
+    }
+    assert_eq!(
+        imported_subtree(&doc, "<ol><li><UL><LI>a<Li>b</UL></li></ol>"),
+        "<ol><li><ul><li>a</li><li>b</li></ul></li></ol>",
+    );
+}
+
+#[test]
+fn one_start_tag_can_close_multiple_open_elements() {
+    let doc = Document::empty("d", "D", 0.);
+    assert_eq!(imported_subtree(&doc, "<ul><li><p>a<li>b</ul>"), "<ul><li><p>a</p></li><li>b</li></ul>");
+    assert_eq!(
+        imported_subtree(&doc, "<select><optgroup><option>x<optgroup><option>y</select>"),
+        "<select><optgroup><option>x</option></optgroup><optgroup><option>y</option></optgroup></select>",
+    );
+}
+
 #[test]
 fn component_tags_keep_their_nesting_when_their_names_match_html_tags() {
     let element = |id: &str, parent: Option<&str>, tag: &str| Node::Element(ElementNode {
@@ -1903,6 +1942,11 @@ fn component_tags_keep_their_nesting_when_their_names_match_html_tags() {
     };
     let empty = Document::empty("d", "D", 0.0);
     let doc = empty.apply(&Transaction::new("Component", vec![comp])).expect("define").document;
+    assert_eq!(imported_subtree(&doc, "<p><P><div>body</div></P></p>"), "<p><section><div><div>body</div></div></section></p>");
+    assert_eq!(
+        imported_subtree(&doc, "<p><P><p>one<p>two</p></P></p>"),
+        "<p><section><div><p>one</p><p>two</p></div></section></p>",
+    );
     let plan = doc.import_html("<div><P><b>one</b><P><b>two</b></div>", crate::html::Target::Append { parent: None }).expect("import");
     let doc = doc.apply(&Transaction::new("Import", plan.operations)).expect("apply").document;
     let block = doc.ordered_roots()[0].clone();
