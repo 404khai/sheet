@@ -17,7 +17,7 @@
 
 mod mapping;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read};
 
 use serde::Deserialize;
@@ -296,7 +296,7 @@ pub fn from_bytes(bytes: &[u8]) -> Result<PenpotImport, String> {
         warnings.push(format!(
             "Only the first of {} Penpot files in this archive was imported ({}).",
             manifest.files.len(),
-            file.name.as_deref().unwrap_or(&file.id)
+            warning_label(file.name.as_deref().unwrap_or(&file.id))
         ));
     }
 
@@ -363,7 +363,7 @@ pub fn from_bytes(bytes: &[u8]) -> Result<PenpotImport, String> {
             }
             shapes.insert(stem.to_owned(), shape);
         }
-        let roots = page_roots(&shapes);
+        let roots = prepare_tree(&mut shapes);
         pages.push(PenpotPage {
             name: meta.name.unwrap_or_else(|| "Page 1".into()),
             background: meta.background,
@@ -379,44 +379,60 @@ pub fn from_bytes(bytes: &[u8]) -> Result<PenpotImport, String> {
     })
 }
 
-/// The top-level shapes of a page: the children of Penpot's reserved root frame, or the
-/// shapes whose parent is absent when an exporter omitted that frame.
-fn page_roots(shapes: &BTreeMap<String, Shape>) -> Vec<String> {
-    if let Some(root) = shapes.get(ROOT_ID) {
-        let listed: Vec<String> = root
-            .shapes
-            .iter()
-            .filter(|id| *id != ROOT_ID && shapes.contains_key(*id))
-            .cloned()
-            .collect();
-        if !listed.is_empty() {
-            return listed;
+/// Keep explicit child order, then fill missing lists once in shape-id order.
+/// The synthetic frame supplies ordering only and never becomes a layer.
+fn prepare_tree(shapes: &mut BTreeMap<String, Shape>) -> Vec<String> {
+    let mut roots = shapes
+        .remove(ROOT_ID)
+        .map(|root| root.shapes)
+        .unwrap_or_default();
+    for shape in shapes.values_mut() {
+        shape.shapes.retain(|id| id != ROOT_ID);
+    }
+
+    // An explicitly listed child can lack parentId. Don't also place it at the root.
+    let mut listed = HashSet::new();
+    roots.retain(|id| {
+        shapes
+            .get_key_value(id)
+            .is_some_and(|(key, _)| listed.insert(key))
+    });
+    for shape in shapes
+        .values()
+        .filter(|s| matches!(s.kind.as_str(), "group" | "frame"))
+    {
+        listed.extend(shape.shapes.iter().filter(|id| shapes.contains_key(*id)));
+    }
+
+    let mut inferred = BTreeMap::<String, Vec<String>>::new();
+    for (id, shape) in shapes.iter() {
+        if listed.contains(id) {
+            continue;
+        }
+        match shape
+            .parent_id
+            .as_ref()
+            .and_then(|parent| shapes.get_key_value(parent))
+        {
+            // Includes ROOT_ID and references to missing parents.
+            None => roots.push(id.clone()),
+            Some((parent, container)) if container.shapes.is_empty() => {
+                inferred.entry(parent.clone()).or_default().push(id.clone());
+            }
+            _ => {}
         }
     }
-    let children_of = |parent: &str| -> Vec<String> {
-        let mut ids: Vec<String> = shapes
-            .iter()
-            .filter(|(id, shape)| *id != ROOT_ID && shape.parent_id.as_deref() == Some(parent))
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.sort();
-        ids
-    };
-    let orphan = children_of(ROOT_ID);
-    if !orphan.is_empty() {
-        return orphan;
+    for (id, children) in inferred {
+        if let Some(shape) = shapes.get_mut(&id) {
+            shape.shapes = children;
+        }
     }
-    shapes
-        .keys()
-        .filter(|id| *id != ROOT_ID)
-        .filter(|id| {
-            shapes
-                .get(*id)
-                .and_then(|shape| shape.parent_id.as_deref())
-                .is_none_or(|parent| !shapes.contains_key(parent))
-        })
-        .cloned()
-        .collect()
+    roots
+}
+
+/// Keep archive-supplied names bounded even when many warnings refer to one layer.
+fn warning_label(value: &str) -> &str {
+    &value[..value.floor_char_boundary(256)]
 }
 
 fn read_bounded(mut reader: impl Read, limit: u64, what: &str) -> Result<Vec<u8>, String> {

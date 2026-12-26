@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use serde::Deserialize;
 use serde_json::Value;
 use sheet_model::{
     Document, ElementNode, MAX_NODES, NAME_ATTRIBUTE, Namespace, Node, NodeId, Operation, Props,
@@ -10,7 +11,9 @@ use sheet_model::{
     new_id,
 };
 
-use crate::{Fill, PenpotImport, PenpotPage, ROOT_ID, Shape};
+use crate::{Fill, PenpotImport, PenpotPage, Shape, warning_label};
+
+const MAX_WARNINGS: usize = 1_000;
 
 pub enum Placement<'a> {
     Pages,
@@ -50,6 +53,7 @@ pub(crate) fn plan(
                 map.operations.push(Operation::PageSetName {
                     name: Some(first.name.clone()),
                 });
+                map.page_background(first, None);
                 map.page_roots(first, None, 1024.0, [0.0, 0.0])?;
                 order += 1024.0;
             }
@@ -63,16 +67,7 @@ pub(crate) fn plan(
                     background: None,
                     open: true,
                 }))?;
-                if let Some(background) = page
-                    .background
-                    .as_deref()
-                    .and_then(|color| css_color(color, None))
-                    && let Some(Operation::NodeInsert {
-                        node: Node::Element(element),
-                    }) = map.operations.last_mut()
-                {
-                    element.styles.insert("background".into(), background);
-                }
+                map.page_background(page, Some(&id));
                 map.roots.push(id.clone());
                 order += 1024.0;
                 map.page_roots(page, Some(&id), 1024.0, [0.0, 0.0])?;
@@ -131,7 +126,30 @@ impl Mapper {
     }
 
     fn warn(&mut self, layer: &str, message: &str) {
-        self.warnings.push(format!("{layer}: {message}"));
+        if self.warnings.len() < MAX_WARNINGS {
+            self.warnings
+                .push(format!("{}: {message}", warning_label(layer)));
+        } else if self.warnings.len() == MAX_WARNINGS {
+            self.warnings
+                .push("Further Penpot import warnings were omitted.".into());
+        }
+    }
+
+    fn page_background(&mut self, page: &PenpotPage, id: Option<&str>) {
+        let Some(background) = &page.background else {
+            return;
+        };
+        if let Some(color) = css_color(background, None) {
+            self.operations.push(Operation::PageSetStage {
+                page_id: id.map(str::to_owned),
+                color: Some(color),
+            });
+        } else {
+            self.warn(
+                &page.name,
+                "the page background color could not be imported.",
+            );
+        }
     }
 
     /// Places a Penpot page's top-level shapes at `origin`, shifted together so the
@@ -146,10 +164,7 @@ impl Mapper {
         let mut min = [f64::INFINITY, f64::INFINITY];
         for id in &page.roots {
             if let Some(shape) = page.shapes.get(id)
-                && matches!(
-                    shape.kind.as_str(),
-                    "frame" | "group" | "rect" | "circle" | "text"
-                )
+                && import_size(shape).is_ok()
             {
                 let (x, y) = shape.position();
                 min[0] = min[0].min(x);
@@ -186,35 +201,33 @@ impl Mapper {
             self.warn(id, "layers are nested deeper than Sheet imports.");
             return Ok(None);
         }
+        let Some(shape) = page.shapes.get(id) else {
+            return Ok(None);
+        };
         if !seen.insert(id.to_owned()) {
             self.warn(id, "a cycle in the Penpot layer tree was ignored.");
             return Ok(None);
         }
-        let Some(shape) = page.shapes.get(id).cloned() else {
-            return Ok(None);
-        };
-        let label = shape.label().to_owned();
+        let label = shape.label();
         let kind = shape.kind.as_str();
-        if !matches!(kind, "frame" | "group" | "rect" | "circle" | "text") {
-            self.warn(&label, &format!("{kind} layers are not imported yet."));
-            return Ok(None);
-        }
+        let (width, height) = match import_size(shape) {
+            Ok(size) => size,
+            Err(message) => {
+                self.warn(label, &message);
+                return Ok(None);
+            }
+        };
         let (x, y) = shape.position();
         let (left, top) = match parent_position {
             Some((px, py)) => (x - px, y - py),
             None => (x + root_offset[0], y + root_offset[1]),
         };
-        let (width, height) = shape.size();
-        if !matches!(kind, "group") && width <= 0.0 && height <= 0.0 {
-            self.warn(&label, "a shape without a size was dropped.");
-            return Ok(None);
-        }
 
         let mut node = if kind == "frame" {
             let mut node = frame_node(FrameSpec {
                 parent: parent.map(str::to_owned),
                 order,
-                name: &label,
+                name: label,
                 width,
                 height,
                 left,
@@ -244,7 +257,7 @@ impl Mapper {
             };
             element
                 .attributes
-                .insert(NAME_ATTRIBUTE.into(), label.clone());
+                .insert(NAME_ATTRIBUTE.into(), label.to_owned());
             for (key, value) in [
                 ("position", "absolute".to_owned()),
                 ("left", px(left)),
@@ -261,30 +274,16 @@ impl Mapper {
             Node::Element(element)
         };
 
-        self.apply_appearance(&shape, &label, kind, &mut node);
+        self.apply_appearance(shape, label, kind, &mut node);
         let element_id = self.push(node)?;
 
         match kind {
             "frame" | "group" => {
-                let children = if !shape.shapes.is_empty() {
-                    shape.shapes.clone()
-                } else {
-                    let mut ids: Vec<String> = page
-                        .shapes
-                        .iter()
-                        .filter(|(child_id, child)| {
-                            *child_id != ROOT_ID && child.parent_id.as_deref() == Some(id)
-                        })
-                        .map(|(child_id, _)| child_id.clone())
-                        .collect();
-                    ids.sort();
-                    ids
-                };
                 let mut child_order = 1024.0;
-                for child in children {
+                for child in &shape.shapes {
                     self.layer(
                         page,
-                        &child,
+                        child,
                         Some(&element_id),
                         child_order,
                         root_offset,
@@ -296,7 +295,7 @@ impl Mapper {
                 }
             }
             "text" => {
-                let text = text_content(&shape, &label, &mut self.warnings);
+                let text = text_content(shape, &mut |message| self.warn(label, message));
                 let mut text_node = TextNode {
                     id: new_id("text"),
                     parent_id: Some(element_id.clone()),
@@ -395,34 +394,14 @@ impl Mapper {
             }
         }
 
-        if kind != "text" && shape.fills.is_empty() && kind == "frame" {
-            element
-                .styles
-                .insert("background".into(), "transparent".into());
-        }
-        let mut kept_fill = false;
+        let mut background = None;
         for fill in &shape.fills {
-            if fill.fill_color_gradient.is_some()
-                || fill.fill_image.is_some()
-                || fill.fill_opacity_gradient.is_some()
-            {
-                self.warn(label, "gradient and image fills are not imported yet.");
-                continue;
-            }
-            let Some(color) = fill.fill_color.as_deref() else {
-                continue;
-            };
-            if kept_fill {
-                self.warn(
-                    label,
-                    "additional fills were dropped; the first fill was kept.",
-                );
-                continue;
-            }
-            if let Some(css) = css_color(color, fill.fill_opacity) {
-                element.styles.insert("background".into(), css);
-                kept_fill = true;
-            }
+            apply_fill(fill, &mut background, &mut |message| {
+                self.warn(label, message)
+            });
+        }
+        if let Some(color) = background {
+            element.styles.insert("background".into(), color);
         }
         self.apply_stroke(shape, label, element);
     }
@@ -455,7 +434,10 @@ impl Mapper {
             other => {
                 self.warn(
                     label,
-                    &format!("the {other} stroke style is not imported yet."),
+                    &format!(
+                        "the {} stroke style is not imported yet.",
+                        warning_label(other)
+                    ),
                 );
                 return;
             }
@@ -474,6 +456,41 @@ impl Mapper {
         element
             .styles
             .insert("border".into(), format!("{} {style} {color}", px(width)));
+    }
+}
+
+/// Use the same eligibility check for placement and for insertion.
+fn import_size(shape: &Shape) -> Result<(f64, f64), String> {
+    let kind = shape.kind.as_str();
+    if !matches!(kind, "frame" | "group" | "rect" | "circle" | "text") {
+        return Err(format!(
+            "{} layers are not imported yet.",
+            warning_label(kind)
+        ));
+    }
+    let (width, height) = shape.size();
+    if kind != "group" && width <= 0.0 && height <= 0.0 {
+        return Err("a shape without a size was dropped.".into());
+    }
+    Ok((width, height))
+}
+
+fn apply_fill(fill: &Fill, color: &mut Option<String>, warn: &mut impl FnMut(&str)) {
+    if fill.fill_color_gradient.is_some()
+        || fill.fill_image.is_some()
+        || fill.fill_opacity_gradient.is_some()
+    {
+        warn("gradient and image fills are not imported yet.");
+    } else if color.is_some() {
+        warn("additional fills were dropped; the first solid fill was kept.");
+    } else if let Some(css) = fill
+        .fill_color
+        .as_deref()
+        .and_then(|c| css_color(c, fill.fill_opacity))
+    {
+        *color = Some(css);
+    } else {
+        warn("a fill without a supported color was dropped.");
     }
 }
 
@@ -516,7 +533,7 @@ fn px(value: f64) -> String {
 
 pub(crate) fn css_color(hex: &str, opacity: Option<f64>) -> Option<String> {
     let hex = hex.trim().strip_prefix('#')?;
-    if !hex.is_ascii() {
+    if !matches!(hex.len(), 3 | 6 | 8) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let (r, g, b, alpha) = match hex.len() {
@@ -554,31 +571,63 @@ struct TextContent {
     styles: Vec<(String, String)>,
 }
 
-fn text_content(shape: &Shape, label: &str, warnings: &mut Vec<String>) -> TextContent {
+fn text_content(shape: &Shape, warn: &mut impl FnMut(&str)) -> TextContent {
+    let parsed;
     let value = match &shape.content {
-        Some(Value::String(raw)) => serde_json::from_str::<Value>(raw).unwrap_or(Value::Null),
-        Some(value) => value.clone(),
-        None => Value::Null,
+        Some(Value::String(raw)) => {
+            parsed = serde_json::from_str::<Value>(raw).unwrap_or(Value::Null);
+            &parsed
+        }
+        Some(value) => value,
+        None => &Value::Null,
     };
-    let mut style = None;
+
+    let mut styles = Vec::new();
     let mut runs = 0;
-    let mut paragraphs = paragraph_texts(&value, &mut style, &mut runs);
+    let mut paragraphs = paragraph_texts(value, &mut |run| {
+        // Only the first run supplies styles, but report unsupported fills in every run.
+        let mut color = None;
+        if let Some(fills) = run.get("fills").and_then(Value::as_array) {
+            for fill in fills {
+                match Fill::deserialize(fill) {
+                    Ok(fill) => apply_fill(&fill, &mut color, warn),
+                    Err(_) => warn("a malformed text fill was dropped."),
+                }
+            }
+        }
+        if runs == 0 {
+            for (key, property) in [
+                ("fontSize", "font-size"),
+                ("fontFamily", "font-family"),
+                ("fontWeight", "font-weight"),
+                ("fontStyle", "font-style"),
+                ("lineHeight", "line-height"),
+                ("letterSpacing", "letter-spacing"),
+            ] {
+                if let Some(value) = run.get(key) {
+                    match text_property(property, value) {
+                        Some(css) => styles.push((property.into(), css)),
+                        None => warn(&format!("an unsupported {property} value was dropped.")),
+                    }
+                }
+            }
+            if let Some(color) = color {
+                styles.push(("color".into(), color));
+            }
+        }
+        runs += 1;
+    });
     while paragraphs.last().is_some_and(|p| p.is_empty()) {
         paragraphs.pop();
     }
     if runs > 1 {
-        warnings.push(format!(
-            "{label}: rich text runs were flattened to the first run's style."
-        ));
+        warn("rich text runs were flattened to the first run's style.");
     }
-    let mut styles = Vec::new();
-    if let Some(font) = style {
-        for (key, value) in font {
-            styles.push((key, value));
+    if let Some(align) = first_paragraph_align(value) {
+        match text_property("text-align", align) {
+            Some(css) => styles.push(("text-align".into(), css)),
+            None => warn("an unsupported text-align value was dropped."),
         }
-    }
-    if let Some(align) = first_paragraph_align(&value) {
-        styles.push(("text-align".into(), align));
     }
     styles.push(("white-space".into(), "pre-wrap".into()));
     TextContent {
@@ -587,148 +636,76 @@ fn text_content(shape: &Shape, label: &str, warnings: &mut Vec<String>) -> TextC
     }
 }
 
-fn paragraph_texts(
-    node: &Value,
-    style: &mut Option<Vec<(String, String)>>,
-    runs: &mut usize,
-) -> Vec<String> {
-    let kind = node.get("type").and_then(Value::as_str).unwrap_or_default();
+fn paragraph_texts(node: &Value, visit_run: &mut impl FnMut(&Value)) -> Vec<String> {
+    let kind = node.get("type").and_then(Value::as_str);
+    let text = node.get("text").and_then(Value::as_str);
     let characters = node.get("characters").and_then(Value::as_str);
-    let children = node.get("children").and_then(Value::as_array);
-    if kind == "text" || characters.is_some() {
-        *runs += 1;
-        if style.is_none() {
-            *style = Some(text_run_style(node));
-        }
-        return vec![
-            node.get("text")
-                .and_then(Value::as_str)
-                .or(characters)
-                .unwrap_or_default()
-                .to_owned(),
-        ];
+    if kind == Some("text") || (kind.is_none() && text.is_some()) || characters.is_some() {
+        visit_run(node);
+        return vec![text.or(characters).unwrap_or_default().to_owned()];
     }
-    match kind {
-        "paragraph" => {
-            let text = children
-                .into_iter()
-                .flatten()
-                .flat_map(|child| paragraph_texts(child, style, runs))
-                .collect::<Vec<_>>()
-                .join("");
-            vec![text]
-        }
-        _ => children
-            .into_iter()
-            .flatten()
-            .flat_map(|child| paragraph_texts(child, style, runs))
-            .collect(),
+    let children = node
+        .get("children")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|child| paragraph_texts(child, visit_run));
+    if kind == Some("paragraph") {
+        vec![children.collect()]
+    } else {
+        children.collect()
     }
 }
 
-fn first_paragraph_align(node: &Value) -> Option<String> {
-    let kind = node.get("type").and_then(Value::as_str).unwrap_or_default();
-    if kind == "paragraph" {
-        return node
-            .get("textAlign")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+fn first_paragraph_align(node: &Value) -> Option<&Value> {
+    if node.get("type").and_then(Value::as_str) == Some("paragraph") {
+        return node.get("textAlign");
     }
     let children = node.get("children").and_then(Value::as_array)?;
     children.iter().find_map(first_paragraph_align)
 }
 
-fn text_run_style(node: &Value) -> Vec<(String, String)> {
-    let mut styles = Vec::new();
-    if let Some(size) = node.get("fontSize").and_then(css_length) {
-        styles.push(("font-size".into(), size));
+/// These values are also exported in inline CSS. Accept only the property's own syntax.
+fn text_property(property: &str, value: &Value) -> Option<String> {
+    if property == "font-family" {
+        let family = value.as_str()?.trim();
+        if family.is_empty()
+            || family.contains(['"', '\\', ';', '{', '}', '<', '>'])
+            || family.contains(char::is_control)
+        {
+            return None;
+        }
+        let family = family.replace(['-', '_'], " ");
+        return Some(format!("\"{family}\", sans-serif"));
     }
-    if let Some(family) = node
-        .get("fontFamily")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|f| !f.is_empty())
-    {
-        let family = family
-            .replace(['"', '\\', '\n', '\r', ';', '{', '}', '<', '>'], "")
-            .replace(['-', '_'], " ");
-        styles.push(("font-family".into(), format!("\"{family}\", sans-serif")));
-    }
-    if let Some(weight) = node.get("fontWeight").and_then(value_text) {
-        styles.push(("font-weight".into(), weight));
-    }
-    if let Some(style) = node
-        .get("fontStyle")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        styles.push(("font-style".into(), style.to_owned()));
-    }
-    if let Some(line) = node.get("lineHeight").and_then(css_line_height) {
-        styles.push(("line-height".into(), line));
-    }
-    if let Some(spacing) = node.get("letterSpacing").and_then(css_length) {
-        styles.push(("letter-spacing".into(), spacing));
-    }
-    if let Some(fill) = node
-        .get("fills")
-        .and_then(Value::as_array)
-        .and_then(|fills| fills.first())
-        && let Ok(fill) = serde_json::from_value::<Fill>(fill.clone())
-        && let Some(color) = fill
-            .fill_color
-            .as_deref()
-            .and_then(|c| css_color(c, fill.fill_opacity))
-    {
-        styles.push(("color".into(), color));
-    }
-    styles
-}
-
-fn css_line_height(value: &Value) -> Option<String> {
-    match value {
-        Value::Number(value) => value.as_f64().map(number),
-        Value::String(text) => {
-            let text = text.trim();
-            if text.is_empty() {
-                None
-            } else if let Ok(number_value) = text.parse::<f64>() {
-                Some(number(number_value))
-            } else {
-                css_length(value)
+    let text = match value {
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.trim().to_ascii_lowercase(),
+        _ => return None,
+    };
+    match (property, text.as_str()) {
+        ("font-weight", "normal" | "bold" | "bolder" | "lighter")
+        | ("font-style", "normal" | "italic" | "oblique")
+        | ("text-align", "left" | "right" | "center" | "justify" | "start" | "end")
+        | ("line-height" | "letter-spacing", "normal") => Some(text),
+        ("font-weight", _) => {
+            let weight = text.parse::<f64>().ok()?;
+            (1.0..=1000.0).contains(&weight).then(|| weight.to_string())
+        }
+        ("font-size" | "line-height" | "letter-spacing", _) => {
+            let numeric = text.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+            let n = numeric.parse::<f64>().ok()?;
+            if !(n as f32).is_finite() || (n < 0.0 && property != "letter-spacing") {
+                return None;
+            }
+            match &text[numeric.len()..] {
+                "" if property == "line-height" => Some(number(n)),
+                "" => Some(px(n)),
+                unit @ ("px" | "pt" | "em" | "rem" | "%" | "ex" | "ch" | "vw" | "vh" | "vmin"
+                | "vmax" | "pc" | "in" | "cm" | "mm" | "q") => Some(format!("{n}{unit}")),
+                _ => None,
             }
         }
-        _ => None,
-    }
-}
-
-fn css_length(value: &Value) -> Option<String> {
-    match value {
-        Value::Number(number) => number.as_f64().map(px),
-        Value::String(text) => {
-            let text = text.trim();
-            if text.is_empty() {
-                None
-            } else if text
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_digit() || c == '.')
-                && !text.contains(|c: char| c.is_ascii_alphabetic() || c == '%')
-            {
-                text.parse::<f64>().ok().map(px)
-            } else {
-                Some(text.to_owned())
-            }
-        }
-        _ => None,
-    }
-}
-
-fn value_text(value: &Value) -> Option<String> {
-    match value {
-        Value::Number(number) => Some(number.to_string()),
-        Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
         _ => None,
     }
 }

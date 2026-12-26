@@ -6,7 +6,7 @@ writes Penpot's open `.penpot` archive (manifest version 1) for import into Penp
 It is a small, Penpot-authored sample used by `crates/sheet-penpot` tests; it contains
 one file/page with a board, a rounded rectangle, a circle and a text layer.
 
-Generated on 2026-12-25 with:
+Generated on 2026-12-26 with:
 
 ```js
 import * as penpot from "@penpot/library";
@@ -23,7 +23,7 @@ context.addText({
   content: {
     type: "root",
     children: [{ type: "paragraph-set", children: [{ type: "paragraph", textAlign: "left", children: [{
-      type: "text", text: "Hello Penpot", fontSize: "24", fontFamily: "sourcesanspro",
+      text: "Hello Penpot", fontSize: "24", fontFamily: "sourcesanspro",
       fontWeight: "700", fontStyle: "normal", fills: [{ fillColor: "#111111", fillOpacity: 1 }],
     }] }] }],
   },
