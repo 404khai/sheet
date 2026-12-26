@@ -150,6 +150,8 @@ Open the design's **…** menu on the home screen and choose **Visibility → Pu
 
 Designs start **Private**. Only your desktop and your own paired browsers can open them. Choosing **Visibility → Private** or archiving the design ends public access. It cannot erase copies already downloaded.
 
+Agents can do the same over MCP: `shareDesign` makes a design public and returns its hosted view-only link, `listShares` lists public designs or checks one design, and `stopSharing` ends public access after confirmation. The link opens only the read-only viewer, never the loopback MCP server, and it stays live only while Sheet or its background MCP process connects to the relay.
+
 ## Exports and hand-off links
 
 All exports are **one-way** (they do not create a two-way synced file).
