@@ -198,6 +198,26 @@ fn no_stroke(library: sheet_icons::Library) -> String {
     format!("{} icons have no strokeWidth; pass variant (thin, light, regular or bold) instead. Nothing was changed.", library.label())
 }
 
+/// An icon option the schema bounds: `(0, max]`.
+fn icon_number(args: &Value, key: &str, max: f64, verb: &str) -> Result<Option<f64>, ToolError> {
+    let Some(value) = args.get(key) else { return Ok(None) };
+    value.as_f64().filter(|n| *n > 0.0 && *n <= max).map(Some).ok_or_else(|| {
+        ToolError(format!("Pass `{key}` as a number above 0 and up to {max}, not {value}. {verb}"))
+    })
+}
+
+/// An icon colour as CSS accepts it, including a `var(--token)` reference; anything else
+/// would be written into `color` as-is.
+fn icon_color(args: &Value, verb: &str) -> Result<Option<String>, ToolError> {
+    let Some(value) = args.get("color").filter(|v| !v.is_null()) else { return Ok(None) };
+    let color = value.as_str().map(str::trim).filter(|s| !s.is_empty());
+    let token = color.is_some_and(|c| c.strip_prefix("var(--").and_then(|rest| rest.strip_suffix(')')).is_some_and(sheet_model::variables::valid_name));
+    if !color.is_some_and(|c| sheet_css::color::parse_color(c).is_some()) && !token {
+        return Err(ToolError(format!("Pass `color` as a CSS color (a hex value, rgb(), hsl(), oklch() or color name) or a token reference like var(--ink), not {value}. {verb}")));
+    }
+    Ok(color.map(str::to_owned))
+}
+
 /// Renders the capture `args` asks for (rootId, width, pixelRatio).
 /// Where an icon goes: `parentId`, else the `pageId` root, else Page 1's only top-level frame
 /// (refused when there are several), else top level beside the page's other objects; with the
@@ -574,7 +594,9 @@ impl Call<'_> {
         let library = sheet_icons::Library::parse(library).ok_or_else(|| ToolError(format!("`library` must be {}, not \"{library}\". Nothing was inserted.", sheet_icons::Library::choices())))?;
         let name = str_arg(args, "name")?;
         let variant = icon_variant(args)?.unwrap_or_default();
-        let stroke_width = args.get("strokeWidth").and_then(Value::as_f64);
+        let stroke_width = icon_number(args, "strokeWidth", 8.0, "Nothing was inserted.")?;
+        let size = icon_number(args, "size", 2048.0, "Nothing was inserted.")?;
+        let color = icon_color(args, "Nothing was inserted.")?;
         if stroke_width.is_some() && library.stroke().is_none() {
             return Err(ToolError(no_stroke(library)));
         }
@@ -583,8 +605,8 @@ impl Call<'_> {
         let opts = sheet_icons::Options {
             parent: parent.clone(),
             order: doc.next_order(parent.as_deref()),
-            size: args.get("size").and_then(Value::as_f64),
-            color: opt_str(args, "color").map(str::to_owned),
+            size,
+            color,
             stroke_width,
             variant,
             at,
@@ -611,8 +633,8 @@ impl Call<'_> {
         let opts = sheet_icons::Options {
             parent: parent.clone(),
             order: doc.next_order(parent.as_deref()),
-            size: num("size").filter(|s| *s > 0.0 && *s <= 2048.0),
-            color: opt_str(args, "color").map(str::to_owned),
+            size: icon_number(args, "size", 2048.0, "Nothing was inserted.")?,
+            color: icon_color(args, "Nothing was inserted.")?,
             stroke_width: None,
             variant: Default::default(),
             at,
@@ -1132,9 +1154,9 @@ impl Call<'_> {
                     return Err(ToolError(format!("Node \"{node}\" is not an icon. Pass the nodeId insertIcon returned; nothing was changed.")));
                 }
                 let style = sheet_icons::Style {
-                    color: opt_str(args, "color").map(str::to_owned),
-                    size: args.get("size").and_then(Value::as_f64),
-                    stroke_width: args.get("strokeWidth").and_then(Value::as_f64),
+                    color: icon_color(args, "Nothing was changed.")?,
+                    size: icon_number(args, "size", 2048.0, "Nothing was changed.")?,
+                    stroke_width: icon_number(args, "strokeWidth", 8.0, "Nothing was changed.")?,
                 };
                 if style.stroke_width.is_some() && let Some((library, _)) = sheet_icons::info(doc.nodes.get(node)) && library.stroke().is_none() {
                     return Err(ToolError(no_stroke(library)));

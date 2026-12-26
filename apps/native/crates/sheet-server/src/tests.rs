@@ -1259,6 +1259,100 @@ fn phosphor_icons_insert_restyle_and_import_in_a_variant() {
 }
 
 #[test]
+fn moni73_insert_icon_rejects_out_of_range_size() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Icons").expect("design").id;
+    let inserted = ctx.call("insertIcon", &json!({
+        "designId":design, "library":"lucide", "name":"heart", "size":18,
+    })).unwrap_or_else(|e| panic!("{}", e.0));
+    let id = inserted["nodeId"].as_str().expect("id").to_owned();
+    let before = db.get(&design).expect("get").document;
+    for (args, message) in [
+        (json!({"size": -3}), "`size`"),
+        (json!({"size": 0}), "`size`"),
+        (json!({"size": 2049}), "`size`"),
+        (json!({"strokeWidth": -1}), "`strokeWidth`"),
+        (json!({"strokeWidth": 12}), "`strokeWidth`"),
+        (json!({"color": "not a color;}"}), "`color`"),
+        (json!({"color": false}), "`color`"),
+        (json!({"color": 123}), "`color`"),
+        (json!({"color": ""}), "`color`"),
+    ] {
+        let mut insert = json!({"designId":design, "library":"lucide", "name":"heart"});
+        insert.as_object_mut().expect("object").extend(args.as_object().expect("object").clone());
+        let error = ctx.call("insertIcon", &insert).err().unwrap_or_else(|| panic!("insertIcon accepted {args}")).0;
+        assert!(error.contains(message), "{error}");
+        let mut style = json!({"designId":design, "nodeId":id});
+        style.as_object_mut().expect("object").extend(args.as_object().expect("object").clone());
+        let error = ctx.call("styleIcon", &style).err().unwrap_or_else(|| panic!("styleIcon accepted {args}")).0;
+        assert!(error.contains(message), "{error}");
+    }
+    let after = db.get(&design).expect("get").document;
+    assert_eq!(after.nodes.len(), before.nodes.len());
+    assert_eq!(after.element(&id).expect("icon").styles, before.element(&id).expect("icon").styles);
+    assert_eq!(after.element(&id).expect("icon").attributes, before.element(&id).expect("icon").attributes);
+    let icon = after.element(&id).expect("icon");
+    assert_eq!(icon.styles.get("width").map(String::as_str), Some("18px"));
+    assert_eq!(icon.attributes.get("stroke-width").map(String::as_str), Some("2"));
+}
+
+#[test]
+fn moni73_style_icon_rejects_out_of_range_options() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Icons").expect("design").id;
+    let inserted = ctx.call("insertIcon", &json!({
+        "designId":design, "library":"hugeicons", "name":"house-01", "size":24,
+    })).unwrap_or_else(|e| panic!("{}", e.0));
+    let id = inserted["nodeId"].as_str().expect("id").to_owned();
+    let before = db.get(&design).expect("get").document;
+    for (args, message) in [
+        (json!({"size": -3}), "`size`"),
+        (json!({"size": 2049}), "`size`"),
+        (json!({"strokeWidth": -1}), "`strokeWidth`"),
+        (json!({"strokeWidth": 12}), "`strokeWidth`"),
+        (json!({"color": "not a color;}"}), "`color`"),
+        (json!({"size": -3, "color": "#123456"}), "`size`"),
+    ] {
+        let mut style = json!({"designId":design, "nodeId":id});
+        style.as_object_mut().expect("object").extend(args.as_object().expect("object").clone());
+        let error = ctx.call("styleIcon", &style).err().unwrap_or_else(|| panic!("styleIcon accepted {args}")).0;
+        assert!(error.contains(message), "{error}");
+    }
+    let after = db.get(&design).expect("get").document;
+    assert_eq!(after.element(&id).expect("icon").styles, before.element(&id).expect("icon").styles);
+    assert_eq!(after.element(&id).expect("icon").attributes, before.element(&id).expect("icon").attributes);
+    assert!(ctx.call("styleIcon", &json!({"designId":design, "nodeId":id, "color":"#123456", "size":32, "strokeWidth":1.5})).is_ok());
+    ctx.call("styleIcon", &json!({"designId":design, "nodeId":id, "color":"var(--ink)"})).unwrap_or_else(|e| panic!("{}", e.0));
+    assert_eq!(db.get(&design).expect("get").document.element(&id).expect("icon").styles.get("color").map(String::as_str), Some("var(--ink)"));
+    assert!(ctx.call("styleIcon", &json!({"designId":design, "nodeId":id, "color":"var(bad)"})).is_err());
+}
+
+#[test]
+fn moni73_insert_svg_rejects_out_of_range_options() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Svg").expect("design").id;
+    let svg = "<svg viewBox='0 0 24 24'><path d='M1 1h2'/></svg>";
+    for (extra, message) in [
+        (json!({"size": -5}), "`size`"),
+        (json!({"size": 2049}), "`size`"),
+        (json!({"color": "not a color;}"}), "`color`"),
+    ] {
+        let mut args = json!({"designId":design, "svg":svg});
+        args.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        let error = ctx.call("insertSvg", &args).err().unwrap_or_else(|| panic!("insertSvg accepted {extra}")).0;
+        assert!(error.contains(message), "{error}");
+    }
+    assert_eq!(db.revision(&design).expect("unchanged"), Some(0));
+    assert!(ctx.call("insertSvg", &json!({"designId":design, "svg":svg, "size":32, "color":"hsl(210 50% 40%)"})).is_ok());
+}
+
+#[test]
 fn agents_can_compare_candidates_and_replace_a_selected_library_icon() {
     let db = sheet_db::Db::in_memory().expect("db");
     let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
