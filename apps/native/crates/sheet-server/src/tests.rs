@@ -1259,6 +1259,100 @@ fn phosphor_icons_insert_restyle_and_import_in_a_variant() {
 }
 
 #[test]
+fn moni73_insert_icon_rejects_out_of_range_size() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Icons").expect("design").id;
+    let inserted = ctx.call("insertIcon", &json!({
+        "designId":design, "library":"lucide", "name":"heart", "size":18,
+    })).unwrap_or_else(|e| panic!("{}", e.0));
+    let id = inserted["nodeId"].as_str().expect("id").to_owned();
+    let before = db.get(&design).expect("get").document;
+    for (args, message) in [
+        (json!({"size": -3}), "`size`"),
+        (json!({"size": 0}), "`size`"),
+        (json!({"size": 2049}), "`size`"),
+        (json!({"strokeWidth": -1}), "`strokeWidth`"),
+        (json!({"strokeWidth": 12}), "`strokeWidth`"),
+        (json!({"color": "not a color;}"}), "`color`"),
+        (json!({"color": false}), "`color`"),
+        (json!({"color": 123}), "`color`"),
+        (json!({"color": ""}), "`color`"),
+    ] {
+        let mut insert = json!({"designId":design, "library":"lucide", "name":"heart"});
+        insert.as_object_mut().expect("object").extend(args.as_object().expect("object").clone());
+        let error = ctx.call("insertIcon", &insert).err().unwrap_or_else(|| panic!("insertIcon accepted {args}")).0;
+        assert!(error.contains(message), "{error}");
+        let mut style = json!({"designId":design, "nodeId":id});
+        style.as_object_mut().expect("object").extend(args.as_object().expect("object").clone());
+        let error = ctx.call("styleIcon", &style).err().unwrap_or_else(|| panic!("styleIcon accepted {args}")).0;
+        assert!(error.contains(message), "{error}");
+    }
+    let after = db.get(&design).expect("get").document;
+    assert_eq!(after.nodes.len(), before.nodes.len());
+    assert_eq!(after.element(&id).expect("icon").styles, before.element(&id).expect("icon").styles);
+    assert_eq!(after.element(&id).expect("icon").attributes, before.element(&id).expect("icon").attributes);
+    let icon = after.element(&id).expect("icon");
+    assert_eq!(icon.styles.get("width").map(String::as_str), Some("18px"));
+    assert_eq!(icon.attributes.get("stroke-width").map(String::as_str), Some("2"));
+}
+
+#[test]
+fn moni73_style_icon_rejects_out_of_range_options() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Icons").expect("design").id;
+    let inserted = ctx.call("insertIcon", &json!({
+        "designId":design, "library":"hugeicons", "name":"house-01", "size":24,
+    })).unwrap_or_else(|e| panic!("{}", e.0));
+    let id = inserted["nodeId"].as_str().expect("id").to_owned();
+    let before = db.get(&design).expect("get").document;
+    for (args, message) in [
+        (json!({"size": -3}), "`size`"),
+        (json!({"size": 2049}), "`size`"),
+        (json!({"strokeWidth": -1}), "`strokeWidth`"),
+        (json!({"strokeWidth": 12}), "`strokeWidth`"),
+        (json!({"color": "not a color;}"}), "`color`"),
+        (json!({"size": -3, "color": "#123456"}), "`size`"),
+    ] {
+        let mut style = json!({"designId":design, "nodeId":id});
+        style.as_object_mut().expect("object").extend(args.as_object().expect("object").clone());
+        let error = ctx.call("styleIcon", &style).err().unwrap_or_else(|| panic!("styleIcon accepted {args}")).0;
+        assert!(error.contains(message), "{error}");
+    }
+    let after = db.get(&design).expect("get").document;
+    assert_eq!(after.element(&id).expect("icon").styles, before.element(&id).expect("icon").styles);
+    assert_eq!(after.element(&id).expect("icon").attributes, before.element(&id).expect("icon").attributes);
+    assert!(ctx.call("styleIcon", &json!({"designId":design, "nodeId":id, "color":"#123456", "size":32, "strokeWidth":1.5})).is_ok());
+    ctx.call("styleIcon", &json!({"designId":design, "nodeId":id, "color":"var(--ink)"})).unwrap_or_else(|e| panic!("{}", e.0));
+    assert_eq!(db.get(&design).expect("get").document.element(&id).expect("icon").styles.get("color").map(String::as_str), Some("var(--ink)"));
+    assert!(ctx.call("styleIcon", &json!({"designId":design, "nodeId":id, "color":"var(bad)"})).is_err());
+}
+
+#[test]
+fn moni73_insert_svg_rejects_out_of_range_options() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Svg").expect("design").id;
+    let svg = "<svg viewBox='0 0 24 24'><path d='M1 1h2'/></svg>";
+    for (extra, message) in [
+        (json!({"size": -5}), "`size`"),
+        (json!({"size": 2049}), "`size`"),
+        (json!({"color": "not a color;}"}), "`color`"),
+    ] {
+        let mut args = json!({"designId":design, "svg":svg});
+        args.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        let error = ctx.call("insertSvg", &args).err().unwrap_or_else(|| panic!("insertSvg accepted {extra}")).0;
+        assert!(error.contains(message), "{error}");
+    }
+    assert_eq!(db.revision(&design).expect("unchanged"), Some(0));
+    assert!(ctx.call("insertSvg", &json!({"designId":design, "svg":svg, "size":32, "color":"hsl(210 50% 40%)"})).is_ok());
+}
+
+#[test]
 fn agents_can_compare_candidates_and_replace_a_selected_library_icon() {
     let db = sheet_db::Db::in_memory().expect("db");
     let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
@@ -3492,6 +3586,57 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     assert_eq!(invisible["complete"], true);
     let cycle = export(r##"<use id="loop" href="#loop"/>"##, "pdf");
     assert_eq!(cycle["skippedImages"], json!([]));
+}
+
+/// CSS on an SVG can name a `<mask>` inside it, which then cuts the whole box: `mask:url(#m)`.
+#[test]
+fn mcp_document_exports_check_the_masks_that_css_names_in_an_svg() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let design = sheet_db::Db::open(&path).unwrap().create("Masked artwork").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let export = |attrs: &str, inner: &str, format: &str| {
+        let html = format!(r#"<div style="width:80px;height:80px"><svg width="50" height="50" {attrs}>{inner}<rect width="50" height="50"/></svg></div>"#);
+        let (written, err) = call(addr, &sid, "writeHtml", json!({"designId":design,"html":html}));
+        assert!(!err, "{written}");
+        let (file, err) = call(addr, &sid, "exportDesign", json!({"designId":design,"rootId":written["rootIds"][0],"format":format}));
+        assert!(!err, "{file}");
+        file
+    };
+    let masks = r#"<defs><mask id="m"><image href="/api/asset/missing"/></mask><mask id="n"><rect width="25" height="50" fill="white"/></mask></defs>"#;
+    for format in ["pdf", "svg"] {
+        let file = export(r#"style="mask:url(#m)""#, masks, format);
+        assert_eq!(file["complete"], false, "{format}");
+        assert!(!file.to_string().contains("/api/asset/missing"));
+    }
+    let file = export(r#"style="mask:url(#m)""#, masks, "pdf");
+    assert_eq!(file["skippedImages"].as_array().unwrap().len(), 1);
+    assert_eq!(file["skippedImages"][0]["reason"], "unverified");
+    for (attrs, complete) in [
+        ("", true),
+        (r#"style="mask:url(#n)""#, true),
+        // Any of its layers counts.
+        (r#"style="mask-image:url(#n),linear-gradient(#000,#000),url(#m)""#, false),
+        (r#"style="-webkit-mask:url('#m') no-repeat""#, false),
+        // CSS wins over the attribute, whatever it names instead.
+        (r#"mask="url(#m)""#, false),
+        (r#"mask="url(#n)" style="mask:url(#m)""#, false),
+        (r#"mask="url(#m)" style="mask:url(#n)""#, true),
+        (r#"mask="url(#m)" style="mask:linear-gradient(#000,#000)""#, true),
+    ] {
+        assert_eq!(export(attrs, masks, "pdf")["complete"], complete, "{attrs}");
+    }
+    // What the mask is made of counts too, wherever it is, and what is around it can't hide it.
+    for (inner, complete) in [
+        (r##"<image id="p" visibility="hidden" href="/api/asset/missing"/><mask id="m"><use href="#p" visibility="visible"/></mask>"##, true),
+        (r##"<defs><image id="p" href="/api/asset/missing"/></defs><mask id="m"><use href="#p"/></mask>"##, false),
+        (r#"<mask id="n"><image href="/api/asset/missing"/></mask><mask id="m"><rect width="50" height="50" fill="white" mask="url(#n)"/></mask>"#, false),
+        (r#"<g visibility="hidden" opacity="0"><mask id="m"><image href="/api/asset/missing"/></mask></g>"#, false),
+        (r#"<mask id="m"><image visibility="hidden" href="/api/asset/missing"/></mask>"#, true),
+    ] {
+        assert_eq!(export(r#"style="mask:url(#m)""#, inner, "pdf")["complete"], complete, "{inner}");
+    }
 }
 
 #[test]

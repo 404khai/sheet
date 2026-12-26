@@ -615,6 +615,8 @@
   "Import Figma file": "导入 Figma 文件",
   "Import Figma link": "导入 Figma 链接",
   "Import HTML": "导入 HTML",
+  "Import Sketch File": "导入 Sketch 文件",
+  "Import Sketch File…": "导入 Sketch 文件…",
   "Import HTML…": "导入 HTML…",
   "Import a library and a second Figma file into this design first.": "请先将库和第二个 Figma 文件导入此设计。",
   "Imported {{0}} Figma files. {{1}} failed.": "已导入 {{0}} 个 Figma 文件。{{1}} 个失败。",

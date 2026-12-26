@@ -143,6 +143,7 @@ pub(crate) const NEW_DESIGN: FileAction = ("file/new-design", "New Design", |app
 });
 pub(crate) const FIGMA_LINK: FileAction = ("file/import-figma-link", "Import Figma Link…", App::show_figma_link_dialog);
 pub(crate) const FIGMA_FILE: FileAction = ("file/import-figma-file", "Import Figma File…", App::choose_figma_files);
+pub(crate) const SKETCH_FILE: FileAction = ("file/import-sketch-file", "Import Sketch File…", crate::sketch_import::choose_file);
 const RELINK: FileAction = ("file/relink", "Review Component Links…", crate::relink::open);
 const PROJECT: FileAction = ("file/open-project", "Open Folder…", crate::projects::open);
 
@@ -164,7 +165,7 @@ pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, t
         |s: &mut App, parent, files, _| { s.with_editor(|e, db| e.open_html(db, &files, parent.as_deref())); });
 });
 #[cfg(not(target_os = "macos"))]
-const IMPORTS: [FileAction; 5] = [PROJECT, FIGMA_LINK, FIGMA_FILE, RELINK, HTML];
+const IMPORTS: [FileAction; 6] = [PROJECT, FIGMA_LINK, FIGMA_FILE, SKETCH_FILE, RELINK, HTML];
 
 #[cfg(target_os = "macos")]
 pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
@@ -187,6 +188,7 @@ pub fn menu_bar() -> Vec<rune::MenuItem<App>> {
         rune::MenuItem::separator().menu("File"),
         item(FIGMA_LINK),
         item(FIGMA_FILE),
+        item(SKETCH_FILE),
         item(RELINK),
         item(HTML),
         item(("file/close-tab", "Close Tab", |s, _| {
@@ -300,7 +302,8 @@ pub fn file_button(t: &Theme) -> El {
                 .item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))
                 .item(item(RELINK).icon(&solid::LINK))
         };
-        let menu = menu.item(item(HTML).icon(&solid::CODE_XML).keys(keys, Command::Html))
+        let menu = menu.item(item(SKETCH_FILE).icon(&solid::FILE_IMPORT))
+            .item(item(HTML).icon(&solid::CODE_XML).keys(keys, Command::Html))
         .separator()
         .item(item(RULERS).icon(&solid::RULER).keys(keys, Command::Rulers))
         .item(item(PIXEL_GRID).icon(&solid::GRID_3X3).keys(keys, Command::PixelGrid))

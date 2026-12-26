@@ -150,6 +150,8 @@ Open the design's **…** menu on the home screen and choose **Visibility → Pu
 
 Designs start **Private**. Only your desktop and your own paired browsers can open them. Choosing **Visibility → Private** or archiving the design ends public access. It cannot erase copies already downloaded.
 
+Agents can do the same over MCP: `shareDesign` makes a design public and returns its hosted view-only link, `listShares` lists public designs or checks one design, and `stopSharing` ends public access after confirmation. The link opens only the read-only viewer, never the loopback MCP server, and it stays live only while Sheet or its background MCP process connects to the relay.
+
 ## Exports and hand-off links
 
 All exports are **one-way** (they do not create a two-way synced file).
@@ -161,7 +163,7 @@ Image and PDF exports use the artwork’s bounds on open pages. A bounded page k
 | Format | Where to use it | Behavior |
 | --- | --- | --- |
 | **PNG / JPG / WebP** | Export panel (WebP), layer presets PNG/JPG (1×/2×/3×), or MCP (`exportDesign`, `getWebScreenshot`) | GPU-rendered raster; WebP keeps alpha like PNG. Paper shaders render a still frame. |
-| **SVG** | Export panel, layer presets or `exportDesign` with `svg` | Editable vector boxes, borders, gradients, icons, images, and text; shaders and blur require raster export. |
+| **SVG** | Export panel, layer presets or `exportDesign` with `svg` | Editable vector boxes, borders, gradients, shadows, blurs, icons, images, and text. On desktop with a usable GPU, shaders render as still pictures; without a GPU or on browser local fallback, shaders are omitted (the Export panel does not show omission notes, so check the exported file). Backdrop blur is omitted, and some apps ignore blend modes: use PNG, JPG, or WebP when those must stay visible. MCP `exportDesign` reports rasterized effects and omitted features in `warnings` (linked SVG image files rasterized as PNG are not listed). |
 | **PDF** | Export panel, layer presets or `exportDesign` with `pdf` for one page | One flattened raster per page at the selected scale. For a [PDF deck over MCP](./mcp-and-agents.md#export-svg-or-pdf), use `format: "pdf-deck"` with ordered `rootIds` and a `.pdf` filename. |
 | **HTML** | Export panel, right-click → **Copy as HTML**, or MCP (`exportDesign`) | Embeds local images. **Embed licensed fonts** packages supported Inter, IBM Plex Mono and Space Mono faces with notices. Agents can ask for Tailwind classes, whose browser script needs network access. |
 | **React (TSX / JSX)** | MCP (`exportCode`, `exportDesign`) | CSS or Tailwind styling; keeps component props; embeds local images. |

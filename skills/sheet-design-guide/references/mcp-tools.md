@@ -65,7 +65,9 @@ For payloads that the advertised schema describes as generic objects, read
 
 `getPlayUrl` (top-level frame, 8 hours) and `createHandOffLink` (7 days, cannot be
 revoked) return links that open only on this computer. Do not present them as web
-share links, and create a hand-off link only when the person asks for one.
+share links, and create a hand-off link only when the person asks for one. `shareDesign`
+and `stopSharing` publish and unpublish a view-only web link; use them only when the
+person asks to share or stop sharing.
 
 ## Edit and author
 
@@ -140,6 +142,9 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
+| `listShares` | — | `designId` |
+| `shareDesign` | `designId` | — |
+| `stopSharing` | `designId`, `confirmed` | — |
 | `listComments` | `designId` | `nodeId`, `pageId`, `author`, `status`, `agent`, `includeHtml` |
 | `waitForComments` | `designId` | `nodeId`, `pageId`, `author`, `timeoutMs`, `agent`, `includeImage` |
 | `getCommentContext` | `designId` | `commentId`, `threadId`, `includeImage`, `includeActivity`, `attachmentId` |
@@ -191,6 +196,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 - `exportDesign` returns inline SVG as UTF-8 and PDF as base64 in `data`. Pass an absolute `path` for file output and inspect `complete` before delivery. Use `pdf` for a single page.
 - For a [PDF deck](assets-and-exports.md#pick-an-export), verify `pdf-deck` and `rootIds` in the current schema via `tools/list` or Code mode’s `search`. Use `format: "pdf-deck"` with `rootIds` and omit `rootId`. Never fall back to `pdf`. Before delivery, check `pageCount` and `pages[].rootId` against the requested count and order.
 - `finishWork` accepts only `designId` and ends your presence for that design.
+- `shareDesign` makes a design public at its hosted `https://web.sheet.dipxsy.app/d/<device>/<id>` link; anyone with the link can view but not edit. `stopSharing` ends public access and needs `confirmed:true` after the person approves. Neither links to the loopback MCP port.
 
 ## Local protocol recipe
 

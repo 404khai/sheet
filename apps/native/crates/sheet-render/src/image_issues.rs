@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 use sheet_css::paint::Image;
 use sheet_layout::Content;
 
+use crate::paint::picture;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct SkippedImage {
     pub node_id: String,
@@ -30,13 +32,13 @@ pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
         // SVG is drawn as one picture. Its nested image references bypass
         // the ordinary image loader, so it cannot vouch for their pixels.
         if let Some(doc) = svg_doc && matches!(b.content, Content::Svg) && visible(b.styled, b.rect) {
-            nested_svg_images(doc, styled, b.styled, id, &mut skipped);
+            nested_svg_images(doc, styled, b, id, &mut skipped);
         }
         let image = match &b.content {
             Content::Image { src } => Some(src),
             _ => None,
         };
-        let masks = node.style.effects.as_deref().map_or(&[][..], |fx| &fx.mask_images);
+        let masks = picture::mask_layers(&node.style).iter().filter(|layer| picture::own_mask(styled, b, layer).is_none());
         let backgrounds = node.style.background_images().iter().chain(masks).filter_map(|layer| match layer {
             Image::Url(src) => Some(src),
             _ => None,
@@ -53,10 +55,14 @@ pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
     skipped
 }
 
-fn nested_svg_images(doc: &sheet_model::Document, styled: &sheet_css::StyledTree, root: usize, id: &str, skipped: &mut Vec<SkippedImage>) {
+fn nested_svg_images(doc: &sheet_model::Document, styled: &sheet_css::StyledTree, b: &sheet_layout::LaidBox, id: &str, skipped: &mut Vec<SkippedImage>) {
+    let root = b.styled;
     let mut pending = vec![(root, true, false, [None; 2])];
     let (index, restored, elements) = svg_references(doc, styled, root);
     if !elements.values().any(|e| matches!(e.tag, "image" | "feImage")) { return; }
+    // CSS on the SVG masks its whole box with elements inside it, whatever hides those there.
+    let masks = picture::mask_layers(&styled.nodes[root].style).iter().filter_map(|layer| picture::own_mask(styled, b, layer));
+    pending.extend(masks.filter_map(|name| index.get(name)).map(|&j| (j, true, true, inherited_inks(styled, &elements, &index, root, j))));
     let mut visited = HashSet::new();
     let mut reported = HashSet::new();
     while let Some((i, inherited, referenced, above)) = pending.pop() {
@@ -257,6 +263,8 @@ fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag
         // picture::write strips event and data attributes before namespace resolution.
         let raw = key.as_str();
         if raw.starts_with("on") || raw.starts_with("data-") { continue; }
+        // It also leaves out the root's mask where CSS has one for the box.
+        if i == root && raw == "mask" && !picture::mask_layers(&node.style).is_empty() { continue; }
         if matches!(raw, "fill" | "stroke") && value.trim() != "none"
             && !value.trim().starts_with("url(") && sheet_css::color::parse_color(value.trim()).is_none()
         {

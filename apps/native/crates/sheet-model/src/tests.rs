@@ -2880,3 +2880,124 @@ fn two_copies_that_apply_the_same_edit_give_nested_instances_the_same_ids() {
     assert_eq!(doc.instances["third-placeholder-instance"].root_id, "third");
     assert_eq!(doc.instances["third-placeholder-instance-2"].root_id, "third-placeholder");
 }
+
+fn layer_doc() -> Document {
+    Document::empty("d", "D", 0.0)
+}
+
+fn layer_element(id: &str, tag: &str) -> Node {
+    Node::Element(ElementNode {
+        id: id.into(), parent_id: None, order: 1.0, namespace: Namespace::Html,
+        tag: tag.into(), attributes: Default::default(), styles: Default::default(),
+    })
+}
+
+#[test]
+fn moni73_node_patch_rejects_attributes_the_import_path_drops() {
+    let doc = layer_doc()
+        .apply(&Transaction::new("insert", vec![Operation::NodeInsert { node: layer_element("a", "div") }]))
+        .expect("insert").document;
+    let mut attributes = BTreeMap::new();
+    attributes.insert("onclick".to_owned(), Some("alert(1)".to_owned()));
+    attributes.insert("style".to_owned(), Some("color:red".to_owned()));
+    let tx = Transaction::new("patch", vec![Operation::NodePatch {
+        id: "a".into(),
+        patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() },
+    }]);
+    let error = doc.apply(&tx).expect_err("node.patch refuses handler/style attributes");
+    assert!(error.to_string().contains("onclick"), "refusal names the attribute: {error}");
+    assert!(!doc.element("a").expect("a").attributes.contains_key("onclick"));
+}
+
+#[test]
+fn moni73_node_insert_rejects_script_elements() {
+    let tx = Transaction::new("script", vec![
+        Operation::NodeInsert { node: layer_element("sc", "script") },
+        Operation::NodeInsert { node: Node::Text(TextNode {
+            id: "sct".into(), parent_id: Some("sc".into()), order: 1.0, text: "alert(document.domain)".into(),
+        }) },
+    ]);
+    let error = layer_doc().apply(&tx).expect_err("node.insert refuses <script>");
+    assert!(error.to_string().contains("<script>"), "refusal names the tag: {error}");
+}
+
+fn layer_guarded_card() -> Document {
+    let doc = Document::empty("d", "D", 0.0);
+    let doc = doc
+        .apply(&Transaction::new("frame", vec![Operation::NodeInsert { node: layer_element("f", "div") }]))
+        .expect("frame").document;
+    let mut body = layer_element("body", "div");
+    body.set_place(Some("t".to_owned()), 1.0);
+    let template = vec![layer_element("t", "section"), body];
+    doc.apply(&Transaction::new("component", vec![Operation::ComponentDefine {
+        component: Component {
+            id: "c".into(), name: "Card".into(), program: None,
+            template_root_ids: vec!["t".into()], stylesheet_id: None, description: None,
+            props: vec![PropDef { name: "content".into(), kind: PropKind::Slot { target: "body".into() } }],
+        },
+        template,
+        stylesheet: None,
+    }])).expect("define").document
+}
+
+#[test]
+fn moni73_instance_slot_content_and_attribute_overrides_are_guarded() {
+    let doc = layer_guarded_card();
+    let mut script = layer_element("sc", "script");
+    script.set_place(None, 1.0);
+    let slots = [("content".to_owned(), vec![script])].into();
+    let error = doc.apply(&Transaction::new("slot", vec![Operation::InstanceCreate {
+        id: Some("i".into()), root_id: None, component_id: "c".into(),
+        parent_id: Some("f".into()), order: 1.0, props: Default::default(), slots,
+    }])).expect_err("slot content is guarded");
+    assert!(error.to_string().contains("<script>"), "{error}");
+    let doc = doc.apply(&Transaction::new("instance", vec![Operation::InstanceCreate {
+        id: Some("i".into()), root_id: None, component_id: "c".into(),
+        parent_id: Some("f".into()), order: 1.0, props: Default::default(), slots: Default::default(),
+    }])).expect("instance").document;
+    let live = doc.instances["i"].root_id.clone();
+    let error = doc.apply(&Transaction::new("override", vec![Operation::InstanceSetOverride {
+        instance_id: "i".into(), id: live,
+        value: Override::Attributes {
+            attributes: [("onclick".to_owned(), Some("alert(1)".to_owned()))].into(),
+            properties: Default::default(),
+        },
+    }])).expect_err("override attributes are guarded");
+    assert!(error.to_string().contains("onclick"), "{error}");
+}
+
+#[test]
+fn moni73_removing_a_refused_attribute_is_allowed_and_deleting_legacy_content_undoes() {
+    let doc = layer_guarded_card();
+    let doc = doc
+        .apply(&Transaction::new("frame", vec![Operation::NodeInsert {
+            node: Node::Element(ElementNode {
+                id: "a".into(), parent_id: None, order: 2.0, namespace: Namespace::Html, tag: "div".into(),
+                attributes: Default::default(), styles: Default::default(),
+            }),
+        }]))
+        .expect("insert").document;
+    let removal = Transaction::new("remove", vec![Operation::NodePatch {
+        id: "a".into(),
+        patch: NodePatch::Element {
+            tag: None,
+            attributes: [("onclick".to_owned(), None)].into(),
+            styles: BTreeMap::new(),
+        },
+    }]);
+    let applied = doc.apply(&removal).expect("removal is allowed");
+    doc.apply(&applied.inverse).expect("undo of a removal applies");
+
+    let mut refused = ElementNode {
+        id: "legacy".into(), parent_id: None, order: 3.0, namespace: Namespace::Html, tag: "div".into(),
+        attributes: Default::default(), styles: Default::default(),
+    };
+    refused.attributes.insert("onclick".into(), "alert(1)".into());
+    let mut legacy = doc.clone();
+    legacy.nodes.insert("legacy".into(), Node::Element(refused.clone()));
+    let deleted = legacy
+        .apply(&Transaction::new("delete", vec![Operation::NodeDelete { id: "legacy".into() }]))
+        .expect("delete accepted");
+    let undone = deleted.document.apply(&deleted.inverse).expect("undo of a legacy delete applies");
+    assert!(undone.document.element("legacy").is_some());
+}

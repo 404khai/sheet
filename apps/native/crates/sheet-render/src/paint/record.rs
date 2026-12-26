@@ -172,11 +172,8 @@ pub(super) struct Text {
     pub boxes: Vec<(std::ops::Range<usize>, SpanBox)>,
     pub rings: Vec<([f32; 4], [f32; 4], Color, [f32; 4])>,
     pub lines: Vec<TextDecoration>,
-    /// The boxes of inline elements, the lowest first, where the text can't draw them itself.
-    pub chips: Vec<Chip>,
-    /// The letters that the background of their inline element fills, line by line, and the part of
-    /// the element they are in.
-    pub fills: Vec<([f32; 4], Chip)>,
+    /// What it can't draw of its inline elements itself.
+    pub apart: Apart,
     /// The whole paragraph's letters are filled by its box's background.
     pub filled: bool,
     /// The text as its line limit cuts it, drawn instead of the whole.
@@ -186,7 +183,7 @@ pub(super) struct Text {
 /// One line's part of an inline element, with a style that draws it there. Frames are recorded
 /// before their nodes get the places they have in the page, so it keeps that style itself.
 #[derive(Clone)]
-pub(super) struct Chip {
+pub(crate) struct Chip {
     pub rect: [f32; 4],
     pub padding: [f32; 4],
     pub style: Arc<ComputedStyle>,
@@ -205,8 +202,66 @@ impl Chip {
     }
 }
 
+/// Letters of an inline element that its background fills: what of `range` is in `rect`, and the
+/// part of the element they are in.
+#[derive(Clone)]
+pub(crate) struct Fill {
+    pub range: std::ops::Range<usize>,
+    pub rect: [f32; 4],
+    pub chip: Chip,
+}
+
+/// What the text can't draw of its inline elements, in the coordinates of its box.
+#[derive(Clone, Default)]
+pub(crate) struct Apart {
+    /// Whether the text leaves all boxes of inline elements to `chips`.
+    pub boxes: bool,
+    /// Those boxes, the lowest first.
+    pub chips: Vec<Chip>,
+    pub fills: Vec<Fill>,
+}
+
+impl Apart {
+    /// For `run` as its line limit cuts it, in a box of `size`.
+    pub fn of(run: &TextRun, styled: &StyledTree, size: [f32; 2]) -> Self {
+        let filled = || run.spans.iter().filter(|s| s.clip_text);
+        if run.boxes.is_empty() && filled().next().is_none() {
+            return Self::default();
+        }
+        let style_of = |node: &Option<String>| Some(&styled.nodes[*styled.by_id.get(node.as_deref()?)?].style);
+        // The text draws a box in one color, below all letters. A box with pictures needs more, and
+        // one whose background fills its letters has to lie below those. Then the others are drawn
+        // apart as well, since they can hold that box or be in it.
+        let boxes = !run.boxes.is_empty() && (filled().next().is_some()
+            || run.boxes.iter().any(|b| b.radius.iter().any(|&[x, y]| (x - y).abs() > 0.01))
+            || run.boxes.iter().filter_map(|b| style_of(&b.node)?.effects.as_deref()).any(EffectsStyle::has_box_image));
+        let parts = if boxes { crate::text_host::box_fragments(run, size) } else { Vec::new() };
+        let parts: Vec<_> = parts.iter().filter_map(|part| Some((part, Chip::new(part, style_of(&part.inline.node)?)))).collect();
+        let fills = filled().flat_map(|s| {
+            let letters = |range: std::ops::Range<usize>| {
+                let rects = crate::text_host::review_text_boxes(run, size, range.start, range.end);
+                rects.into_iter().map(move |rect| (range.clone(), rect))
+            };
+            let own: Vec<_> = parts.iter().filter(|(part, _)| part.inline.node == s.node).collect();
+            let boxed: Vec<_> = own.chunk_by(|(a, _), (b, _)| a.range == b.range).flat_map(|line| {
+                let range = &line[0].0.range;
+                letters(s.start.max(range.start)..s.end.min(range.end)).filter_map(move |(range, rect)| {
+                    let (_, chip) = line.iter().min_by(|(a, _), (b, _)| apart_from(a.rect, rect).total_cmp(&apart_from(b.rect, rect)))?;
+                    Some(Fill { range, rect, chip: chip.clone() })
+                })
+            }).collect();
+            match style_of(&s.node) {
+                Some(style) if boxed.is_empty() => letters(s.start..s.end)
+                    .map(|(range, rect)| Fill { range, rect, chip: Chip { rect, padding: fixed_padding(style), style: style.clone() } }).collect(),
+                _ => boxed,
+            }
+        }).collect();
+        Self { boxes, chips: parts.into_iter().map(|(_, chip)| chip).collect(), fills }
+    }
+}
+
 /// How far the middle of `inside` is from the rectangle `[x, y, w, h]`.
-fn apart_from([x, y, w, h]: [f32; 4], inside: [f32; 4]) -> f32 {
+pub(crate) fn apart_from([x, y, w, h]: [f32; 4], inside: [f32; 4]) -> f32 {
     let beyond = |from: f32, side: f32, at: f32| (from - at).max(at - from - side).max(0.0);
     beyond(x, w, inside[0] + inside[2] / 2.0) + beyond(y, h, inside[1] + inside[3] / 2.0)
 }
@@ -220,7 +275,7 @@ impl Text {
         }
         Self {
             font: style(run), ink: Color::BLACK, spans, styles: crate::text_host::span_styles(run), boxes: span_boxes(run, false),
-            rings: Vec::new(), lines: Vec::new(), chips: Vec::new(), fills: Vec::new(), filled: false, cut: None,
+            rings: Vec::new(), lines: Vec::new(), apart: Apart::default(), filled: false, cut: None,
         }
     }
 
@@ -276,41 +331,16 @@ impl Text {
                 span.underline = span.underline.map(|color| tint.alpha(tint.a * color.a));
             }
         }
-        let style_of = |node: &Option<String>| Some(&styled.nodes[*styled.by_id.get(node.as_deref()?)?].style);
-        // The text draws a box in one color, below all letters. A box with pictures needs more, and
-        // one whose background fills its letters has to lie below those. Then the others are drawn
-        // apart as well, since they can hold that box or be in it.
-        let apart = tint.is_none() && !run.boxes.is_empty() && (run.spans.iter().any(|s| s.clip_text)
-            || run.boxes.iter().any(|b| b.radius.iter().any(|&[x, y]| (x - y).abs() > 0.01))
-            || run.boxes.iter().filter_map(|b| style_of(&b.node)?.effects.as_deref()).any(EffectsStyle::has_box_image));
-        let parts = if apart { crate::text_host::box_fragments(run, [w, h]) } else { Vec::new() };
-        let parts: Vec<_> = parts.iter().filter_map(|part| Some((part, Chip::new(part, style_of(&part.inline.node)?)))).collect();
-        let fills = run.spans.iter().filter(|s| s.clip_text && tint.is_none()).flat_map(|s| {
-            let letters = |start, end| crate::text_host::review_text_boxes(run, [w, h], start, end).into_iter();
-            let own: Vec<_> = parts.iter().filter(|(part, _)| part.inline.node == s.node).collect();
-            let boxed: Vec<_> = own.chunk_by(|(a, _), (b, _)| a.range == b.range).flat_map(|line| {
-                let range = &line[0].0.range;
-                letters(s.start.max(range.start), s.end.min(range.end)).filter_map(move |rect| {
-                    let (_, chip) = line.iter().min_by(|(a, _), (b, _)| apart_from(a.rect, rect).total_cmp(&apart_from(b.rect, rect)))?;
-                    Some((rect, chip.clone()))
-                })
-            }).collect();
-            match style_of(&s.node) {
-                Some(style) if boxed.is_empty() => letters(s.start, s.end)
-                    .map(|rect| (rect, Chip { rect, padding: fixed_padding(style), style: style.clone() })).collect(),
-                _ => boxed,
-            }
-        }).collect();
+        let apart = if tint.is_none() { Apart::of(run, styled, [w, h]) } else { Apart::default() };
         Self {
             font: style(run),
             ink: tint.map_or_else(|| color(run.base.color), |tint| tint.alpha(tint.a * run.base.color.a)),
             spans,
             styles: crate::text_host::span_styles(run),
-            boxes: span_boxes(run, tint.is_none() && !apart),
-            rings: if tint.is_none() && !apart { crate::text_host::nested_borders(run, length) } else { Vec::new() },
+            boxes: span_boxes(run, tint.is_none() && !apart.boxes),
+            rings: if tint.is_none() && !apart.boxes { crate::text_host::nested_borders(run, length) } else { Vec::new() },
             lines,
-            chips: parts.into_iter().map(|(_, chip)| chip).collect(),
-            fills,
+            apart,
             filled: false,
             cut: cut.clone().map(Box::new),
         }
@@ -318,7 +348,7 @@ impl Text {
 }
 
 /// An outline around the letters in `ranges`.
-pub(super) struct Stroke {
+pub(crate) struct Stroke {
     pub width: f32,
     pub ink: sheet_css::Rgba,
     /// The letters cover its inner half.
@@ -327,7 +357,7 @@ pub(super) struct Stroke {
 }
 
 /// The outlines of a paragraph's letters. Inline elements can have their own, or none.
-pub(super) fn strokes(run: &TextRun) -> Vec<Stroke> {
+pub(crate) fn strokes(run: &TextRun) -> Vec<Stroke> {
     let mut out: Vec<Stroke> = Vec::new();
     let mut add = |range: std::ops::Range<usize>, detail: Option<&sheet_css::style::TextDetail>, text: sheet_css::Rgba| {
         let Some(detail) = detail.filter(|d| d.stroke_width > 0.0 && range.start < range.end) else { return };
