@@ -12,9 +12,14 @@ use super::*;
 /// Clip shapes and masks are drawn at up to this many pixels a side.
 const MASK_SIDE: f32 = 2_048.0;
 
+/// How many pixels the longer side of a `w`×`h` box takes, for shapes that stay sharp when zoomed in.
+pub(super) fn shape_side(w: f32, h: f32) -> f32 {
+    (w.max(h) * 4.0).clamp(256.0, MASK_SIDE)
+}
+
 /// The first tile of a background or mask layer, and the axes it repeats on.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Tiles {
+pub(crate) struct Tiles {
     pub rect: [f32; 4],
     pub repeat: BackgroundRepeat,
 }
@@ -34,7 +39,7 @@ enum Part {
 type Clip = ([f32; 4], Radii);
 
 /// How the layers of one property are sized, placed and repeated.
-pub(super) struct Placement<'a> {
+pub(crate) struct Placement<'a> {
     pub size: &'a [String],
     pub position: &'a [[Length; 2]],
     pub repeat: &'a [BackgroundRepeat],
@@ -50,11 +55,12 @@ impl<'a> Placement<'a> {
         Self { size: &fx.background_size, position: &fx.background_position, repeat: &fx.background_repeat, layers: &fx.background_layers, owner: Some((s, fx, padding)) }
     }
 
-    fn mask(fx: &'a EffectsStyle) -> Self {
+    pub fn mask(fx: &'a EffectsStyle) -> Self {
         Self { size: &fx.mask_size, position: &fx.mask_position, repeat: &fx.mask_repeat, layers: &fx.mask_layers, owner: None }
     }
 
-    fn layer(&self, k: usize) -> usize {
+    /// Which CSS layer picture `k` is.
+    pub fn layer(&self, k: usize) -> usize {
         self.layers.get(k).copied().unwrap_or(k)
     }
 
@@ -114,6 +120,13 @@ impl<'a> Placement<'a> {
 impl Tiles {
     /// The corners of every tile that shows in a `w`×`h` box.
     pub fn corners(&self, w: f32, h: f32) -> Vec<[f32; 2]> {
+        let [columns, rows] = self.grid(w, h);
+        rows.into_iter().flat_map(|y| columns.iter().map(move |&x| [x, y])).collect()
+    }
+
+    /// The left edge of each column and the top of each row of tiles that shows in a `w`×`h` box. There
+    /// is a tile where any two of them meet, which may be a lot more than anyone can draw.
+    pub fn grid(&self, w: f32, h: f32) -> [Vec<f32>; 2] {
         let [x, y, tw, th] = self.rect;
         let axis = |start: f32, step: f32, whole: f32, repeat: bool| -> Vec<f32> {
             if !repeat {
@@ -130,8 +143,7 @@ impl Tiles {
             (0..count.min(MAX_TILES)).map(|k| at + step * k as f32).collect()
         };
         let (across, down) = self.repeat.tiles();
-        let columns = axis(x, tw, w, across);
-        axis(y, th, h, down).into_iter().flat_map(|y| columns.iter().map(move |&x| [x, y])).collect()
+        [axis(x, tw, w, across), axis(y, th, h, down)]
     }
 }
 
@@ -153,7 +165,6 @@ pub(super) fn split_border(sides: &[Border; 4], radii: &Radii) -> bool {
 
 /// A border whose sides differ, over a `w`×`h` box.
 pub(super) fn border_layers(sides: &[Border; 4], radii: &Radii, w: f32, h: f32) -> Vec<El> {
-    let widths = sides.map(|side| side.used_width());
     let first = sides[0];
     if first.style == BorderStyle::Double && sides.iter().all(|side| *side == first)
         && let Some(radii) = plain_corners(radii, w, h)
@@ -166,6 +177,14 @@ pub(super) fn border_layers(sides: &[Border; 4], radii: &Radii, w: f32, h: f32) 
             inner.corners(radii.map(|r| (r - inset).max(0.0))).border(line, color(first.color)),
         ];
     }
+    side_paths(sides, radii, w, h).into_iter().map(|(ink, d)| {
+        el().absolute(0.0, 0.0).size(w, h).shape(Shape::new().view_box(w.max(1.0), h.max(1.0)).fill_svg(&d, color(ink)))
+    }).collect()
+}
+
+/// The sides of a border over a `w`×`h` box as filled shapes, one for each color they have.
+pub(crate) fn side_paths(sides: &[Border; 4], radii: &Radii, w: f32, h: f32) -> Vec<(sheet_css::Rgba, String)> {
+    let widths = sides.map(|side| side.used_width());
     let rounded = radii.iter().flatten().any(|r| *r > 0.0);
     let [top, right, bottom, left] = widths;
     // Sides of one color share a path, so a see-through color is no darker where their dashes cross.
@@ -225,9 +244,7 @@ pub(super) fn border_layers(sides: &[Border; 4], radii: &Radii, w: f32, h: f32) 
             }
         }
     }
-    inks.into_iter().map(|(ink, d)| {
-        el().absolute(0.0, 0.0).size(w, h).shape(Shape::new().view_box(w.max(1.0), h.max(1.0)).fill_svg(&d, color(ink)))
-    }).collect()
+    inks
 }
 
 /// One side of a rounded border, from the middle of one corner to the middle of the next.
@@ -576,6 +593,19 @@ impl Mixed {
 /// The most color steps the shader takes, three rows each.
 const MOST_STEPS: usize = 5;
 
+pub(crate) fn color_matrix(filter: ColorFilter) -> ColorMatrix {
+    match filter {
+        ColorFilter::Brightness(v) => ColorMatrix::brightness(v),
+        ColorFilter::Contrast(v) => ColorMatrix::contrast(v),
+        ColorFilter::Saturate(v) => ColorMatrix::saturate(v),
+        ColorFilter::Grayscale(v) => ColorMatrix::grayscale(v),
+        ColorFilter::Sepia(v) => ColorMatrix::sepia(v),
+        ColorFilter::Invert(v) => ColorMatrix::invert(v),
+        ColorFilter::Opacity(v) => ColorMatrix::opacity(v),
+        ColorFilter::HueRotate(v) => ColorMatrix::hue_rotate(v),
+    }
+}
+
 /// The color filters as matrices to apply in turn. CSS clamps the colors after each filter, so
 /// two become one only when the first can't leave the range.
 fn color_steps(filters: &[ColorFilter]) -> Vec<ColorMatrix> {
@@ -585,16 +615,7 @@ fn color_steps(filters: &[ColorFilter]) -> Vec<ColorMatrix> {
     });
     let mut steps: Vec<ColorMatrix> = Vec::new();
     for filter in filters {
-        let next = match *filter {
-            ColorFilter::Brightness(v) => ColorMatrix::brightness(v),
-            ColorFilter::Contrast(v) => ColorMatrix::contrast(v),
-            ColorFilter::Saturate(v) => ColorMatrix::saturate(v),
-            ColorFilter::Grayscale(v) => ColorMatrix::grayscale(v),
-            ColorFilter::Sepia(v) => ColorMatrix::sepia(v),
-            ColorFilter::Invert(v) => ColorMatrix::invert(v),
-            ColorFilter::Opacity(v) => ColorMatrix::opacity(v),
-            ColorFilter::HueRotate(v) => ColorMatrix::hue_rotate(v),
-        };
+        let next = color_matrix(*filter);
         let full = steps.len() == MOST_STEPS;
         match steps.last_mut() {
             Some(last) if full || !clamps(last) => *last = last.then(next),
@@ -731,9 +752,10 @@ impl<'a> Effects<'a> {
         self.passes[0].blur > 0.0
     }
 
-    /// Applies them to the drawn box `e`. `outer` is the element that takes its place when it is
-    /// nested. `layered` tells that the box draws more than one thing, which fade together.
-    pub fn apply(self, mut e: El, w: f32, h: f32, images: &crate::Images, layered: bool, outer: impl FnOnce() -> El) -> El {
+    /// Applies them to the drawn box `e`. `masks` is what [`masks`] finds for it. `outer` is the element
+    /// that takes its place when it is nested. `layered` tells that the box draws more than one thing,
+    /// which fade together.
+    pub fn apply(self, mut e: El, w: f32, h: f32, masks: &[Option<Picture>], layered: bool, outer: impl FnOnce() -> El) -> El {
         let Self { s, fx, passes, brightness, mut keep } = self;
         if let Some(brightness) = brightness {
             e = e.brightness(brightness);
@@ -749,7 +771,7 @@ impl<'a> Effects<'a> {
                 }
             }
             if let Some(fx) = fx {
-                e = recolor(e, s, fx, &pass.colors, i == last, [w, h], images);
+                e = recolor(e, s, fx, &pass.colors, i == last, [w, h], masks);
             }
             if pass.blur > 0.0 {
                 e = e.blur(pass.blur);
@@ -775,7 +797,7 @@ impl<'a> Effects<'a> {
 
 /// Applies color filters to a finished subtree, and the box's `clip-path` and `mask` when it is
 /// `cut` here.
-fn recolor(e: El, s: &ComputedStyle, fx: &EffectsStyle, colors: &[ColorFilter], cut: bool, [w, h]: [f32; 2], images: &crate::Images) -> El {
+fn recolor(e: El, s: &ComputedStyle, fx: &EffectsStyle, colors: &[ColorFilter], cut: bool, [w, h]: [f32; 2], masks: &[Option<Picture>]) -> El {
     let masked = cut && (fx.clip.is_some() || !fx.mask_images.is_empty());
     if !masked && colors.is_empty() {
         return e;
@@ -783,7 +805,7 @@ fn recolor(e: El, s: &ComputedStyle, fx: &EffectsStyle, colors: &[ColorFilter], 
     thread_local! {
         static SPEC: ShaderSpec = ShaderSpec::new(SUBTREE);
     }
-    let mask = if masked { mask(s, fx, w, h, images) } else { None };
+    let mask = if masked { mask(s, fx, w, h, masks) } else { None };
     let steps = color_steps(colors);
     // Opacity is the one filter that changes alpha, and it changes nothing else.
     let alpha = steps.iter().map(|step| step.to_rows()[3][3]).product::<f32>();
@@ -839,25 +861,41 @@ pub(crate) fn clip_path(shape: &ClipShape, w: f32, h: f32) -> (String, bool) {
 
 /// What shows of a box, as the alpha of a picture stretched over it. `None` for a
 /// box with no size.
-fn mask(s: &ComputedStyle, fx: &EffectsStyle, w: f32, h: f32, images: &crate::Images) -> Option<rune::Pixels> {
-    let pictures = pictures(&fx.mask_images, images);
-    let key = format!("{w} {h} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}", drawn_from(&pictures), fx.clip, fx.mask_images, fx.mask_layers, fx.mask_size, fx.mask_position, fx.mask_repeat, s.color);
-    kept(key, || draw_mask(s, fx, w, h, &pictures))
+fn mask(s: &ComputedStyle, fx: &EffectsStyle, w: f32, h: f32, masks: &[Option<Picture>]) -> Option<rune::Pixels> {
+    if fx.clip.is_none() && let [Some(Picture { pixels, natural: None })] = masks {
+        return Some(pixels.clone());
+    }
+    let key = format!("{w} {h} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}", drawn_from(masks), fx.clip, fx.mask_images, fx.mask_layers, fx.mask_size, fx.mask_position, fx.mask_repeat, s.color);
+    kept(key, || draw_mask(s, fx, w, h, masks))
 }
 
-type Picture = Option<(rune::Pixels, (f32, f32))>;
+/// What a layer is drawn from.
+pub(super) struct Picture {
+    pixels: rune::Pixels,
+    /// Its own size, for CSS to scale, place and repeat it. One without covers the box, whatever CSS
+    /// says about its layers.
+    natural: Option<(f32, f32)>,
+}
 
 /// The pictures among `layers`. One that is loading or missing is a clear layer, as in CSS.
-fn pictures(layers: &[Image], images: &crate::Images) -> Vec<Picture> {
+fn pictures(layers: &[Image], images: &crate::Images) -> Vec<Option<Picture>> {
     layers.iter().map(|image| match image {
-        Image::Url(src) => images.get(src),
+        Image::Url(src) => images.get(src).map(|(pixels, natural)| Picture { pixels, natural: Some(natural) }),
         _ => None,
     }).collect()
 }
 
+/// The pictures among the layers of the mask of box `b`, with each `<mask>` in its own SVG as one.
+pub(super) fn masks(doc: &Document, styled: &StyledTree, b: &LaidBox, images: &crate::Images) -> Vec<Option<Picture>> {
+    picture::mask_layers(&styled.nodes[b.styled].style).iter().flat_map(|layer| match picture::own_mask(styled, b, layer) {
+        Some(id) => vec![picture::mask(doc, styled, b, id).map(|pixels| Picture { pixels, natural: None })],
+        None => pictures(std::slice::from_ref(layer), images),
+    }).collect()
+}
+
 /// Tells pictures apart that came from the same address at different times.
-fn drawn_from(pictures: &[Picture]) -> Vec<Option<(u64, u64)>> {
-    pictures.iter().map(|picture| picture.as_ref().map(|(pixels, _)| pixels.signature())).collect()
+fn drawn_from(pictures: &[Option<Picture>]) -> Vec<Option<(u64, u64)>> {
+    pictures.iter().map(|picture| picture.as_ref().map(|picture| picture.pixels.signature())).collect()
 }
 
 /// The picture last drawn for `key`, or a new one.
@@ -971,25 +1009,33 @@ pub(super) fn fill_text(e: El, s: &ComputedStyle, w: f32, h: f32, padding: [f32;
     thread_local! {
         static SPEC: ShaderSpec = ShaderSpec::new(FILL);
     }
-    let fx = s.effects.as_deref()?;
-    let pictures = pictures(&fx.background_images, images);
-    let fill = backgrounds(s, fx, Part::Letters, [w, h], padding, 1_024.0, &pictures)?;
+    let fill = lettered(s, w, h, padding, images)?;
     Some(e.shader(ElementShader::new(&SPEC.with(ShaderSpec::clone)).texture(&fill)))
 }
 
+/// What shows in the letters of a `w`×`h` box alone, as one picture to cut to them.
+pub(crate) fn lettered(s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4], images: &crate::Images) -> Option<rune::Pixels> {
+    let fx = s.effects.as_deref()?;
+    backgrounds(s, fx, Part::Letters, [w, h], padding, 1_024.0, &pictures(&fx.background_images, images))
+}
+
+/// Whether letters show more than the backgrounds clipped to them. They show the layers over their
+/// own too, and mix with what lies below them.
+pub(crate) fn letters_mix(fx: &EffectsStyle) -> bool {
+    !fx.background_blend.is_empty() || fx.lowest_text_layer().is_some_and(|lowest| box_images(fx).any(|(k, ..)| fx.background_layer(k) < lowest))
+}
+
 /// The backgrounds and the color a box shows, mixed by `background-blend-mode`, as one picture.
-pub(super) fn blended(s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4], images: &crate::Images) -> Option<rune::Pixels> {
+pub(crate) fn blended(s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4], images: &crate::Images) -> Option<rune::Pixels> {
     let fx = s.effects.as_deref()?;
     let pictures = pictures(&fx.background_images, images);
     let most = if pictures.iter().any(Option::is_some) { MASK_SIDE } else { 1_024.0 };
     backgrounds(s, fx, Part::Box, [w, h], padding, most, &pictures)
 }
 
-fn backgrounds(s: &ComputedStyle, fx: &EffectsStyle, part: Part, [w, h]: [f32; 2], padding: [f32; 4], most: f32, pictures: &[Picture]) -> Option<rune::Pixels> {
+fn backgrounds(s: &ComputedStyle, fx: &EffectsStyle, part: Part, [w, h]: [f32; 2], padding: [f32; 4], most: f32, pictures: &[Option<Picture>]) -> Option<rune::Pixels> {
     let placement = Placement::background(s, fx, padding);
-    // Letters show the layers over their own too, and mix with what lies below them.
-    let mixed = part == Part::Letters
-        && (!fx.background_blend.is_empty() || fx.lowest_text_layer().is_some_and(|lowest| box_images(fx).any(|(k, ..)| fx.background_layer(k) < lowest)));
+    let mixed = part == Part::Letters && letters_mix(fx);
     let shown = if mixed { Part::Both } else { part };
     let places: Vec<_> = (0..fx.background_images.len()).map(|k| (fx.image_clip(k), placement.origin(k, w, h), placement.clip(k, shown, w, h))).collect();
     let ground = (fx.color_clip(), placement.ground(shown, w, h));
@@ -1106,7 +1152,7 @@ fn coverage(([left, top, w, h], radii): &Clip, (x, y): (f32, f32), [sx, sy]: [f3
 /// The layers of `part` painted over each other and over the color below them, the first on top,
 /// as premultiplied pixels.
 #[allow(clippy::too_many_arguments)]
-fn compose(layers: &[Image], placement: &Placement, blends: &[Blend], part: Part, s: &ComputedStyle, [w, h]: [f32; 2], size: (u32, u32), pictures: &[Picture]) -> Vec<[f32; 4]> {
+fn compose(layers: &[Image], placement: &Placement, blends: &[Blend], part: Part, s: &ComputedStyle, [w, h]: [f32; 2], size: (u32, u32), pictures: &[Option<Picture>]) -> Vec<[f32; 4]> {
     let pixel @ [sx, sy] = [w / size.0 as f32, h / size.1 as f32];
     let point = |i: usize| ((i as u32 % size.0) as f32 * sx + sx / 2.0, (i as u32 / size.0) as f32 * sy + sy / 2.0);
     let count = (size.0 * size.1) as usize;
@@ -1117,14 +1163,17 @@ fn compose(layers: &[Image], placement: &Placement, blends: &[Blend], part: Part
     for (k, image) in layers.iter().enumerate().rev() {
         let blend = if blends.is_empty() { Blend::Normal } else { blends[placement.layer(k) % blends.len()] };
         let picture = pictures.get(k).and_then(Option::as_ref);
-        let tiles = placement.tiles(k, w, h, picture.map(|(_, natural)| *natural));
+        let tiles = match picture {
+            Some(Picture { natural: None, .. }) => Tiles { rect: [0.0, 0.0, w, h], repeat: BackgroundRepeat::NoRepeat },
+            _ => placement.tiles(k, w, h, picture.and_then(|picture| picture.natural)),
+        };
         let [tx, ty, tw, th] = tiles.rect;
         let (across, down) = tiles.repeat.tiles();
         if tw <= 0.0 || th <= 0.0 {
             continue;
         }
         let Some(clip) = placement.clip(k, part, w, h) else { continue };
-        let sample = sampler(image, picture, s, tw, th);
+        let sample = sampler(image, picture, s, tw, th, Some(MAX_STOPS));
         for (i, out) in out.iter_mut().enumerate() {
             let at = point(i);
             let covered = coverage(&clip, at, pixel);
@@ -1142,10 +1191,45 @@ fn compose(layers: &[Image], placement: &Placement, blends: &[Blend], part: Part
     out
 }
 
-fn draw_mask(s: &ComputedStyle, fx: &EffectsStyle, w: f32, h: f32, pictures: &[Picture]) -> Option<rune::Pixels> {
-    let side = w.max(h);
+/// One layer alone, its tiles where `tiles` puts them, as straight RGBA: `ratio` pixels to a point
+/// from `[left, top]`. A `mask` keeps only how opaque it is.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layer_pixels(image: &Image, tiles: Tiles, s: &ComputedStyle, images: &crate::Images, [left, top]: [f32; 2], ratio: f32, [pw, ph]: [u32; 2], mask: bool) -> Vec<u8> {
+    let [tx, ty, tw, th] = tiles.rect;
+    let (across, down) = tiles.repeat.tiles();
+    let picture = pictures(std::slice::from_ref(image), images).pop().flatten();
+    let sample = sampler(image, picture.as_ref(), s, tw, th, None);
+    // A picture has edges of its own, which would turn ragged with one sample to a pixel.
+    let grid = if picture.is_some() { 3 } else { 1 };
+    let at = |k: u32, start: f32, own: f32, size: f32, repeats: bool| -> Vec<Option<f32>> {
+        (0..grid).map(|n| {
+            let at = f64::from(start) + (f64::from(k) + (f64::from(n) + 0.5) / f64::from(grid)) / f64::from(ratio) - f64::from(own);
+            let at = if repeats { at.rem_euclid(f64::from(size)) } else { at } as f32;
+            (at >= 0.0 && at <= size).then_some(at)
+        }).collect()
+    };
+    let columns: Vec<_> = (0..pw).map(|x| at(x, left, tx, tw, across)).collect();
+    let mut out = Vec::with_capacity(pw as usize * ph as usize * 4);
+    for y in 0..ph {
+        let rows = at(y, top, ty, th, down);
+        for column in &columns {
+            let mut sum = [0.0; 4];
+            for (x, y) in rows.iter().flatten().flat_map(|y| column.iter().flatten().map(move |x| (*x, *y))) {
+                let c = sample(x, y);
+                sum = std::array::from_fn(|i| sum[i] + c[i]);
+            }
+            let [r, g, b, a] = sum.map(|v| v / (grid * grid) as f32);
+            let c = if mask { [1.0, 1.0, 1.0, a] } else { [r / a.max(1e-6), g / a.max(1e-6), b / a.max(1e-6), a] };
+            out.extend(c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
+        }
+    }
+    out
+}
+
+fn draw_mask(s: &ComputedStyle, fx: &EffectsStyle, w: f32, h: f32, pictures: &[Option<Picture>]) -> Option<rune::Pixels> {
     // Shapes stay sharp when zoomed in; a soft mask doesn't need it.
-    let scale = if fx.clip.is_some() { (side * 4.0).clamp(256.0, MASK_SIDE) } else { side.clamp(64.0, 1_024.0) };
+    let shaped = fx.clip.is_some() || pictures.iter().flatten().any(|picture| picture.natural.is_none());
+    let scale = if shaped { shape_side(w, h) } else { w.max(h).clamp(64.0, 1_024.0) };
     let mut size = raster(w, h, scale)?;
     let mut alpha: Option<Vec<f32>> = None;
     if let Some(clip) = &fx.clip {
@@ -1168,8 +1252,8 @@ fn draw_mask(s: &ComputedStyle, fx: &EffectsStyle, w: f32, h: f32, pictures: &[P
 }
 
 /// The premultiplied color of a layer at a point of its `w`×`h` tile.
-fn sampler(image: &Image, picture: Option<&(rune::Pixels, (f32, f32))>, s: &ComputedStyle, w: f32, h: f32) -> Box<dyn Fn(f32, f32) -> [f32; 4]> {
-    let ramp = |stops: &Stops, line: f32| gradient_stops_exact(stops, s.color, line, false, Some(MAX_STOPS));
+fn sampler(image: &Image, picture: Option<&Picture>, s: &ComputedStyle, w: f32, h: f32, most: Option<usize>) -> Box<dyn Fn(f32, f32) -> [f32; 4]> {
+    let ramp = |stops: &Stops, line: f32| gradient_stops_exact(stops, s.color, line, false, most);
     // A repeating gradient goes on with its pattern on both sides of its stops.
     let along = |stops: Vec<(f32, sheet_css::Rgba)>, repeating: bool| move |t: f32| {
         let t = match (stops.first(), stops.last()) {
@@ -1205,7 +1289,7 @@ fn sampler(image: &Image, picture: Option<&(rune::Pixels, (f32, f32))>, s: &Comp
             Box::new(move |x, y| at(((x - cx).atan2(cy - y) - from).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU))
         }
         Image::Url(_) => {
-            let Some((pw, ph, rgba)) = picture.and_then(|(pixels, _)| pixels.to_rgba()) else { return Box::new(|_, _| [0.0; 4]) };
+            let Some((pw, ph, rgba)) = picture.and_then(|picture| picture.pixels.to_rgba()) else { return Box::new(|_, _| [0.0; 4]) };
             Box::new(move |x, y| {
                 let px = ((x / w * pw as f32) as usize).min(pw as usize - 1);
                 let py = ((y / h * ph as f32) as usize).min(ph as usize - 1);

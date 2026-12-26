@@ -144,7 +144,8 @@ static LOADS: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone)]
 enum Slot {
     Loading(u64),
-    Ready { pixels: Pixels, size: (f32, f32) },
+    /// `svg` is the file the pixels were drawn from, if that is an SVG.
+    Ready { pixels: Pixels, size: (f32, f32), svg: Option<Arc<[u8]>> },
     Failed(Failure),
 }
 
@@ -231,7 +232,7 @@ impl Images {
         for (&side, entries) in slots.iter_mut() {
             let Some(entry) = entries.get_mut(src).filter(|e| matches!(e.slot, Slot::Loading(_))) else { continue };
             entry.slot = match image.as_ref().and_then(|(px, size)| Some((fit_supplied(px, side)?, *size))) {
-                Some((pixels, size)) => Slot::Ready { pixels, size },
+                Some((pixels, size)) => Slot::Ready { pixels, size, svg: None },
                 None => Slot::Failed(Failure { reason: "unavailable", detail: format!("could not load {}", short(src)) }),
             };
             settled = true;
@@ -421,8 +422,13 @@ impl Images {
     /// The image `src` names and its natural size in px, starting a load when it is new.
     pub fn get(&self, src: &str) -> Option<(Pixels, (f32, f32))> {
         let src = src.trim();
-        let side = if src.starts_with("https://") || src.starts_with("http://") { MAX_SIDE } else { self.decode_side };
-        self.observed(src, side)
+        self.observed(src, self.side_of(src))
+    }
+
+    /// The size [`Self::get`] loads `src` at. Only stored and local images are scaled down for a store
+    /// that draws small.
+    fn side_of(&self, src: &str) -> u32 {
+        if src.starts_with("https://") || src.starts_with("http://") { MAX_SIDE } else { self.decode_side }
     }
 
     pub(crate) fn fetches_inline(&self, src: &str) -> bool {
@@ -462,6 +468,26 @@ impl Images {
         out
     }
 
+    /// The SVG file a picture [`Self::get`] returned was drawn from, as it was read then. `None` for
+    /// any other picture. This never reads a source, which may be slow or have changed since. Other
+    /// sizes of it were loaded on their own, maybe from another file.
+    pub(crate) fn svg_file(&self, src: &str) -> Option<Arc<[u8]>> {
+        let src = src.trim();
+        self.svg_file_at(src, self.side_of(src))
+    }
+
+    /// The file behind what [`Self::fetch`] has for `src` at `side`, from the store it has that from.
+    fn svg_file_at(&self, src: &str, side: u32) -> Option<Arc<[u8]>> {
+        if let Some(own) = self.slots.lock().ok()?.get(&side).and_then(|entries| entries.get(src)) {
+            return match &own.slot {
+                Slot::Ready { svg, .. } => svg.clone(),
+                Slot::Loading(_) | Slot::Failed(_) => None,
+            };
+        }
+        let remote = src.starts_with("http://") || src.starts_with("https://");
+        self.remote_via.as_ref().filter(|_| remote)?.svg_file_at(src, side)
+    }
+
     fn denied(&self, src: &str) -> Option<&'static str> {
         if src.is_empty() {
             return Some("missing");
@@ -491,7 +517,7 @@ impl Images {
             if let Some(e) = entries.get_mut(src) {
                 e.used = used;
                 match &e.slot {
-                    Slot::Ready { pixels, size } => return Some((pixels.clone(), *size)),
+                    Slot::Ready { pixels, size, .. } => return Some((pixels.clone(), *size)),
                     Slot::Loading(_) if !self.background && !(remote && self.remote_via.is_some()) => {
                         let end = *deadline.get_or_insert_with(|| std::time::Instant::now() + Duration::from_secs(5));
                         let Some(remaining) = end.checked_duration_since(std::time::Instant::now()) else {
@@ -524,11 +550,11 @@ impl Images {
         }
         if let Some(ask) = &self.ask {
             let ready = slots.iter().filter(|(limit, _)| **limit > side).filter_map(|(&limit, entries)| {
-                let Slot::Ready { pixels, size } = &entries.get(src)?.slot else { return None };
+                let Slot::Ready { pixels, size, .. } = &entries.get(src)?.slot else { return None };
                 Some((limit, pixels, *size))
             }).max_by_key(|(limit, ..)| *limit);
             if let Some((_, pixels, size)) = ready && let Some(pixels) = fit_supplied(pixels, side) {
-                let slot = Slot::Ready { pixels: pixels.clone(), size };
+                let slot = Slot::Ready { pixels: pixels.clone(), size, svg: None };
                 slots.entry(side).or_default().insert(Arc::from(src), Entry { slot, used });
                 return Some((pixels, size));
             }
@@ -585,7 +611,7 @@ impl Images {
         let slot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(src, &self.assets, self.download.as_ref(), self.untrusted.as_ref(), side)))
             .unwrap_or_else(|_| Slot::Failed(Failure { reason: "decoding", detail: format!("decoding {} stopped unexpectedly", short(src)) }));
         let out = match &slot {
-            Slot::Ready { pixels, size } => Some((pixels.clone(), *size)),
+            Slot::Ready { pixels, size, .. } => Some((pixels.clone(), *size)),
             Slot::Failed(_) => {
                 FAILED.set(true);
                 None
@@ -879,7 +905,7 @@ fn load(src: &str, assets: &AssetSource, download: Option<&AssetSource>, untrust
     let failed = |e| Slot::Failed(Failure { reason: "decoding", detail: format!("could not decode {}: {e}", short(src)) });
     if is_svg(&bytes) {
         return match drawn_svg(&bytes, side) {
-            Ok((pixels, size)) => Slot::Ready { pixels, size },
+            Ok((pixels, size)) => Slot::Ready { pixels, size, svg: Some(bytes.into()) },
             Err(e) => failed(e),
         };
     }
@@ -891,7 +917,7 @@ fn load(src: &str, assets: &AssetSource, download: Option<&AssetSource>, untrust
         Ok((width, height, rgba)) => Pixels::from_rgba(width, height, rgba),
         Err(e) => return failed(e),
     };
-    Slot::Ready { pixels, size: (w as f32, h as f32) }
+    Slot::Ready { pixels, size: (w as f32, h as f32), svg: None }
 }
 
 #[cfg(target_arch = "wasm32")]
