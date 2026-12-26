@@ -2448,6 +2448,28 @@ fn a_replacement_cannot_take_an_id_from_elsewhere_or_use_one_twice() {
 }
 
 #[test]
+fn replacing_a_nested_list_preserves_inherited_visibility() {
+    use crate::html::Target;
+    let blank = Document::empty("d", "List", 0.);
+    let outer = blank.import_html("<ul><li></li></ul>", Target::Append { parent: None }).expect("outer list");
+    let doc = blank.apply(&Transaction::new("Import", outer.operations)).expect("apply").document;
+    let root = &outer.roots[0];
+    let parent = doc.index().children(root)[0].clone();
+    // Append separately so only the replacement parses nested lists.
+    let mut inner = doc.import_html("<ul><li>Private</li></ul>", Target::Append { parent: Some(&parent) }).expect("inner list");
+    inner.operations.push(Operation::LayerSetState { id: parent.clone(), state: LayerState { hidden: true, locked: false } });
+    let doc = doc.apply(&Transaction::new("Nest and hide", inner.operations)).expect("apply").document;
+    let index = doc.index();
+    let item = &index.children(&inner.roots[0])[0];
+    let markup = doc.node_html(root);
+    assert!(markup.contains("Private"));
+    let (done, _) = replaced(&doc, root, &markup);
+    assert_eq!(done.document.nodes[item].parent_id(), Some(inner.roots[0].as_str()));
+    assert_eq!(done.document.hidden_by(item), Some(parent.as_str()));
+    assert!(!done.document.portable_html().contains("Private"));
+}
+
+#[test]
 fn layers_that_keep_their_id_keep_their_lock_and_visibility() {
     let (doc, ids) = plans();
     let [root, card, heading] = &ids;
