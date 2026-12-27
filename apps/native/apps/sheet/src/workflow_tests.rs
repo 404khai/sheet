@@ -1986,6 +1986,17 @@ fn quitting_saves_text_being_typed_in_the_open_and_parked_tabs() {
 }
 
 #[test]
+fn quitting_keeps_text_an_input_method_is_still_composing() {
+    let dir = tempfile::tempdir().expect("library");
+    let (mut rt, id) = typing_in_a_saved_design(&dir.path().join("sheet.db"));
+    rt.ime(rune::Ime::Preedit(" 日本".into(), None, vec![]));
+    rt.frame(0.016);
+    assert!(rt.state.editor().expect("editor").canvas_text.as_ref().expect("editing").edit.is_composing());
+    rt.update(crate::save_cameras_on_quit);
+    assert!(saved_html(&rt.state, &id).contains("Members only Hello 日本"));
+}
+
+#[test]
 fn a_tab_stays_open_when_its_typed_text_cannot_be_saved_but_a_delete_still_closes_it() {
     let dir = tempfile::tempdir().expect("library");
     let (mut rt, id) = typing_in_a_saved_design(&dir.path().join("sheet.db"));
@@ -2001,9 +2012,19 @@ fn a_tab_stays_open_when_its_typed_text_cannot_be_saved_but_a_delete_still_close
     assert_eq!(ed.design.id, id);
     assert_eq!(ed.canvas_text.as_ref().expect("still editing").edit.text, "Members only Hello");
     assert!(ed.status.as_deref().is_some_and(|s| s.contains("Text changed elsewhere")), "{:?}", ed.status);
-    rt.state.close_tab_inner(&id, None);
-    assert!(!rt.state.tab_order.contains(&id));
     assert!(saved_html(&rt.state, &id).contains("Agent"));
+
+    // Deleting the design from the library closes the tab all the same.
+    rt.update(|app, _| {
+        app.close_editor();
+        app.with_home(|h, _| h.confirm_delete = Some(crate::home::ConfirmDelete { id: id.clone(), name: "Untitled".into() }));
+    });
+    rt.frame(0.016);
+    rt.click("home/confirm-delete/ok");
+    rt.frame(0.016);
+    assert!(!rt.state.tab_order.contains(&id));
+    assert!(rt.state.background.iter().all(|ed| ed.design.id != id));
+    assert!(rt.state.db.as_ref().expect("db").get(&id).is_err(), "the design is gone");
 }
 
 #[test]

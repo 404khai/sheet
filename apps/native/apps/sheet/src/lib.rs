@@ -1820,9 +1820,11 @@ fn save_on_quit(app: &mut App) {
     let Ok(db) = db else { return };
     let shown = match screen { Screen::Editor(ed) => Some(ed), Screen::Home(_) => None };
     for ed in shown.into_iter().chain(background.iter_mut()) {
+        // An input method may still be composing. Keep what it shows, as a field losing its window does.
+        if let Some(ct) = &mut ed.canvas_text && ct.edit.finish_composition() { ct.update_runs(); }
         ed.commit_canvas_text(db);
         if ed.canvas_text.is_some() {
-            eprintln!("sheet: could not save the text being typed in “{}” on quit ({}).", ed.design.name, ed.status.as_deref().unwrap_or("it was still being composed"));
+            eprintln!("sheet: could not save the text being typed in “{}” on quit ({}).", ed.design.name, ed.status.as_deref().unwrap_or("the design did not accept it"));
         }
     }
     if let Err(e) = db.clear_editor_focus() {
