@@ -303,6 +303,35 @@ mod tests {
     }
 
     #[test]
+    fn sliding_the_mode_thumb_previews_the_choice_until_release() {
+        let (mut rt, [toggle, ..]) = fixture();
+        click(&mut rt, &toggle);
+        let (right, y) = rt.find("canvas/mode/live").unwrap();
+        let (left, _) = rt.find("canvas/mode/design").unwrap();
+        rt.pointer_move(right, y);
+        rt.pointer_down(right, y);
+        let middle = (right + left) * 0.5;
+        rt.pointer_move(middle, y);
+        rt.frame(0.016);
+        let (thumb, _) = rt.find("canvas/mode/pill").expect("sliding thumb");
+        assert!((middle - thumb).abs() < 1., "thumb {thumb} should follow pointer at {middle}");
+        rt.pointer_move(left, y);
+        rt.frame(0.016);
+        assert!(editor(&rt).live_canvas);
+        rt.cancel_pointer();
+        rt.frame(0.22);
+        assert!(editor(&rt).mode_drag.is_none());
+        assert!(session(&rt).render.as_ref().unwrap().0.element(&toggle).unwrap().attributes.contains_key("checked"));
+        rt.pointer_move(right, y);
+        rt.pointer_down(right, y);
+        rt.pointer_move(left, y);
+        rt.pointer_up(left, y);
+        rt.frame(0.22);
+        assert!(!editor(&rt).live_canvas && editor(&rt).prototype.is_none());
+        assert!((rt.find("canvas/mode/pill").unwrap().0 - left).abs() < 1.);
+    }
+
+    #[test]
     fn maximize_restores_the_live_session_and_design_reenables_authoring() {
         let (mut rt, [toggle, ..]) = fixture();
         assert!(rt.find("canvas/mode/live").is_some());

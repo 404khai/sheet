@@ -1,11 +1,11 @@
 //! Canvas controls stay in screen points, including on a zoomed-out board.
-use rune::{Color, Cursor, El, Transition, Tx, el};
+use rune::{Anim, Color, Cursor, Drag, El, Phase, Transition, Tx, el, row};
 use sheet_model::frames::{DeviceFrame, DeviceKind};
 
 use crate::editor::Editor;
 use crate::icons::solid;
-use crate::theme::{Theme, mo};
-use crate::widgets::{Felt, Seg, segmented_commit};
+use crate::theme::{Theme, mo, ty};
+use crate::widgets::{Felt, label, tick};
 use crate::App;
 
 pub(super) const MODE_WIDTH: f32 = 134.;
@@ -33,27 +33,67 @@ pub(super) fn outline(t: &Theme, ed: &Editor, id: &str, rect: [f32; 4], on: bool
         .transition(Transition::opacity()).transition_motion(mo::FADE_IN, rune::Anim::INSTANT)
 }
 
+fn choose_mode(s: &mut App, live: bool, tx: &mut Tx) {
+    tx.animated();
+    s.with_editor(|ed, db| {
+        if live { ed.enter_live_canvas(db, tx); }
+        else { ed.leave_live_canvas(); tx.blur(); }
+    });
+}
+
 pub(super) fn mode_switch(t: &Theme, ed: &Editor) -> Option<El> {
     if !ed.live_canvas && !ed.has_playable_frames() { return None; }
-    let modes = [
-        ("design", tr!("Design"), tr!("Select and edit layers")),
-        ("live", tr!("Live"), tr!("Interact with frames on the canvas")),
-    ].into_iter().map(|(id, name, help)| Seg {
-        id: id.into(), icon: None, label: name.into(), help: Some(help.into()),
-    }).collect();
-    // Commit once on release so scrubbing back to Live can't reset a running frame.
-    let switch = segmented_commit(t, "canvas/mode", modes, if ed.live_canvas { "live" } else { "design" },
-        |s: &mut App, mode, tx| {
-            tx.animated();
-            s.with_editor(|ed, db| {
-                if mode == "live" { ed.enter_live_canvas(db, tx); }
-                else { ed.leave_live_canvas(); tx.blur(); }
-            });
-        }).label(tr!("Canvas mode"));
-    Some(crate::theme::solid(t, el().key("canvas/modes").size(MODE_WIDTH, 32.).radius(11.).continuous_corners())
+    const PAD: f32 = 3.;
+    const WIDTH: f32 = MODE_WIDTH / 2. - PAD;
+    let pos = ed.mode_drag.unwrap_or(if ed.live_canvas { 1. } else { 0. });
+    let moving = ed.mode_drag.is_some();
+    let motion = if moving || ed.agent_motion.reduced.get() { Anim::INSTANT } else { Anim::new(super::sidebars::SWITCH) };
+    let track = row().key("canvas/mode").role("tablist").label(tr!("Canvas mode"))
+        .size(MODE_WIDTH, 32.).padding(PAD).radius(11.).continuous_corners()
         .animated_changes().motion(rune::Spring::NONE)
         .transition(Transition::opacity().combined(Transition::offset(0., -3.)))
-        .transition_motion(mo::ENTER, mo::FADE_OUT).child(switch))
+        .transition_motion(mo::ENTER, Anim::INSTANT);
+    let thumb = el().key("canvas/mode/pill").absolute(PAD + pos * WIDTH, PAD).size(WIDTH, 26.)
+        .radius(8.).continuous_corners().inert().a11y_hidden().frame_motion(motion)
+        .fill(if t.dark { t.float.mix(Color::WHITE, 0.15) } else { Color::WHITE })
+        .box_shadow(rune::Shadow { x: 0., y: 1., blur: 3., spread: 0., color: Color::BLACK.alpha(0.13), inset: false })
+        .border(0.5, t.edge);
+    let mut track = crate::theme::solid(t, track).fill(t.float.mix(t.ink, 0.055)).child(thumb);
+    for (live, key, name, help) in [
+        (false, "canvas/mode/design", tr!("Design"), tr!("Select and edit layers")),
+        (true, "canvas/mode/live", tr!("Live"), tr!("Interact with frames on the canvas")),
+    ] {
+        let on = ed.live_canvas == live;
+        let ink = t.muted_fg.mix(t.ink, if live { pos } else { 1. - pos });
+        track = track.child(el().key(key).size(WIDTH, 26.).radius(8.).center().cursor(Cursor::Pointer)
+            .role("tab").a11y_selected(on).label(name).help(help).focusable(true).felt()
+            .child(label(name, ty::SM, ink).motion(mo::HOVER))
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if !on && tx.press_point().is_none() { choose_mode(s, live, tx); }
+            })
+            // Move only the thumb during a drag. A cancelled gesture or a trip
+            // across the midpoint and back must not discard the live session.
+            .on_drag(move |s: &mut App, drag: &mut Drag, tx: &mut Tx| {
+                let Some(ed) = s.editor_mut() else { return };
+                let pos = ((if live { 1. } else { 0. }) + drag.dx / WIDTH).clamp(0., 1.);
+                match drag.phase {
+                    Phase::Down => {}
+                    Phase::Move => {
+                        if drag.dx.abs() < 2. && ed.mode_drag.is_none() { return; }
+                        if ed.mode_drag.map_or(ed.live_canvas, |v| v >= 0.5) != (pos >= 0.5) { tick(tx); }
+                        ed.mode_drag = Some(pos);
+                    }
+                    Phase::Up => {
+                        ed.mode_drag = None;
+                        tx.animated();
+                        if !drag.cancelled() && ed.live_canvas != (pos >= 0.5) {
+                            choose_mode(s, pos >= 0.5, tx);
+                        }
+                    }
+                }
+            }));
+    }
+    Some(track)
 }
 
 /// Above the active frame, or just inside the viewport if the frame is partly offscreen.

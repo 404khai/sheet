@@ -406,6 +406,7 @@ pub struct Editor {
     pub playing: Option<crate::playback::Playback>,
     /// Live is a canvas input mode. Only a frame the user has entered needs a runtime.
     pub(crate) live_canvas: bool,
+    pub(crate) mode_drag: Option<f32>,
     pub(crate) focus_motion: Option<crate::prototype::FocusMotion>,
     pub(crate) prototype: Option<Box<crate::prototype::Prototype>>,
     pub(crate) play_targets: std::cell::RefCell<crate::prototype::Targets>,
@@ -924,6 +925,7 @@ impl Editor {
             scrub: None,
             playing: None,
             live_canvas: false,
+            mode_drag: None,
             focus_motion: None,
             prototype: None,
             play_targets: Default::default(),
