@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-use sheet_css::{ComputedStyle, Env, StyledTree, cascade::{Inspection, Origin, VariableScopes, split_important, substitute}};
+use sheet_css::{ComputedStyle, Env, StyledTree, cascade::{Inspection, Origin, VariableScopes, author_rules, split_important, substitute}};
+use sheet_css::selector::Specificity;
 use sheet_model::{Condition, Document, Node, Override, Props, StyleRule, StyleSheet, material::{Material, PROPERTY}};
 
 mod presets;
@@ -72,7 +73,7 @@ impl Variables {
         let material = split_important(raw).0;
         // The qualified rules carry each matching box's own paint. Keep one
         // general binding for a selector that becomes active later.
-        let inputs = if material.contains("var(") { Inputs::new() } else { paint_inputs(Some(rule), None) };
+        let inputs = paint_inputs(Some(rule), None, None);
         let values = presets.values(raw, &inputs, None, None);
         let props = &mut rule.declarations;
         props.remove(PROPERTY);
@@ -124,28 +125,64 @@ fn paint(style: Option<&ComputedStyle>) -> [String; 3] {
     std::array::from_fn(|_| "initial".into())
 }
 
+// A selector list uses the specificity of the matching arm. Two arms can
+// match the same panel in different states. Separate unequal ranks on the
+// projected copy so each arm and its generated rules remain adjacent.
+fn separate_ranks(doc: &mut Document) {
+    for sheet in doc.stylesheets.values_mut() {
+        let mut split = HashMap::new();
+        for rule in sheet.rules.values_mut() {
+            if !rule.declarations.contains_key(PROPERTY) || !rule.selector.contains(',') { continue; }
+            let Some(list) = sheet_css::selector::parse_list(&rule.selector) else { continue };
+            if !list.windows(2).any(|s| s[0].specificity != s[1].specificity) { continue; }
+            let original = std::mem::take(&mut rule.selector);
+            let mut arms = sheet_css::tokens::split_top(&original, ',').into_iter();
+            rule.selector = arms.next().unwrap_or_default().into();
+            let extra = arms.map(|selector| StyleRule {
+                id: sheet_model::new_id("rule"), selector: selector.into(), ..rule.clone()
+            }).collect::<Vec<_>>();
+            split.insert(rule.id.clone(), extra);
+        }
+        if split.is_empty() { continue; }
+        let order: Vec<_> = sheet.ordered_rules().into_iter().map(|r| r.id.clone()).collect();
+        sheet.rule_order.clear();
+        for id in order {
+            let extra = split.remove(&id);
+            sheet.rule_order.push(id);
+            for rule in extra.into_iter().flatten() {
+                sheet.rule_order.push(rule.id.clone());
+                sheet.rules.insert(rule.id.clone(), rule);
+            }
+        }
+    }
+}
+
 /// Rules that don't currently apply still need the panel's own tint,
 /// backdrop functions and locally scoped variables when they do apply.
-fn alternatives(doc: &Document, tree: &StyledTree) -> HashMap<String, Vec<Source>> {
-    let rules = doc.stylesheets.values().flat_map(|sheet| sheet.rules.values().filter_map(|rule| {
+fn alternatives(doc: &Document, tree: &StyledTree) -> HashMap<String, Vec<Candidate>> {
+    let rules = author_rules(doc).enumerate().filter_map(|(order, (sheet, rule))| {
         rule.declarations.get(PROPERTY)?;
-        let uses_vars = [PROPERTY, TINT, "background", FILTER, WEBKIT].iter()
-            .any(|&key| rule.declarations.get(key).is_some_and(|v| v.contains("var(")));
+        let contextual = rule.declarations[PROPERTY].contains("var(") || [TINT, "background", FILTER, WEBKIT].iter()
+            .any(|&key| rule.declarations.contains_key(key));
         let selectors = sheet_css::selector::parse_list(&rule.selector)?;
-        Some(((sheet.id.clone(), rule.id.clone()), selectors, uses_vars))
-    })).collect::<Vec<_>>();
-    let mut result = HashMap::<String, Vec<Source>>::new();
+        Some(((sheet.id.clone(), rule.id.clone()), order, selectors, contextual))
+    }).collect::<Vec<_>>();
+    let mut result = HashMap::<String, Vec<Candidate>>::new();
     if rules.is_empty() { return result; }
     let index = doc.index();
-    let has_vars = rules.iter().any(|(_, _, uses_vars)| *uses_vars);
+    let needs_context = rules.iter().any(|(_, _, _, context)| *context);
     for node in &tree.nodes {
         let Some(id) = node.node_id().filter(|_| node.tag().is_some()) else { continue };
         let custom = node.style.background_color.is_visible() || node.style.has_backdrop()
             || doc.element(id).is_some_and(|e| [TINT, "background", FILTER, WEBKIT].iter().any(|&k| e.styles.contains_key(k)));
-        if !custom && !has_vars { continue; }
-        for (source, selectors, uses_vars) in &rules {
-            if (custom || *uses_vars) && sheet_css::rules::preview_matches_element(doc, &index, selectors, id) {
-                result.entry(id.to_owned()).or_default().push(source.clone());
+        if !custom && !needs_context { continue; }
+        for (source, order, selectors, contextual) in &rules {
+            if !custom && !contextual { continue; }
+            let specificity = selectors.iter().filter(|s| {
+                sheet_css::rules::preview_matches_element(doc, &index, std::slice::from_ref(*s), id)
+            }).map(|s| s.specificity).max();
+            if let Some(spec) = specificity {
+                result.entry(id.to_owned()).or_default().push(Candidate { source: source.clone(), rank: (spec, *order) });
             }
         }
     }
@@ -155,9 +192,14 @@ fn alternatives(doc: &Document, tree: &StyledTree) -> HashMap<String, Vec<Source
 type Scope = Rc<HashMap<String, Rc<str>>>;
 type Inputs = BTreeMap<String, String>;
 
+struct Candidate {
+    source: Source,
+    rank: (Specificity, usize),
+}
+
 /// Calculate just the paint a material declaration supplies. Use the same
 /// shorthand expansion, units, tint and preset calculation as the canvas.
-fn paint_inputs(rule: Option<&StyleRule>, context: Option<(&Inspection, &Scope)>) -> Inputs {
+fn paint_inputs(rule: Option<&StyleRule>, context: Option<(&Inspection, &Scope)>, candidate: Option<(&str, &Candidate)>) -> Inputs {
     let mut props = BTreeMap::new();
     let mut variables = Scope::default();
     if let Some((info, scope)) = context {
@@ -167,10 +209,14 @@ fn paint_inputs(rule: Option<&StyleRule>, context: Option<(&Inspection, &Scope)>
         }
     }
     let Some(rule) = rule else { return props };
-    let overridden = |key: &str, important: bool| context.is_some_and(|(info, _)| {
+    let overridden = |key: &str, important: bool| context.zip(candidate).is_some_and(|((info, _), (id, candidate))| {
         info.sources.get(key).is_some_and(|s| {
             let d = &s.declaration;
-            (d.important && !important) || (d.important == important && !matches!(d.origin, Origin::Rule { .. }))
+            // Inheritance never outranks a local declaration. Between author
+            // rules compare the matching selector, then original source order.
+            if d.node.as_deref() != Some(id) { return false; }
+            if d.important != important { return d.important; }
+            d.rule_rank.map_or(!matches!(d.origin, Origin::Attribute), |rank| rank > candidate.rank)
         })
     });
     for (name, value) in &rule.declarations {
@@ -233,6 +279,8 @@ impl Fallbacks {
         };
         // Custom properties inherit, while -sheet-material does not.
         add(format!(":where([{surface}])"), Vec::new(), vars.values(None, false));
+        let tokens = presets.defaults();
+        if !tokens.is_empty() { add(":root".into(), Vec::new(), tokens); }
         for sheet in doc.stylesheets.values_mut() {
             let ids: Vec<_> = sheet.ordered_rules().iter().map(|r| r.id.clone()).collect();
             sheet.rule_order.clear();
@@ -265,19 +313,21 @@ pub(crate) fn for_browser(doc: &mut Document, images: Option<&sheet_render::Imag
 }
 
 pub(super) fn project(doc: &mut Document, images: Option<&sheet_render::Images>, react: bool) -> bool {
-    let rules = || doc.stylesheets.values().flat_map(|s| s.rules.values());
-    if !rules().any(|r| r.declarations.contains_key(PROPERTY))
+    if !doc.stylesheets.values().flat_map(|s| s.rules.values()).any(|r| r.declarations.contains_key(PROPERTY))
         && !doc.nodes.values().any(|n| n.as_element().is_some_and(|e| e.styles.contains_key(PROPERTY)))
     {
         return false;
     }
+    separate_ranks(doc);
     let mut roots = doc.roots.clone();
     for component in doc.components.values() {
         roots.extend(component.template_root_ids.iter().filter(|id| doc.nodes.contains_key(id)).cloned());
     }
     let page = doc.roots.first().filter(|id| doc.is_page_node(id)).cloned();
     let env = Env { viewport: sheet_render::page_box(doc, &page) };
-    let (styled, sizes) = if rules().any(|r| r.conditions.iter().any(|c| matches!(c, Condition::Container { .. }))) {
+    let containers = doc.stylesheets.values().flat_map(|s| s.rules.values())
+        .any(|r| r.conditions.iter().any(|c| matches!(c, Condition::Container { .. })));
+    let (styled, sizes) = if containers {
         // Measuring a guest's CSS must not load arbitrary URLs or local paths.
         let assets = images.map(|images| images.asset_source()).unwrap_or_else(|| std::sync::Arc::new(|_| None));
         let images = sheet_render::Images::embedded(assets);
@@ -300,34 +350,37 @@ pub(super) fn project(doc: &mut Document, images: Option<&sheet_render::Images>,
     }
     let surface = attribute.as_str();
     let vars = Variables::new(doc);
-    let mut presets = Presets::new(&vars, env);
+    let rem = styled.nodes.first().map_or(16., |scope| scope.style.font_size);
+    let mut presets = Presets::new(&vars, env, doc, rem);
     let mut fallback = Fallbacks::default();
     for (_, node) in doc.nodes.iter_mut() {
         let Node::Element(e) = node else { continue };
         let inline = e.styles.remove(PROPERTY);
-        let style = styled.by_id.get(&e.id).map(|&i| styled.nodes[i].style.as_ref());
+        let node = styled.by_id.get(&e.id).map(|&i| &styled.nodes[i]);
+        let style = node.map(|n| n.style.as_ref());
+        let parent = node.and_then(|n| n.parent).map(|at| styled.nodes[at].style.as_ref());
         let context = inspections.get(&e.id).zip(scopes.get(&e.id));
         if let Some(value) = &inline {
             let measured = context.filter(|(info, _)| source(info, PROPERTY).is_none()).and(style);
-            e.styles.extend(presets.values(value, &paint_inputs(None, context), measured, Some(&e.id)));
+            e.styles.extend(presets.values(value, &paint_inputs(None, context, None), measured, parent));
         }
         let Some(info) = inspections.get(&e.id) else { continue };
         let mut paints = BTreeMap::<Option<Source>, Props>::new();
         let current = source(info, PROPERTY);
         if let Some(candidates) = alternatives.get(&e.id) && let Some(scope) = scopes.get(&e.id) {
             for candidate in candidates {
-                if Some(candidate) == current.as_ref() { continue; }
-                let (sheet, id) = candidate;
+                if Some(&candidate.source) == current.as_ref() { continue; }
+                let (sheet, id) = &candidate.source;
                 let rule = &doc.stylesheets[sheet].rules[id];
-                let inputs = paint_inputs(Some(rule), Some((info, scope)));
-                paints.insert(Some(candidate.clone()), presets.values(&rule.declarations[PROPERTY], &inputs, None, Some(&e.id)));
+                let inputs = paint_inputs(Some(rule), Some((info, scope)), Some((&e.id, candidate)));
+                paints.insert(Some(candidate.source.clone()), presets.values(&rule.declarations[PROPERTY], &inputs, None, parent));
             }
         }
         if let Some(rule) = current {
             // The measured instance may use inherited variables or a custom
             // fill/filter from another rule. Keep the material's conditions.
             let raw = &doc.stylesheets[&rule.0].rules[&rule.1].declarations[PROPERTY];
-            paints.insert(Some(rule), presets.values(raw, &paint_inputs(None, context), style, Some(&e.id)));
+            paints.insert(Some(rule), presets.values(raw, &paint_inputs(None, context, None), style, parent));
         }
         // A conditional !important rule can hide an inline material only at
         // the export viewport. Keep its bindings available at other widths.
@@ -353,7 +406,7 @@ pub(super) fn project(doc: &mut Document, images: Option<&sheet_render::Images>,
         e.attributes.insert(surface.into(), names.join(" "));
     }
     fallback.install(doc, surface, &vars, &mut presets);
-    let tokens = presets.install(doc, react);
+    let tokens = presets.install(doc);
     if react {
         priority::move_inline(doc, surface, &vars, &tokens);
         project_instances(doc, surface, &vars, &tokens);

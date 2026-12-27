@@ -144,11 +144,17 @@ impl StyledTree {
 struct CompiledRule {
     sheet: String,
     rule_id: String,
+    order: usize,
     selector: String,
     selectors: Vec<Selector>,
     declarations: Vec<(String, String, bool)>,
     /// `@container` conditions; each must hold against the nearest container that answers it.
     containers: Vec<ContainerQuery>,
+}
+
+/// Stable author order, including rules inactive at the current viewport.
+pub fn author_rules(doc: &Document) -> impl Iterator<Item = (&sheet_model::StyleSheet, &sheet_model::StyleRule)> {
+    doc.ordered_stylesheets().into_iter().flat_map(|sheet| sheet.ordered_rules().into_iter().map(move |rule| (sheet, rule)))
 }
 
 /// Stylesheets parsed once per document revision.
@@ -383,35 +389,33 @@ impl Sheets {
 
     pub fn compile(doc: &Document, viewport: (f32, f32)) -> Sheets {
         let mut rules = Vec::new();
-        for sheet in doc.ordered_stylesheets() {
-            for rule in sheet.ordered_rules() {
-                let applies = rule.conditions.iter().all(|c| match c {
-                    Condition::Media { query } => media_matches(query, viewport, false),
-                    // Container conditions are tested per element, against its container.
-                    Condition::Supports { query } => supports_matches(query),
-                    Condition::Container { .. } => true,
-                    // Keyframe blocks style no element; motion previews read them.
-                    Condition::Keyframes { .. } => false,
-                });
-                if !applies {
-                    continue;
-                }
-                let containers = rule.conditions.iter().filter_map(|c| match c {
-                    Condition::Container { query } => Some(ContainerQuery::parse(query)),
-                    _ => None,
-                }).collect();
-                let Some(selectors) = parse_list(&rule.selector) else { continue };
-                let mut declarations: Vec<_> = rule
-                    .declarations
-                    .iter()
-                    .map(|(k, v)| {
-                        let (v, imp) = split_important(v);
-                        (k.trim().to_ascii_lowercase_keep_custom(), v, imp)
-                    })
-                    .collect();
-                declarations.sort_by(|a, b| declaration_order(&a.0).cmp(&declaration_order(&b.0)));
-                rules.push(CompiledRule { sheet: sheet.id.clone(), rule_id: rule.id.clone(), selector: rule.selector.clone(), selectors, declarations, containers });
+        for (order, (sheet, rule)) in author_rules(doc).enumerate() {
+            let applies = rule.conditions.iter().all(|c| match c {
+                Condition::Media { query } => media_matches(query, viewport, false),
+                // Container conditions are tested per element, against its container.
+                Condition::Supports { query } => supports_matches(query),
+                Condition::Container { .. } => true,
+                // Keyframe blocks style no element; motion previews read them.
+                Condition::Keyframes { .. } => false,
+            });
+            if !applies {
+                continue;
             }
+            let containers = rule.conditions.iter().filter_map(|c| match c {
+                Condition::Container { query } => Some(ContainerQuery::parse(query)),
+                _ => None,
+            }).collect();
+            let Some(selectors) = parse_list(&rule.selector) else { continue };
+            let mut declarations: Vec<_> = rule
+                .declarations
+                .iter()
+                .map(|(k, v)| {
+                    let (v, imp) = split_important(v);
+                    (k.trim().to_ascii_lowercase_keep_custom(), v, imp)
+                })
+                .collect();
+            declarations.sort_by(|a, b| declaration_order(&a.0).cmp(&declaration_order(&b.0)));
+            rules.push(CompiledRule { order, sheet: sheet.id.clone(), rule_id: rule.id.clone(), selector: rule.selector.clone(), selectors, declarations, containers });
         }
         let index = RuleIndex::build(&rules);
         Sheets { rules, index }
@@ -1015,9 +1019,9 @@ impl StyledTree {
                         _ => None,
                     };
                     let mut trace = capture.as_mut().and_then(|c| c.trace.as_deref_mut());
-                    for ((important, inline, ..), k, raw, rule) in &decls {
+                    for ((important, inline, specificity, _), k, raw, rule) in &decls {
                         let k = k.as_ref();
-                        let source = || Declaration::new(doc, node, k, raw, *important, *inline == 1, *rule);
+                        let source = || Declaration::new(doc, node, k, raw, *important, *inline == 1, rule.map(|r| (r, *specificity)));
                         if k.starts_with("--") {
                             if let Some(t) = &mut trace { t.insert(i, k, source(), Vec::new()); }
                             continue;

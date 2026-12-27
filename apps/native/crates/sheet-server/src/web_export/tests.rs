@@ -158,6 +158,128 @@ fn design_materials_follow_responsive_preset_variables_and_inline_precedence() {
 }
 
 #[test]
+fn design_materials_use_the_winning_fill_and_filter_in_alternate_states() {
+    for filter in ["backdrop-filter", "-webkit-backdrop-filter"] {
+        for (first, last) in [
+            (".card:hover{-sheet-material:liquid-glass;background-color:red;FILTER:blur(4px)}", ".card.active{background-color:blue;FILTER:blur(13px)}"),
+            (".card:hover,#panel:focus{-sheet-material:liquid-glass;background:red;FILTER:blur(4px)}", ".card.active{background:blue;FILTER:blur(13px)}"),
+            (".card.active{background-color:blue;FILTER:blur(13px)}", ".card:hover{-sheet-material:liquid-glass;background-color:red;FILTER:blur(4px)}"),
+            ("#panel{background:blue;FILTER:blur(13px)}", ".card:hover{-sheet-material:liquid-glass;background:red;FILTER:blur(4px)}"),
+            (".card:hover{-sheet-material:liquid-glass;background:red;FILTER:blur(4px)}", ".card{background:blue;FILTER:blur(13px)}"),
+            ("#panel{background:blue;FILTER:blur(13px)}", ".card:hover{-sheet-material:liquid-glass;background:red!important;FILTER:blur(4px)!important}"),
+        ] {
+            let css = format!("{first}{last}").replace("FILTER", filter);
+            assert_material_projection(&format!("<style>{css}</style><nav id='panel' class='card active'></nav>"));
+        }
+    }
+}
+
+#[test]
+fn design_materials_respect_local_custom_property_precedence_in_alternate_paint() {
+    assert_material_projection("<style>nav:hover{--fill:red;--sigma:4px;-sheet-material:liquid-glass;\
+        background:var(--fill);backdrop-filter:blur(var(--sigma))}</style>\
+        <nav style='--fill:blue;--sigma:13px'></nav>");
+}
+
+#[test]
+fn design_materials_keep_inherited_color_and_relative_units_for_tokens() {
+    assert_material_projection("<style>:root{font-size:20px}@media (max-width:500px){nav{--p:liquid-glass}}</style>\
+        <main style='color:red;--p:vibrancy;font-size:30px'>\
+        <nav style='background:currentColor;-sheet-material:var(--p);backdrop-filter:blur(.5em)'></nav>\
+        <nav style='color:inherit;font-size:150%;background:currentColor;-sheet-material:var(--p);backdrop-filter:blur(1em)'></nav>\
+        <nav style='-sheet-material:var(--p);backdrop-filter:blur(1rem)'></nav></main>");
+}
+
+#[test]
+fn design_materials_resolve_embedded_tokens_in_rules_aliases_and_inline_styles() {
+    assert_material_projection("<style>:root{--surface:vibrancy;--tone:dark;--panel:liquid-glass var(--tone)}\
+        @media (max-width:500px){:root{--tone:light;--surface:vibrancy-sidebar}}\
+        .a{-sheet-material:var(--panel)}.b:hover{-sheet-material:liquid-glass var(--tone)}\
+        .c{-sheet-material:var(--surface) var(--tone,dark)}</style>\
+        <main><nav class='a'></nav><nav class='b'></nav><nav class='c'></nav>\
+        <nav style='-sheet-material:liquid-glass var(--tone)'></nav>\
+        <nav style='-sheet-material:var(--optional,) var(--surface) var(--tone)'></nav>\
+        <nav style='-sheet-material:var(--missing,vibrancy-popover) var(--other,dark)'></nav></main>");
+}
+
+#[test]
+fn design_materials_resolve_inherited_aliases_in_each_consumers_scope() {
+    assert_material_projection("<style>:root{--kind:vibrancy;--panel:var(--kind) var(--tone)}\
+        nav{-sheet-material:var(--panel,liquid-glass-clear);--tone:light}\
+        nav:hover{--tone:dark}@media(max-width:500px){nav{--kind:vibrancy-sidebar}}</style>\
+        <main><nav></nav><nav style='--kind:liquid-glass;--tone:dark'></nav></main>");
+}
+
+#[test]
+fn design_materials_distinguish_invalid_tokens_from_missing_tokens() {
+    assert_material_projection("<style>nav{-sheet-material:var(--p,vibrancy);background:salmon;backdrop-filter:blur(11px)}\
+        @media (max-width:500px){.local{--p:banana}}</style><main><nav class='local'></nav>\
+        <nav style='--p:initial'></nav><nav style='--p:banana'></nav><nav style='--p:none'></nav>\
+        <nav style='--p:var(--missing)'></nav><nav style='--p:var(--missing,banana)'></nav>\
+        <nav style='--p:liquid-glass invalid'></nav></main>");
+}
+
+// Compare the projected browser CSS with an independently cascaded original
+// at both sides of the breakpoint, including rules inactive at export.
+fn assert_material_projection(markup: &str) {
+    let (source, _) = sample(markup);
+    let ids = source.nodes.values().filter_map(Node::as_element).filter(|e| e.tag == "nav").map(|e| &e.id).collect::<Vec<_>>();
+    assert!(!ids.is_empty());
+    for react in [false, true] {
+        let mut projected = source.clone();
+        assert!(materials::project(&mut projected, None, react));
+        for width in [820., 375.] {
+            for id in &ids {
+                for hover in [false, true] {
+                    let state = sheet_css::cascade::DynamicState { hovered: hover.then_some(id.as_str()), ..Default::default() };
+                    let paint = |doc: &Document| {
+                        let env = sheet_css::Env { viewport: (width, 500.) };
+                        let tree = sheet_css::StyledTree::build_live(doc, &doc.roots, env, &Default::default(), state);
+                        let s = &tree.nodes[tree.by_id[*id]].style;
+                        let tint = s.box_color().map(|c| c.to_hex());
+                        let filter = s.effects.as_ref().map(|fx| fx.backdrop_css()).unwrap_or_default();
+                        let rim = s.material().is_some_and(|m| m.kind.glass()) || !s.shadows().is_empty();
+                        (tint, filter, rim)
+                    };
+                    assert_eq!(paint(&projected), paint(&source), "react={react}, width={width}, hover={hover}, {markup}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn design_materials_share_token_definitions_across_dynamic_consumers() {
+    let rules = (0..50).map(|i| {
+        let value = if i % 2 == 0 { "vibrancy" } else { "liquid-glass" };
+        format!(".mode{i}{{--preset:{value}}}")
+    }).collect::<String>();
+    let panels = (0..200).map(|i| format!("<nav style='background:#{i:02x}4455'></nav>")).collect::<String>();
+    let (doc, root) = sample(&format!("<style>{rules}nav{{-sheet-material:var(--preset)}}</style><main class='mode0'>{panels}</main>"));
+    let mut doc = doc.apply(&Transaction::new("Change theme", vec![sheet_model::Operation::InteractionAdd {
+        id: root.clone(),
+        interaction: serde_json::from_value(json!({"id":"toggle","trigger":{"kind":"click"},
+            "action":{"kind":"toggleClass","class":"mode49","target":root}})).expect("interaction"),
+    }])).expect("toggle").document;
+    assert!(materials::for_browser(&mut doc, None));
+    let defs = doc.stylesheets.values().flat_map(|s| s.rules.values()).filter(|r| r.selector.starts_with(".mode"));
+    let sizes = defs.map(|r| r.declarations.len()).collect::<Vec<_>>();
+    assert_eq!(sizes.len(), 50);
+    assert!(sizes.iter().all(|n| *n <= 5), "per-definition output grew with the number of panels: {sizes:?}");
+    for (classes, blur) in [("mode0", 28.), ("mode0 mode49", 6.)] {
+        let Some(Node::Element(main)) = doc.nodes.get_mut(&root) else { panic!("root") };
+        main.attributes.insert("class".into(), classes.into());
+        let tree = sheet_render::style_page(&doc, &doc.roots, (800., 500.));
+        let panels = tree.nodes.iter().filter(|n| n.tag() == Some("nav"));
+        let tints = panels.map(|n| {
+            assert_eq!(n.style.backdrop_blur(), blur);
+            n.style.background_color.to_hex()
+        }).collect::<HashSet<_>>();
+        assert!(tints.len() > 70, "panels lost their individual tints");
+    }
+}
+
+#[test]
 fn design_materials_keep_local_preset_values_local_on_repeated_panels() {
     for inline in [true, false] {
         let mut css = String::new();
