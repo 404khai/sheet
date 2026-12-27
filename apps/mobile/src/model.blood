@@ -1,0 +1,169 @@
+// The document contains data only. All native modules and event handlers live
+// in the player. A layer key stays the same across states of the same screen.
+namespace app
+
+@derive(std.Json)
+pub struct Design {
+    screens: Vec<Screen> = []
+    chooser: bool = false
+}
+
+@derive(std.Json)
+pub struct Screen {
+    name: str
+    width: f32
+    height: f32
+    safe_top: f32 = 0.0
+    safe_bottom: f32 = 0.0
+    presentation: str = ""
+    scenes: Vec<Scene>
+}
+
+@derive(std.Json)
+pub struct Scene {
+    layers: Vec<Layer>
+}
+
+@derive(std.Json)
+pub struct Layer {
+    key: str
+    kind: str
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32
+    h: f32
+    content_width: f32 = 0.0
+    content_height: f32 = 0.0
+    children: Vec<u64> = []
+    label: str = ""
+    text: str = ""
+    placeholder: str = ""
+    input: str = ""
+    group: str = ""
+    checked: bool = false
+    disabled: bool = false
+    min: f64 = 0.0
+    max: f64 = 100.0
+    step: f64 = 0.0
+    number: f64 = 0.0
+    tint: u32 = 0
+    background: u32 = 0
+    gradient: u32 = 0
+    angle: f32 = 180.0
+    opacity: f32 = 1.0
+    border: f32 = 0.0
+    stroke: u32 = 0
+    radius: f32 = 0.0
+    shadow: u32 = 0
+    shadow_y: f32 = 0.0
+    blur: f32 = 0.0
+    clip: bool = false
+    material: str = ""
+    dark: bool = false
+    ink: u32 = 0
+    size: f32 = 16.0
+    leading: f32 = 20.0
+    spacing: f32 = 0.0
+    weight: f32 = 400.0
+    italic: bool = false
+    align: str = ""
+    family: str = ""
+    pad_x: f32 = 0.0
+    pad_y: f32 = 0.0
+    image: str = ""
+    next: i64 = -1
+    route: i64 = -1
+    back: bool = false
+    link: str = ""
+    delay: f32 = 0.0
+}
+
+pub struct State {
+    design: Design = Design {}
+    stack: Vec<u64> = []
+    variants: Vec<u64> = []
+    fields: Map<str, str> = Map.new()
+    toggles: Map<str, bool> = Map.new()
+    positions: Map<str, f64> = Map.new()
+    no_glass: bool = false
+    no_blur: bool = false
+}
+
+@derive(Eq)
+pub enum Msg {
+    Open(u64)
+    Back
+    Tap(u64, u64, u64)
+    Type(str, str)
+    Switch(str, bool)
+    Slide(str, str)
+    NoGlass
+    NoBlur
+}
+
+pub fn init() -> State {
+    let design = std.json.decode<Design>(design_json()) catch { _ => return State {} }
+    let count = design.screens.len()
+    let stack: Vec<u64> = if design.chooser || count == 0 { [] } else { [0] }
+    State { design: move design, stack: move stack, variants: Vec.filled<u64>(count, 0) }
+}
+
+priv fn open(mut s: State, id: u64) {
+    if id >= s.design.screens.len() { return }
+    for i in 0..s.stack.len() {
+        if s.stack[i] == id {
+            while s.stack.len() > i + 1 { let _ = s.stack.pop() ?? 0 }
+            return
+        }
+    }
+    s.stack.push(id)
+}
+
+priv fn back(mut s: State) {
+    if s.stack.len() > 1 || s.design.chooser && s.stack.len() > 0 { let _ = s.stack.pop() ?? 0 }
+}
+
+@derive(std.Json)
+pub struct SlideEvent { value: f64 }
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
+    match move msg {
+        .NoGlass => s.no_glass = true
+        .NoBlur => s.no_blur = true
+        .Back => back(mut s)
+        .Open(id) => open(mut s, id)
+        .Type(key, text) => s.fields.insert(move key, move text)
+        .Slide(key, body) => {
+            let event = std.json.decode<SlideEvent>(body) catch { _ => return }
+            s.positions.insert(move key, event.value)
+        }
+        .Switch(key, value) => {
+            s.toggles.insert(move key, value)
+            cmds.haptic(.Select)
+        }
+        .Tap(page, variant, index) => {
+            if page >= s.variants.len() || s.variants[page] != variant { return }
+            let scene = s.design.screens[page].scenes[variant]
+            if index >= scene.layers.len() { return }
+            let l = scene.layers[index]
+            if l.disabled { return }
+            let next = l.next
+            let route = l.route
+            let go_back = l.back
+            if l.delay == 0.0 { cmds.haptic(.Light) }
+            if l.link.len() > 0 { cmds.open_url(l.link) }
+            if l.kind == "radio" {
+                for item in scene.layers {
+                    if item.kind == "radio" && (item.key == l.key || l.group != "" && item.group == l.group) {
+                        s.toggles.insert(item.key.clone(), item.key == l.key)
+                    }
+                }
+            }
+            if next >= 0 && next.to_u64() < s.design.screens[page].scenes.len() {
+                s.variants[page] = next.to_u64()
+            }
+            if go_back { back(mut s) }
+            else if route >= 0 { open(mut s, route.to_u64()) }
+        }
+    }
+}

@@ -1,0 +1,35 @@
+// A small self-contained fixture for the player. Sheet exports replace this
+// file with a serialized, scoped description of the user's own screens.
+namespace app
+
+priv fn example(detail: bool) -> Scene {
+    let title = if detail { "Reading" } else { "Studio" }
+    Scene { layers: [
+        Layer { key: "room", kind: "box", w: 402.0, h: 874.0, background: 0xFFF9E5BB, gradient: 0xFFE78353, children: [1,2,3,4,5,6,7,8,9] },
+        Layer { key: "title", kind: "text", x: 28.0, y: 94.0, w: 320.0, h: 56.0, text: title, ink: 0xFF361D17, size: 44.0, weight: 650.0, leading: 54.0 },
+        Layer { key: "lamp", kind: "box", x: 76.0, y: 188.0, w: 250.0, h: 250.0, background: 0xFFFFF1D8, radius: 125.0 },
+        Layer { key: "glass", kind: "box", x: 20.0, y: 405.0, w: 362.0, h: 245.0, material: "regular", radius: 32.0 },
+        Layer { key: "caption", kind: "text", x: 44.0, y: 431.0, w: 214.0, h: 32.0, text: "Floor lamp", ink: 0xFF361D17, size: 21.0, leading: 28.0, weight: 600.0 },
+        Layer { key: "power", kind: "switch", x: 306.0, y: 432.0, w: 51.0, h: 31.0, checked: true, tint: 0xFFB3432C, label: "Floor lamp" },
+        Layer { key: "level", kind: "range", x: 40.0, y: 487.0, w: 322.0, h: 36.0, tint: 0xFFB3432C, number: 70.0, step: 1.0, label: "Brightness" },
+        Layer { key: "name", kind: "field", x: 42.0, y: 557.0, w: 318.0, h: 58.0, background: 0xAAFFFFFF, radius: 15.0, ink: 0xFF361D17, placeholder: "Scene name", pad_x: 16.0 },
+        Layer { key: "preset", kind: "box", x: 28.0, y: 706.0, w: 220.0, h: 56.0, radius: 28.0, background: 0xFF361D17, next: if detail { 0 } else { 1 }, children: [10] },
+        Layer { key: "options", kind: "box", x: 262.0, y: 706.0, w: 112.0, h: 56.0, radius: 28.0, background: 0xCCFFF1D8, route: 1, children: [11] },
+        Layer { key: "preset_name", kind: "text", y: 16.0, w: 220.0, h: 25.0, align: "center", ink: 0xFFFFFFFF, leading: 24.0, text: if detail { "Reset" } else { "Reading scene" } },
+        Layer { key: "more", kind: "text", y: 16.0, w: 112.0, h: 25.0, align: "center", ink: 0xFF361D17, leading: 24.0, text: "Details" }
+    ] }
+}
+
+pub fn design_json() -> str {
+    std.json.encode(Design { screens: [
+        Screen { name: "Studio", width: 402.0, height: 874.0, safe_top: 62.0, safe_bottom: 34.0, scenes: [example(false), example(true)] },
+        Screen { name: "Details", presentation: "sheet", width: 402.0, height: 874.0, safe_top: 62.0, safe_bottom: 34.0, scenes: [
+            Scene { layers: [
+                Layer { key: "sheet", kind: "box", w: 402.0, h: 874.0, background: 0xFFFFF1D8, children: [1,2] },
+                Layer { key: "label", kind: "text", x: 28.0, y: 86.0, w: 342.0, h: 48.0, size: 32.0, leading: 42.0, weight: 600.0, text: "Lighting details", ink: 0xFF361D17 },
+                Layer { key: "close", kind: "box", x: 28.0, y: 178.0, w: 174.0, h: 54.0, back: true, radius: 27.0, background: 0xFF361D17, children: [3] },
+                Layer { key: "done", kind: "text", y: 14.0, w: 174.0, h: 25.0, align: "center", ink: 0xFFFFFFFF, leading: 24.0, text: "Done" }
+            ] }
+        ] }
+    ] })
+}

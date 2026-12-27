@@ -1,0 +1,30 @@
+namespace app
+
+test "native controls keep state when the screen changes" {
+    let t = native.Test.open<State, Msg>(init(), draw, on)
+    let room = "nav/screen0/page/content/artboard/room"
+    assert t.text("$room/title") == "Studio"
+    t.flip("$room/power/switch", false)
+    t.type_text("$room/name", "Afternoon")
+    t.view_event("$room/level", "onRNCSliderValueChange", "{\"value\":43}")
+    t.tap("$room/preset")
+    assert t.text("$room/title") == "Reading"
+    assert !(t.app.state.toggles.get("power") ?? true)
+    assert (t.app.state.fields.get_cloned("name").unwrap_or("")) == "Afternoon"
+    assert (t.app.state.positions.get("level") ?? 0.0) == 43.0
+    t.tap("$room/options")
+    assert t.has("nav/screen1/page/content/artboard/sheet/close")
+    t.back()
+    assert t.app.state.stack.len() == 1
+    assert t.text("$room/title") == "Reading"
+}
+
+test "glass uses the system view and degrades when it is unavailable" {
+    let t = native.Test.open<State, Msg>(init(), draw, on)
+    let surface = "nav/screen0/page/content/artboard/room/glass"
+    assert t.has("$surface/glass")
+    t.view_event("$surface/glass", "onMissing", "{}")
+    assert t.has("$surface/blur")
+    t.view_event("$surface/blur", "onMissing", "{}")
+    assert t.has("$surface/tint")
+}
