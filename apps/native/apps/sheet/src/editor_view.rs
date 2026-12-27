@@ -2054,7 +2054,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let preview = playing.is_some() || ed.focus_motion.is_some() || ed.motion_frame.is_some();
     while let Some(i) = paint.canvas_container(parent) {
         let id = styled.nodes[layout.boxes[i].styled].node_id();
-        if preview && (parent != 0 || ed.page.is_none() || id != ed.page.as_deref()) { break; }
+        if (preview || ed.prototype.is_some()) && (parent != 0 || ed.page.is_none() || id != ed.page.as_deref()) { break; }
         if id.is_some_and(|id| dragged.iter().any(|d| d == id) || Some(id) == lifted) {
             break; // The whole group must move with the pointer.
         }
@@ -2067,6 +2067,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let frame_of = |id: &str| ed.root_in(&layout, parent, id).map(|(i, _)| i);
     let isolated = playing.filter(|_| ed.focus_motion.is_none()).map(|id| frame_of(id));
     let moving = ed.focus_motion.as_ref().and_then(|motion| Some((frame_of(&motion.frame)?, &motion.neighbours)));
+    let active = ed.prototype.as_ref().and_then(|play| Some((frame_of(&play.current)?, play.paint_gen)));
     let edited_root = ed.canvas_text.as_ref().filter(|_| !edited.is_empty()).and_then(|ct| frame_of(&ct.owner));
     let mut dragged_roots: Vec<usize> = dragged.iter().filter_map(|id| frame_of(id)).collect();
     dragged_roots.sort_unstable();
@@ -2135,7 +2136,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let frame_gens_sum = ed.frame_gens.values().copied().fold(0u64, u64::wrapping_add);
     let world_version = (
         (&ed.design.id, &ed.page, ed.canvas_gen, frame_gens_sum, ed.layout_grids, parent),
-        (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen),
+        (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen, active),
         (selected.as_deref(), &dragged, lifted, &edited, playing, moving.map(|(r, _)| r)),
         (lod.map(f32::to_bits), raster_allowed, allow_cache, visible_hash, visible.len(), t.dark, scale.to_bits(), ed.agent_motion.has_reveal()),
         allow_raster.then_some((raster_scale.to_bits(), raster_gen, stage_bits)),
@@ -2184,6 +2185,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             let lifting = if Some(r) == lifted_root { lifted } else { None };
             let live_gen = if root.is_some() && root == ed.live_root.as_deref() { ed.live_gen } else { 0 };
             let motion_gen = if root.is_some() && root == ed.motion_root.as_deref() { ed.motion_gen } else { 0 };
+            let play_gen = active.filter(|(frame, _)| *frame == r).map(|(_, generation)| generation);
             let holds_selection = holds_selection.then_some((selected.as_deref(), &dragged));
             let key = match id {
                 Some(id) => format!("root/{id}"),
@@ -2207,7 +2209,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                 });
             let version = (
                 (&ed.design.id, &ed.page, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, (lifting, editing)),
-                (scale.to_bits(), lod.map(f32::to_bits), raster_allowed, cache_frame, ed.layout_grids),
+                (scale.to_bits(), lod.map(f32::to_bits), raster_allowed, cache_frame, ed.layout_grids, play_gen),
                 use_raster.then_some((raster_scale.to_bits(), raster_gen, stage_bits)),
             );
             let paint_awaits = &ed.paint_awaits;

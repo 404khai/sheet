@@ -33,6 +33,8 @@ pub(crate) struct Prototype {
     pub current: NodeId,
     /// An inline session keeps the authored frame geometry, neighbours and camera.
     inline: bool,
+    /// A frame-local repaint must leave the other mounted frames reusable.
+    pub(crate) paint_gen: u64,
     pub hovered: Option<NodeId>,
     pub(crate) scenes: three::Scenes,
     scene_ids: Vec<NodeId>,
@@ -185,6 +187,7 @@ impl Prototype {
         Self {
             current: frame,
             inline: false,
+            paint_gen: 0,
             hovered: None,
             scenes: Default::default(),
             scene_ids: Vec::new(),
@@ -345,11 +348,12 @@ impl Prototype {
     fn relayout(&self, ed: &Editor, doc: &Document) -> Option<(sheet_css::StyledTree, sheet_layout::Layout)> {
         // A live page can contain state from several frames. Splice into the last
         // unscrolled layout, never into a sample with scroll or animation applied.
-        let (styled, layout) = if self.inline && self.canvas_version == ed.version
+        let live_page = self.inline || self.original.inline_frame.is_some();
+        let (styled, layout) = if live_page && self.canvas_version == ed.version
             && let Some((_, styled, layout)) = &self.basis
         {
             (styled, layout)
-        } else if self.inline && (!self.attrs.is_empty() || !self.texts.is_empty()) {
+        } else if live_page && (!self.attrs.is_empty() || !self.texts.is_empty()) {
             return None;
         } else {
             (&ed.styled, &ed.layout)
@@ -791,6 +795,14 @@ impl Editor {
         self.prototype = Some(play);
     }
 
+    fn invalidate_play(&mut self, play: &mut Prototype) {
+        if play.inline && play.local {
+            play.paint_gen = play.paint_gen.wrapping_add(1);
+        } else {
+            self.canvas_gen += 1;
+        }
+    }
+
     pub(crate) fn editing_camera(&self) -> Option<(PageId, [f32; 2], f32)> {
         if let Some(play) = &self.prototype && !play.inline {
             let origin = &play.original;
@@ -1118,7 +1130,7 @@ impl Editor {
                 true
             };
             if painted {
-                self.canvas_gen += 1;
+                self.invalidate_play(&mut play);
             } else if !play.inline {
                 tx.live_only();
             }
@@ -1158,8 +1170,8 @@ impl Editor {
         if drag.cancelled() {
             play.active = None;
             play.refresh(self, tx.clock());
+            self.invalidate_play(&mut play);
             self.show_prototype(play);
-            self.canvas_gen += 1;
             return;
         }
         let kind = if drag.phase == Phase::Down {
@@ -1206,8 +1218,8 @@ impl Editor {
         }
         self.play_actions(&mut play, actions, tx.clock(), Some(tx));
         play.refresh(self, tx.clock());
+        self.invalidate_play(&mut play);
         self.show_prototype(play);
-        self.canvas_gen += 1;
     }
 
     fn activate_control(&self, play: &mut Prototype, hit: &str, tx: &mut Tx) {
@@ -1267,7 +1279,7 @@ impl Editor {
                 self.play_actions(&mut play, actions, clock, None);
                 play.refresh(self, clock);
             }
-            self.canvas_gen += 1;
+            self.invalidate_play(&mut play);
         }
         self.show_prototype(play);
         scrolled.is_some()
@@ -1354,8 +1366,8 @@ impl Editor {
             self.play_actions(&mut play, actions, tx.clock(), Some(tx));
         }
         play.refresh(self, tx.clock());
+        self.invalidate_play(&mut play);
         self.show_prototype(play);
-        self.canvas_gen += 1;
         true
     }
 
@@ -1363,7 +1375,9 @@ impl Editor {
         let Some(mut play) = self.prototype.take() else {
             return false;
         };
-        if frame_for(&self.doc, &play.current).as_deref() != Some(play.current.as_str()) {
+        if frame_for(&self.doc, &play.current).as_deref() != Some(play.current.as_str())
+            || (play.inline && !self.layout.by_node.contains_key(&play.current))
+        {
             self.prototype = Some(play);
             self.stop_prototype();
             return true;
@@ -1453,11 +1467,9 @@ impl Editor {
             }
         }
         if changed {
-            self.canvas_gen += 1;
-            self.show_prototype(play);
-        } else {
-            self.prototype = Some(play);
+            self.invalidate_play(&mut play);
         }
+        self.show_prototype(play);
         changed
     }
 }

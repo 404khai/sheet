@@ -99,9 +99,9 @@ impl Editor {
             return if self.hovered.is_some() { Cursor::Pointer } else { Cursor::Default };
         };
         let Some((doc, ..)) = &play.render else { return Cursor::Default };
+        if let Some(id) = &play.hovered && !play.can_activate(doc, id) { return Cursor::Default; }
         for id in parent_chain(doc, play.hovered.as_deref(), &play.current) {
             let Some(node) = doc.element(&id) else { continue };
-            if !play.can_activate(doc, &id) { break; }
             if targets::text_field(node) { return Cursor::Text; }
             if super::focusable(doc, &id) || sheet_model::controls::is_control(node) {
                 return Cursor::Pointer;
@@ -137,11 +137,8 @@ impl Editor {
     }
 
     pub(crate) fn inline_wheel(&mut self, point: [f32; 2], delta: [f32; 2], tx: &mut Tx) -> bool {
-        let Some(frame) = self.inline_frame_at(point) else { return false };
-        if !self.prototype.as_ref().is_some_and(|play| play.current == frame) {
-            return false;
-        }
-        self.prototype_wheel(point, delta, tx.clock())
+        self.prototype.as_ref().is_some_and(|play| self.inline_frame_at(point).as_ref() == Some(&play.current))
+            && self.prototype_wheel(point, delta, tx.clock())
     }
 }
 
@@ -245,6 +242,25 @@ mod tests {
         assert_eq!((ed.viewport, ed.pan, ed.zoom), camera);
         assert_eq!(ed.doc, saved);
         assert_eq!(ed.revision(), revision);
+    }
+
+    #[test]
+    fn a_neighbour_keeps_its_live_appearance_while_it_fades_out() {
+        let (mut rt, [toggle, field, ..]) = fixture();
+        click(&mut rt, &toggle);
+        click(&mut rt, &field);
+        let checked = |rt: &Runtime<App>| {
+            let (_, styled, _) = session(rt).render.as_ref().unwrap();
+            styled.nodes[styled.by_id[&toggle]].attributes.contains_key("checked")
+        };
+        assert!(checked(&rt));
+        rt.click("canvas/maximize");
+        rt.frame(0.06);
+        assert!(editor(&rt).focus_motion.is_some());
+        assert!(checked(&rt));
+        rt.click("prototype/stop");
+        rt.frame(0.35);
+        assert!(checked(&rt));
     }
 
     #[test]

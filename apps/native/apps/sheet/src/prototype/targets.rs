@@ -119,7 +119,7 @@ impl Editor {
                 let phone = id == frame && self.screen_device(frame) == Some(Device::Phone);
                 if phone || style.overflow_x == Overflow::Scroll || style.overflow_y == Overflow::Scroll {
                     let [width, height] = content_extent(&self.layout, i);
-                    if (phone && height > phone_size(&self.doc, frame, w).1) || (!phone &&
+                    if (phone && height > h.min(phone_size(&self.doc, frame, w).1)) || (!phone &&
                         ((style.overflow_x == Overflow::Scroll && width > b.rect[2])
                         || (style.overflow_y == Overflow::Scroll && height > b.rect[3]))) {
                         return true;

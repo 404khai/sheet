@@ -1271,27 +1271,18 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if command == Some(Command::Play) { return Command::Play.run(s, tx); }
-        // A prototype's text input owns printable keys, including Space and Z.
-        // Otherwise preserve canvas navigation and editing tool shortcuts.
+        // A focused control owns text, Tab and activation keys. Keep workspace
+        // and camera shortcuts available without sending edits to hidden layers.
         let focused = s.editor().and_then(|e| e.prototype.as_ref()).is_some_and(|p| p.focused.is_some());
-        if !focused && command == Some(Command::Pan) {
-            s.pan_key = key.map(|k| k.physical_key());
-            return true;
+        let workspace = matches!(command, Some(Command::Search | Command::Close | Command::Save | Command::New
+            | Command::Home | Command::ZoomIn | Command::ZoomOut | Command::Fit | Command::ActualSize
+            | Command::ZoomSelection | Command::ToggleUi | Command::ToggleLayers | Command::ToggleInspector));
+        let tool = !focused && matches!(command, Some(Command::Select | Command::Hand | Command::Rectangle
+            | Command::Text | Command::Pen | Command::Comment | Command::Frame | Command::Pan | Command::Zoom));
+        if !tool && !(workspace && (!focused || shortcuts::field_chord(ev))) {
+            if tx.focused().is_some() { return false; }
+            return s.editor_mut().is_some_and(|e| e.prototype_key(ev, tx));
         }
-        if !focused && command == Some(Command::Zoom) {
-            s.zoom_key = key.map(|k| k.physical_key());
-            return true;
-        }
-        if !focused && let Some(cmd @ (Command::Select | Command::Hand | Command::Rectangle | Command::Text
-            | Command::Pen | Command::Comment | Command::Frame | Command::ZoomIn | Command::ZoomOut | Command::Fit
-            | Command::ActualSize | Command::ZoomSelection)) = command
-        {
-            return cmd.run(s, tx);
-        }
-        if tx.focused().is_some() { return false; }
-        if s.editor_mut().is_some_and(|e| e.prototype_key(ev, tx)) { return true; }
-        // Don't edit a selection left behind the live canvas.
-        return false;
     }
     if s.editor().is_some_and(|e| e.presenting()) {
         if ev.key != Key::Escape && tx.focused().is_some_and(|key| key.starts_with("prototype/")) {
