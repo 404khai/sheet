@@ -23,7 +23,7 @@ const questions: { id: string; title: Message; answer: Message }[] = [
   {
     id: 'setup',
     title: 'Can I connect an agent without a terminal?',
-    answer: 'Open <b>Settings → Agents</b> in Sheet and choose <b>Connect</b> next to your agent. Restart the agent and leave Sheet open while you work.',
+    answer: 'In <b>Settings → Agents</b>, choose <b>HTTP endpoint</b> or <b>Stdio</b>. Click <b>Set up</b> next to your agent, then restart it. Stdio works with Sheet closed and the background server off.',
   },
   {
     id: 'undo',

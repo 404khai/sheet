@@ -116,7 +116,7 @@ export const messages = {
 
   // Agents
   'Connect your agent.': ['에이전트를 연결하세요.', 'エージェントを接続。', '连接你的智能体。'],
-  'Choose the tool you already use. Once connected, your agent can read and edit layers while Sheet is open.': ['이미 사용 중인 도구를 선택하세요. 연결하면 Sheet이 열려 있는 동안 에이전트가 레이어를 읽고 편집할 수 있습니다.', '普段使っているツールを選んでください。接続すると、Sheetを開いている間、エージェントがレイヤーを読み取って編集できます。', '选择你已在使用的工具。连接后，只要 Sheet 处于打开状态，智能体就能读取和编辑图层。'],
+  'Use these commands for HTTP, or choose Stdio in Sheet’s Settings → Agents to connect on demand.': ['HTTP로 연결하려면 이 명령을 사용하세요. 필요할 때만 연결하려면 Sheet의 설정 → 에이전트에서 Stdio를 선택하세요.', 'HTTP で接続するには、このコマンドを使います。必要なときだけ接続するには、Sheet の設定 → エージェントで Stdio を選びます。', '使用这些命令通过 HTTP 连接，或在 Sheet 的设置 → 智能体中选择 Stdio，按需连接。'],
   'Supported agents': ['지원되는 에이전트', '対応エージェント', '支持的智能体'],
   'Choose agent': ['에이전트 선택', 'エージェントを選択', '选择智能体'],
   'Copy command': ['명령어 복사', 'コマンドをコピー', '复制命令'],
@@ -187,7 +187,7 @@ export const messages = {
   'Where are my designs saved?': ['디자인은 어디에 저장되나요?', 'デザインはどこに保存されますか？', '我的设计保存在哪里？'],
   'On your computer. Sheet stores your designs in a SQLite database and keeps your assets in a folder next to it. Back them up together. If you use an agent, its provider’s data policies apply to what you share with it.': ['사용자의 컴퓨터에 저장됩니다. Sheet은 디자인을 SQLite 데이터베이스에, 에셋을 그 옆 폴더에 보관합니다. 둘을 함께 백업하세요. 에이전트를 사용하면 공유한 내용에 해당 제공업체의 데이터 정책이 적용됩니다.', 'お使いのコンピュータに保存されます。デザインはSQLiteデータベースに、アセットはその隣のフォルダに保存されます。まとめてバックアップしてください。エージェントを使う場合、共有した内容には提供元のデータポリシーが適用されます。', '保存在你的电脑上。Sheet 将设计存储在 SQLite 数据库中，资源则放在旁边的文件夹里，请一并备份。如果使用智能体，你与其共享的内容适用其提供商的数据政策。'],
   'Can I connect an agent without a terminal?': ['터미널 없이 에이전트를 연결할 수 있나요?', 'ターミナルを使わずにエージェントを接続できますか？', '不用终端也能连接智能体吗？'],
-  'Open <b>Settings → Agents</b> in Sheet and choose <b>Connect</b> next to your agent. Restart the agent and leave Sheet open while you work.': ['Sheet에서 <b>설정 → 에이전트</b>를 열고 에이전트 옆의 <b>설정</b>을 선택하세요. 에이전트를 다시 시작하고, 작업하는 동안 Sheet을 열어 두세요.', 'Sheetで<b>設定 → エージェント</b>を開き、エージェントの横の<b>設定する</b>を選択します。エージェントを再起動し、作業中はSheetを開いたままにしてください。', '在 Sheet 中打开<b>设置 → 智能体</b>，选择智能体旁边的<b>设置</b>。重启智能体，并在工作时保持 Sheet 打开。'],
+  'In <b>Settings → Agents</b>, choose <b>HTTP endpoint</b> or <b>Stdio</b>. Click <b>Set up</b> next to your agent, then restart it. Stdio works with Sheet closed and the background server off.': ['<b>설정 → 에이전트</b>에서 <b>HTTP 엔드포인트</b> 또는 <b>Stdio</b>를 선택하세요. 에이전트 옆의 <b>설정</b>을 클릭한 다음 에이전트를 다시 시작하세요. Stdio는 Sheet를 닫고 백그라운드 서버를 꺼도 작동합니다.', '<b>設定 → エージェント</b>で<b>HTTP エンドポイント</b>または<b>Stdio</b>を選びます。エージェントの横の<b>設定する</b>をクリックし、エージェントを再起動します。Stdio は Sheet を閉じ、バックグラウンドサーバーをオフにしても使えます。', '在<b>设置 → 智能体</b>中选择 <b>HTTP 端点</b>或 <b>Stdio</b>。点击智能体旁的<b>设置</b>，然后重启智能体。即使关闭 Sheet 并停用后台服务器，Stdio 也能正常工作。'],
   'Can I undo an agent’s changes?': ['에이전트의 변경을 실행 취소할 수 있나요?', 'エージェントの変更は取り消せますか？', '可以撤销智能体的更改吗？'],
   'Yes. Undo an agent’s edits just as you would your own. Keep designs in your repository and every Git commit is a version you can return to from <b>History</b>.': ['네. 직접 한 편집처럼 에이전트의 편집도 실행 취소할 수 있습니다. 디자인을 저장소에 두면 모든 Git 커밋이 <b>기록</b>에서 되돌아갈 수 있는 버전이 됩니다.', 'はい。自分の編集と同じように取り消せます。デザインをリポジトリに置けば、すべてのGitコミットが<b>履歴</b>から戻れるバージョンになります。', '可以。像撤销自己的编辑一样撤销智能体的编辑。将设计放在仓库中，每次 Git 提交都是可从<b>历史</b>返回的版本。'],
   'Can I use my own React components?': ['내 React 컴포넌트를 사용할 수 있나요?', '自分のReactコンポーネントを使えますか？', '可以使用我自己的 React 组件吗？'],

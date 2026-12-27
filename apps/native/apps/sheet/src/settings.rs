@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::{El, ScrollSpec, col, el, row};
 use serde_json::{Value, json};
-use sheet_setup::Configuration;
+use sheet_setup::{Agent, Configuration, Endpoint};
 
 use crate::app_icon::AppIcon;
 use crate::i18n::Language;
@@ -27,10 +27,39 @@ pub enum Section {
     Updates,
 }
 
-type AgentConfigs = [Configuration; sheet_setup::Agent::ALL.len()];
+type AgentConfigs = [Configuration; Agent::ALL.len()];
 
-pub(crate) fn mcp_url(server: &Result<std::net::SocketAddr, String>) -> Option<String> {
-    server.as_ref().ok().map(|addr| format!("http://{addr}/mcp"))
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentTransport {
+    #[default]
+    Http,
+    Stdio,
+}
+
+impl AgentTransport {
+    fn id(self) -> &'static str {
+        match self { Self::Http => "http", Self::Stdio => "stdio" }
+    }
+
+    fn parse(id: &str) -> Self {
+        if id == "stdio" { Self::Stdio } else { Self::Http }
+    }
+
+    pub(crate) fn endpoint(self, server: &Result<std::net::SocketAddr, String>) -> Option<Endpoint> {
+        match self {
+            Self::Http => server.as_ref().ok().map(|addr| Endpoint::Http(format!("http://{addr}/mcp"))),
+            Self::Stdio => Endpoint::bundled(&std::env::current_exe().ok()?),
+        }
+    }
+
+    pub(crate) fn switch_label(self) -> &'static str {
+        match self { Self::Http => tr!("Use HTTP"), Self::Stdio => tr!("Use stdio") }
+    }
+}
+
+pub(crate) fn agent_configs(endpoint: Option<&Endpoint>) -> AgentConfigs {
+    let home = home();
+    Agent::ALL.map(|agent| endpoint.map_or(Configuration::Missing, |target| sheet_setup::configuration(agent, target, &home)))
 }
 
 pub struct Settings {
@@ -38,6 +67,7 @@ pub struct Settings {
     pub shortcuts: shortcuts::Editor,
     /// One line per agent or skill folder after the last action.
     pub messages: Vec<String>,
+    endpoint: Option<Endpoint>,
     /// Whether each of `Agent::ALL` points at Sheet, read from their config files on a thread
     /// when Settings opens (some are large); `None` until that answers.
     agent_check: Arc<Mutex<Option<agents::Report>>>,
@@ -52,17 +82,25 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn open(url: Option<String>) -> Settings {
+    pub fn open(endpoint: Option<Endpoint>) -> Settings {
         Settings {
             section: Section::FIRST,
             shortcuts: Default::default(),
             messages: Vec::new(),
-            agent_check: agents::scan(url, None),
+            agent_check: agents::scan(endpoint.clone(), None),
+            endpoint,
             clients: Default::default(),
             skill_changes: Vec::new(),
             scale_draft: None,
             seen: None,
         }
+    }
+
+    fn scan_agents(&mut self, endpoint: Option<Endpoint>, probe: Option<std::net::SocketAddr>) {
+        self.seen = None;
+        // Drop the previous worker's slot so a late HTTP ping can't replace stdio results.
+        self.agent_check = agents::scan(endpoint.clone(), probe);
+        self.endpoint = endpoint;
     }
 
     /// Whether the agent check is still working.
@@ -95,6 +133,8 @@ pub struct Prefs {
     pub automatic_updates: bool,
     /// Whether agents and paired browsers stay connected after Sheet closes.
     pub background_agents: bool,
+    /// What Set up and Repair write. Selecting it alone never changes an agent's file.
+    pub agent_transport: AgentTransport,
     /// Windows and Linux window effects. Mac follows Reduce Transparency.
     pub vibrancy: bool,
     /// Retained separately so turning vibrancy off preserves the glass preference.
@@ -159,7 +199,7 @@ impl Default for Prefs {
         Prefs {
             shortcuts: Default::default(),
             theme: ThemeChoice::System, accent: Accent::Mono, language: Language::default(), app_icon: AppIcon::default(), automatic_updates: true, background_agents: true, vibrancy: true,
-            liquid_glass: true, always_show_title_bar: true, global_assets: false, device_frames: false, layers_w: LAYERS_W,
+            agent_transport: AgentTransport::Http, liquid_glass: true, always_show_title_bar: true, global_assets: false, device_frames: false, layers_w: LAYERS_W,
             inspector_w: INSPECTOR_W, onboarded: false, git_tour_seen: false, web_capture_opened: false, ui_scale: 1.0,
         }
     }
@@ -184,6 +224,7 @@ impl Prefs {
             app_icon: v["appIcon"].as_str().and_then(AppIcon::parse).unwrap_or_default(),
             automatic_updates: v["automaticUpdates"].as_bool().unwrap_or(true),
             background_agents: v["backgroundAgents"].as_bool().unwrap_or(true),
+            agent_transport: AgentTransport::parse(v["agentTransport"].as_str().unwrap_or_default()),
             vibrancy: v["vibrancy"].as_bool().unwrap_or(true),
             liquid_glass: v["liquidGlass"].as_bool().unwrap_or(true),
             always_show_title_bar: v["alwaysShowTitleBar"].as_bool().unwrap_or(true),
@@ -208,6 +249,7 @@ impl Prefs {
         let text = serde_json::to_string_pretty(&json!({
             "shortcuts": self.shortcuts.save(),
             "theme": theme, "accent": self.accent.id(), "language": self.language.id(), "appIcon": self.app_icon.id(), "automaticUpdates": self.automatic_updates, "backgroundAgents": self.background_agents,
+            "agentTransport": self.agent_transport.id(),
             "vibrancy": self.vibrancy, "liquidGlass": self.liquid_glass, "globalAssets": self.global_assets, "deviceFrames": self.device_frames,
             "alwaysShowTitleBar": self.always_show_title_bar,
             "layersWidth": self.layers_w.round(),
@@ -257,12 +299,39 @@ impl App {
         }
     }
 
-    pub fn connect_agent(&mut self, agent: sheet_setup::Agent) {
-        let Some(url) = mcp_url(&self.server) else { return };
-        let line = match sheet_setup::install_agent(agent, &url, &home()) {
-            Ok((_, sheet_setup::Installed::AlreadyInstalled)) => format!("{} is configured for {url}. Restart the agent if needed.", agent.label()),
-            Ok((path, sheet_setup::Installed::Updated)) => format!("{} now points at {url} ({}). Restart it to pick this up.", agent.label(), path.display()),
-            Ok((_, sheet_setup::Installed::Installed)) => format!("{} is configured for {url}. Restart it to pick this up.", agent.label()),
+    pub(crate) fn agent_endpoint(&self) -> Option<Endpoint> {
+        self.prefs.agent_transport.endpoint(&self.server)
+    }
+
+    fn choose_transport(&mut self, transport: AgentTransport) {
+        if self.prefs.agent_transport == transport { return; }
+        self.set_prefs(|p| p.agent_transport = transport);
+        let endpoint = self.agent_endpoint();
+        if let Some(o) = self.onboarding.as_mut() {
+            o.set_endpoint(endpoint.clone());
+        }
+        if let Some(s) = self.settings.as_mut() {
+            s.messages.clear();
+            s.skill_changes.clear();
+            s.scan_agents(endpoint, None);
+        }
+    }
+
+    pub fn connect_agent(&mut self, agent: Agent) {
+        use sheet_setup::Installed;
+        let Some(endpoint) = self.agent_endpoint() else {
+            if let Some(s) = self.settings.as_mut() { s.scan_agents(None, None); }
+            if let Some(o) = self.onboarding.as_mut() { o.set_endpoint(None); }
+            return;
+        };
+        let target = match &endpoint {
+            Endpoint::Http(url) => url.as_str(),
+            Endpoint::Stdio(_) => "sheet-mcp --stdio",
+        };
+        let line = match sheet_setup::install_agent(agent, &endpoint, &home()) {
+            Ok((_, Installed::AlreadyInstalled)) => format!("{} is configured for {target}. Restart the agent if needed.", agent.label()),
+            Ok((path, Installed::Updated | Installed::Switched)) => format!("{} now points at {target} ({}). Restart it to pick this up.", agent.label(), path.display()),
+            Ok((_, Installed::Installed)) => format!("{} is configured for {target}. Restart it to pick this up.", agent.label()),
             Err(e) => e.to_string(),
         };
         if let Some(o) = self.onboarding.as_mut() {
@@ -271,8 +340,7 @@ impl App {
         if let Some(s) = self.settings.as_mut() {
             s.skill_changes.clear();
             s.messages = vec![line];
-            s.seen = None;
-            s.agent_check = agents::scan(Some(url), None);
+            s.scan_agents(Some(endpoint), None);
         }
     }
 
@@ -344,24 +412,42 @@ fn copy_field(t: &Theme, key: &str, help: &'static str, display: &str, text: Str
         .child(copy)
 }
 
+pub(crate) fn transport_picker(t: &Theme, key: &str, transport: AgentTransport) -> El {
+    let options = [(AgentTransport::Http, tr!("HTTP endpoint")), (AgentTransport::Stdio, tr!("Stdio"))];
+    let choices = options.into_iter().map(|(mode, label)| crate::widgets::Seg {
+        id: mode.id().into(), icon: None, label: label.into(), help: None,
+    }).collect();
+    crate::widgets::segmented_commit(t, key, choices, transport.id(), |app, id, _| {
+        app.choose_transport(AgentTransport::parse(id));
+    }).w(238.0).role("group").label(tr!("MCP transport"))
+}
+
 fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
     let report = settings.agent_check.lock().ok().and_then(|c| *c);
+    let transport = app.prefs.agent_transport;
+    let hint = match transport {
+        AgentTransport::Http => tr!("Agents share one server. Sheet or its background server must be running."),
+        AgentTransport::Stdio => tr!("Each agent starts sheet-mcp --stdio on demand. No background server is needed."),
+    };
     let mut list = col().w_full().py(8.0);
-    for (i, agent) in sheet_setup::Agent::ALL.into_iter().enumerate() {
+    for (i, agent) in Agent::ALL.into_iter().enumerate() {
         let key = format!("settings/agent/{}", agent.id());
         let action = match report.map(|r| r.configured[i]) {
-            _ if app.server.is_err() => el(),
+            _ if settings.endpoint.is_none() => el(),
             Some(Configuration::Current) => row().gap(5.0).items_center()
                 .child(icon("check", 14.0, t.muted_fg)).child(label(tr!("Configured"), ty::SM, t.muted_fg)),
             Some(Configuration::NeedsUpdate) => secondary(t, &key, tr!("Repair")).min_w(76.0)
                 .label(tr!("Repair {{0}} configuration", agent.label()))
-                .help(tr!("Set the current Sheet URL and enable this entry"))
+                .help(tr!("Update the Sheet connection and enable this entry"))
+                .on_press(move |s: &mut App| s.connect_agent(agent)),
+            Some(Configuration::OtherTransport) => secondary(t, &key, transport.switch_label()).min_w(76.0)
+                .label(tr!("{{0}} for {{1}}", transport.switch_label(), agent.label()))
                 .on_press(move |s: &mut App| s.connect_agent(agent)),
             Some(Configuration::Invalid) => label(tr!("Check config"), ty::SM, t.destructive)
                 .help(tr!("Check {{0}} and test again. Sheet won’t change this file.", agent.config_path(&home()).display())),
             Some(Configuration::Missing) => secondary(t, &key, tr!("Set up")).min_w(76.0)
                 .label(tr!("Set up {{0}}", agent.label()))
-                .help(tr!("Add Sheet’s MCP address to the {{0}} configuration", agent.label()))
+                .help(tr!("Add Sheet to the {{0}} configuration", agent.label()))
                 .on_press(move |s: &mut App| s.connect_agent(agent)),
             None => label(tr!("Checking…"), ty::SM, t.muted_fg),
         };
@@ -371,7 +457,9 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
             .child(action));
     }
     let skill = if settings.skill_changes.is_empty() { tr!("Install skill") } else { tr!("Back up and update") };
-    col().w_full().child(agents::diagnostics(t, app, settings, report))
+    col().w_full()
+        .child(setting(t, tr!("MCP transport"), hint, transport_picker(t, "settings/agents/transport", transport)))
+        .child(agents::diagnostics(t, app, settings, report))
         .child(rule(t))
         .children(app.editor().map(|ed| agents::starter(t, ed)))
         .child(list).child(rule(t))
@@ -387,7 +475,7 @@ fn background(_: &Theme, _: &App) -> Option<El> { None }
 fn background(t: &Theme, app: &App) -> Option<El> {
     let name = tr!("Stay connected when Sheet is closed");
     let toggle = switch(t, "settings/agents/background", name, app.prefs.background_agents, |app, on, _| crate::background::choose(app, on));
-    Some(setting(t, name, tr!("Agents and paired browsers keep working without a window. Installed releases also start in the background at login when needed."), toggle))
+    Some(setting(t, name, tr!("Keep HTTP agents and paired browsers connected. Installed releases also start at login when needed. Stdio works with this off."), toggle))
 }
 
 /// What a check finds shows in the update toast, so this row never changes under the pointer.

@@ -2,7 +2,7 @@
 mod art;
 
 use rune::{Color, Cx, El, Key, KeyEvent, Spring, TextStyle, Transition, Tx, col, el, row};
-use sheet_setup::{Agent, Configuration};
+use sheet_setup::{Agent, Configuration, Endpoint};
 
 use crate::icons::{agent_logo_color, icon};
 use crate::sound::{self, Cue};
@@ -109,26 +109,30 @@ pub struct Onboarding {
     started: bool,
     /// Keep the parent mounted while Rune fades out the stage.
     leaving: Option<rune::time::Instant>,
+    endpoint: Option<Endpoint>,
     configs: [Configuration; Agent::ALL.len()],
     pub message: Option<String>,
 }
 
 impl Onboarding {
-    pub fn new(server: &Result<std::net::SocketAddr, String>) -> Self {
-        let home = crate::settings::home();
-        let endpoint = crate::settings::mcp_url(server);
-        let configs = Agent::ALL.map(|agent| {
-            endpoint.as_deref().map_or(Configuration::Missing, |url| sheet_setup::configuration(agent, url, &home))
-        });
+    pub fn new(endpoint: Option<Endpoint>) -> Self {
+        let configs = crate::settings::agent_configs(endpoint.as_ref());
         Self {
             page: Page::Tour,
             print: Print::Forma,
             scene: art::Scene::new(),
             started: false,
             leaving: None,
+            endpoint,
             configs,
             message: None,
         }
+    }
+
+    pub(crate) fn set_endpoint(&mut self, endpoint: Option<Endpoint>) {
+        self.configs = crate::settings::agent_configs(endpoint.as_ref());
+        self.endpoint = endpoint;
+        self.message = None;
     }
 
     pub fn at(mut self, page: Page) -> Self {
@@ -143,7 +147,7 @@ impl App {
         if self.onboarding.is_none() {
             self.menu = None;
             self.palette = None;
-            self.onboarding = Some(Onboarding::new(&self.server));
+            self.onboarding = Some(Onboarding::new(self.agent_endpoint()));
         }
     }
 
@@ -185,9 +189,9 @@ impl App {
     }
 
     fn welcome_connect(&mut self, agent: Agent, tx: &mut Tx) {
-        let Some(url) = crate::settings::mcp_url(&self.server) else { return };
         self.connect_agent(agent);
-        let state = sheet_setup::configuration(agent, &url, &crate::settings::home());
+        let Some(endpoint) = self.onboarding.as_ref().and_then(|o| o.endpoint.as_ref()) else { return };
+        let state = sheet_setup::configuration(agent, endpoint, &crate::settings::home());
         if let Some(o) = &mut self.onboarding {
             for (other, config) in Agent::ALL.into_iter().zip(&mut o.configs) {
                 if other == agent {
@@ -432,7 +436,7 @@ fn appearance(s: &App, t: &Theme) -> El {
 
 fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
     // VS Code and GitHub Copilot use the same MCP configuration. Show one action for that file.
-    let url = crate::settings::mcp_url(&s.server);
+    let available = o.endpoint.is_some();
     let slot = |agent: Agent| {
         let state = Agent::ALL
             .into_iter()
@@ -443,11 +447,12 @@ fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
         let name = if agent == Agent::VsCode { "VS Code / Copilot" } else { agent.label() };
         let (glyph, action, color) = match state {
             Configuration::Current => ("check", tr!("Configured"), t.success),
+            Configuration::OtherTransport => ("reset", s.prefs.agent_transport.switch_label(), t.ink),
             Configuration::NeedsUpdate => ("reset", tr!("Update"), t.ink),
             Configuration::Invalid => ("warning-triangle", tr!("Check configuration"), t.destructive),
             Configuration::Missing => ("plus", tr!("Add"), t.muted_fg),
         };
-        let enabled = url.is_some() && state != Configuration::Current;
+        let enabled = available && state != Configuration::Current;
         let key = format!("welcome/agent/{}", agent.id());
         let mut button = row()
             .key(key.clone())
@@ -461,10 +466,12 @@ fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
             .fill(t.surface)
             .border(1., t.edge)
             .role("button")
-            .label(format!("{name}, {}", if url.is_some() { action } else { tr!("Server offline") }))
+            .label(format!("{name}, {}", if available { action } else if s.prefs.agent_transport == crate::settings::AgentTransport::Stdio {
+                tr!("Stdio unavailable")
+            } else { tr!("Server offline") }))
             .child(agent_logo_color(agent, 21., t.ink))
             .child(label(name, MEDIUM, t.ink).grow(1.));
-        if url.is_some() {
+        if available {
             button = button.child(
                 icon(glyph, 15., color)
                     .key(format!("{key}/{action}"))
@@ -482,17 +489,19 @@ fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
                 .motion(mo::HOVER)
                 .on_press(move |s: &mut App, tx: &mut Tx| s.welcome_connect(agent, tx))
         } else {
-            button.disabled(true).opacity(if url.is_none() { 0.65 } else { 1. })
+            button.disabled(true).opacity(if available { 1. } else { 0.65 })
         }
     };
-    let mut grid = col().items_center().gap(8.);
+    let mut grid = col().items_center().gap(8.)
+        .child(crate::settings::transport_picker(t, "welcome/transport", s.prefs.agent_transport));
     let choices = [
         Agent::ClaudeCode, Agent::Codex, Agent::GrokBuild, Agent::VsCode, Agent::OpenCode, Agent::Antigravity, Agent::Pi, Agent::PrimeAgent,
     ];
     for pair in choices.chunks(2) {
         grid = grid.child(row().gap(8.).children(pair.iter().map(|agent| slot(*agent))));
     }
-    grid = if let Some(endpoint) = url {
+    grid = if let Some(Endpoint::Http(endpoint)) = &o.endpoint {
+        let endpoint = endpoint.clone();
         grid.child(
             row()
                 .key("welcome/copy")
@@ -518,6 +527,12 @@ fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
                     }
                 }),
         )
+    } else if matches!(o.endpoint, Some(Endpoint::Stdio(_))) {
+        grid.child(label(tr!("Each agent starts sheet-mcp --stdio on demand. No background server is needed."), ty::SM, t.muted_fg)
+            .w(432.).wrap().align(rune::Align::Center))
+    } else if s.prefs.agent_transport == crate::settings::AgentTransport::Stdio {
+        grid.child(label(tr!("Install the complete app in a permanent location and make sure sheet-mcp is executable beside Sheet."), ty::SM, t.destructive)
+            .w(432.).wrap().align(rune::Align::Center))
     } else {
         grid.child(label(tr!("MCP is offline. You can connect later in Settings."), MEDIUM, t.muted_fg).mt(4.))
     };
@@ -559,7 +574,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
 
     let editor = matches!(s.screen, Screen::Editor(_));
-    let compact = height < 660.;
+    // Leave room for the transport picker and the result of the last setup action.
+    let compact = height < 660. || (o.page == Page::Agents && height < 780.);
     let tight = height < 505.;
     let max_w = (width - 48.).clamp(360., 605.);
     let k = ((height - 340.) / 345.).clamp(0.48, 1.22).min((width - 42.) / 660.);
@@ -597,7 +613,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             ))
             .child(enter(appearance(s, &t), 0.08)),
         Page::Agents => body
-            .children((!tight).then(|| enter(art::connect(s.prefs.app_icon), 0.)))
+            .children((height >= 690.).then(|| enter(art::connect(s.prefs.app_icon), 0.)))
             .child(enter(
                 heading(
                     &t,
@@ -637,7 +653,7 @@ mod tests {
 
     fn welcome(size: (f32, f32), page: Page) -> rune::Runtime<App> {
         let mut app = App::init_at(":memory:".into(), true);
-        app.onboarding = Some(Onboarding::new(&app.server).at(page));
+        app.onboarding = Some(Onboarding::new(app.agent_endpoint()).at(page));
         let mut rt = rune::Runtime::new(app, crate::view, size, rune::Env::default());
         rt.on_key = Some(crate::on_key);
         rt.frame(0.);
@@ -684,6 +700,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn welcome_and_settings_share_the_agent_transport() {
+        let mut rt = welcome((960., 620.), Page::Agents);
+        rt.click("welcome/transport/stdio");
+        assert_eq!(rt.state.prefs.agent_transport, crate::settings::AgentTransport::Stdio);
+        assert!(rt.find("welcome/copy").is_none());
+        rt.click("welcome/back");
+        rt.click("welcome/continue");
+        rt.click("welcome/transport/http");
+        assert_eq!(rt.state.prefs.agent_transport, crate::settings::AgentTransport::Http);
+        assert!(rt.state.onboarding.as_ref().expect("welcome").endpoint.is_none());
     }
 
     #[test]

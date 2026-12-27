@@ -25,7 +25,7 @@ pub fn start(exe: &Path, log: &Path) -> io::Result<()> {
 
 /// Whether `exe` will still be there at the next login. macOS runs a quarantined app from a
 /// random folder, and a disk image goes away when it is ejected.
-fn stays(exe: &Path) -> bool {
+pub(crate) fn stays(exe: &Path) -> bool {
     !cfg!(target_os = "macos") || !(exe.starts_with("/Volumes") || exe.components().any(|c| c.as_os_str() == "AppTranslocation"))
 }
 

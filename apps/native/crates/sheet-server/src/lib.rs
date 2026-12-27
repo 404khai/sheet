@@ -105,7 +105,8 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
         .inspect_err(|e| eprintln!("[sheet-mcp] project folders are not syncing ({e})"));
     if flags.iter().any(|a| a == "--stdio") {
         eprintln!("[sheet-mcp] stdio ready, database {}", path.display());
-        return match serve_stdio(path, Presence::default(), std::io::stdin().lock(), std::io::stdout().lock()) {
+        let client = flags.iter().find_map(|arg| arg.strip_prefix("--client="));
+        return match serve_stdio_as(path, Presence::default(), std::io::stdin().lock(), std::io::stdout().lock(), client) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("[sheet-mcp] {e}");
@@ -303,7 +304,13 @@ impl Shared {
 #[cfg(not(target_arch = "wasm32"))]
 /// MCP over stdio: one JSON-RPC message per line in, one reply per line out. One process
 /// serves one client, so the session `initialize` opens is the process's for good.
-pub fn serve_stdio(db_path: PathBuf, presence: Presence, input: impl std::io::BufRead, mut output: impl std::io::Write) -> Result<(), ServeError> {
+pub fn serve_stdio(db_path: PathBuf, presence: Presence, input: impl std::io::BufRead, output: impl std::io::Write) -> Result<(), ServeError> {
+    serve_stdio_as(db_path, presence, input, output, None)
+}
+
+/// Like HTTP's `?client=`, `--client=` identifies clients that send a generic name.
+#[cfg(not(target_arch = "wasm32"))]
+fn serve_stdio_as(db_path: PathBuf, presence: Presence, input: impl std::io::BufRead, mut output: impl std::io::Write, client: Option<&str>) -> Result<(), ServeError> {
     let db = Db::open(&db_path).map_err(ServeError::Db)?;
     let shared = Shared::new(db_path, presence);
     let mut session = None;
@@ -312,7 +319,7 @@ pub fn serve_stdio(db_path: PathBuf, presence: Presence, input: impl std::io::Bu
         if line.trim().is_empty() {
             continue;
         }
-        let (_, reply, opened) = mcp(&shared, &db, &line, session.as_ref(), None);
+        let (_, reply, opened) = mcp(&shared, &db, &line, session.as_ref(), client);
         if opened.is_some() {
             session = opened;
         }
