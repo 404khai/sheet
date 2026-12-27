@@ -14,6 +14,8 @@ const SIDE: f32 = 2_048.0;
 const SHARPNESS: f32 = 4.0;
 /// Rune draws no larger file than this.
 const MOST_BYTES: usize = 32 << 20;
+/// A line with more dashes than this is drawn solid. Rune leaves out one with more than 65,536.
+const MOST_DASHES: f32 = 60_000.0;
 
 /// What says how a line is drawn, each part of which is inherited.
 const LINE: [&str; 3] = ["stroke-width", "stroke-dasharray", "stroke-dashoffset"];
@@ -61,13 +63,14 @@ pub(crate) fn mask(doc: &Document, styled: &StyledTree, b: &LaidBox, id: &str) -
 fn raster(doc: &Document, styled: &StyledTree, b: &LaidBox, side: f32, whole: impl FnOnce(String) -> String) -> Option<rune::Pixels> {
     let [_, _, w, h] = b.rect;
     let side = side as u32;
+    let (view, to_box) = svg_view(&styled.nodes[b.styled].attributes, w, h);
     let mut writer = Writer {
-        doc, styled, sharp: side as f32 / w.max(h).max(f32::MIN_POSITIVE), fonts: Vec::new(),
+        doc, styled, view, sharp: side as f32 / w.max(h).max(f32::MIN_POSITIVE), fonts: Vec::new(),
         named: HashMap::new(), copies: HashMap::new(), next_copy: 0, queue: Vec::new(),
     };
     writer.name(b.styled, [false; 2]);
     let mut svg = String::new();
-    writer.write(b.styled, Role::Root(w, h), [None; 3], [false; 2], &mut svg);
+    writer.write(b.styled, Role::Root(w, h), [None; 3], [false; 2], to_box, &mut svg);
     let svg = whole(svg);
     effect::kept(format!("{side} {svg}"), || {
         let options = writer.fonts.into_iter().fold(rune::SvgRasterOptions::new(side), rune::SvgRasterOptions::font_bytes);
@@ -81,7 +84,7 @@ fn has_dashes(styled: &StyledTree, i: usize) -> bool {
     node.attributes.get("stroke-dasharray").is_some_and(|v| !svg_dashes(v).is_empty()) || node.children.iter().any(|&child| has_dashes(styled, child))
 }
 
-/// Whether a transform changes how thick a line is, which the path painter doesn't follow.
+/// Whether a transform changes how thick a line is, or how thick it is in some direction.
 fn reshapes_lines(transform: Option<&String>) -> bool {
     let [a, b, c, d, ..] = parse_svg_transform(transform);
     [a.hypot(b) - 1.0, c.hypot(d) - 1.0, a * c + b * d].iter().any(|off| off.abs() > 0.001)
@@ -125,13 +128,15 @@ fn needs_picture(styled: &StyledTree, i: usize, root: bool, dashed: bool) -> boo
     let shifted = root && node.attributes.get("viewBox").is_some_and(|v| {
         v.split(|c: char| c == ',' || c.is_whitespace()).filter(|n| !n.is_empty()).take(2).any(|n| n.parse() != Ok(0.0f32))
     });
+    // Such a view goes past the box, where a picture ends and paths go on.
+    let slice = root && node.attributes.contains_key("viewBox") && node.attributes.get("preserveAspectRatio").is_some_and(|v| v.contains("slice"));
     matches!(tag, "text" | "image" | "use" | "foreignobject")
         // The path painter measures dashes by SVG's own rules, through any transform.
         || !root && !dashed && reshapes_lines(node.attributes.get("transform"))
         || ["clip-path", "mask", "filter", "marker-start", "marker-mid", "marker-end"].into_iter().any(set)
         || server("fill") || server("stroke")
         || node.attributes.get("fill-rule").is_some_and(|v| v.trim() == "evenodd")
-        || shifted
+        || shifted || slice
         || node.children.iter().any(|&child| needs_picture(styled, child, false, dashed))
 }
 
@@ -149,17 +154,19 @@ enum Role<'s> {
 struct Writer<'a> {
     doc: &'a Document,
     styled: &'a StyledTree,
+    /// The size of the view of the SVG.
+    view: [f32; 2],
     /// How many pixels a point has.
     sharp: f32,
     fonts: Vec<Vec<u8>>,
     /// The element with each id, and whether the fill and stroke around it follow the text color.
     named: HashMap<&'a str, (usize, [bool; 2])>,
     /// The copy of an element that a `<use>` with this line draws, if it needs one.
-    copies: HashMap<(usize, Line<'a>), Option<String>>,
+    copies: HashMap<(usize, Line<'a>, [u32; 4], [u32; 2]), Option<String>>,
     /// The first number that no copy has been named after.
     next_copy: usize,
     /// The copies that aren't written yet. A copy may use another, however many times over.
-    queue: Vec<(usize, Line<'a>, [bool; 2], String)>,
+    queue: Vec<(usize, Line<'a>, [bool; 2], [f32; 6], [f32; 2], String)>,
 }
 
 /// Whether element `i` sets the paint `name`, and if so whether to the text color.
@@ -171,9 +178,23 @@ fn follows(node: &Styled, name: &str) -> Option<bool> {
 
 /// Whether element `i` keeps its line as wide however it is scaled. This isn't inherited, and only
 /// shapes and text have a line.
-fn is_steady(node: &Styled) -> bool {
+pub(super) fn is_steady(node: &Styled) -> bool {
     matches!(node.tag(), Some("path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text"))
         && node.attributes.get("vector-effect").is_some_and(|v| v.trim() == "non-scaling-stroke")
+}
+
+/// The path data of a circle or an ellipse. Rune draws one with a radius of few units as a square with
+/// round corners, however large a unit is, and an arc as it should.
+fn round_d(node: &Styled) -> Option<String> {
+    let length = |name: &str| node.attributes.get(name).map_or(Some(0.0), |v| svg_length(v));
+    let [rx, ry] = match node.tag()? {
+        "circle" => [length("r")?; 2],
+        "ellipse" => [length("rx")?, length("ry")?],
+        _ => return None,
+    };
+    let (cx, cy) = (length("cx")?, length("cy")?);
+    let (left, right) = (cx - rx, cx + rx);
+    (rx > 0.0 && ry > 0.0).then(|| format!("M{right} {cy}A{rx} {ry} 0 0 1 {left} {cy}A{rx} {ry} 0 0 1 {right} {cy}z"))
 }
 
 impl<'a> Writer<'a> {
@@ -198,7 +219,7 @@ impl<'a> Writer<'a> {
     /// whatever it draws.
     fn measures(&self, i: usize) -> bool {
         let node = &self.styled.nodes[i];
-        node.tag() == Some("use") || is_steady(node) || node.children.iter().any(|&child| self.measures(child))
+        node.tag() == Some("use") || is_steady(node) || declared_length(node).is_some() || node.children.iter().any(|&child| self.measures(child))
     }
 
     /// What a `<use>` points at, and whether the fill and stroke around that follow the text color.
@@ -225,10 +246,12 @@ impl<'a> Writer<'a> {
     }
 
     /// The id of what a `<use>` with this line draws, where that isn't what it points at. A steady
-    /// line is written in pixels, so a shape can't leave it to each element that uses it.
-    fn copied(&mut self, node: &Styled, line: Line<'a>) -> Option<String> {
+    /// line is written in pixels, and dashes by the length of their shape, so a shape can't leave them
+    /// to each element that uses it.
+    fn copied(&mut self, node: &Styled, line: Line<'a>, to_box: [f32; 6]) -> Option<String> {
         let (i, current) = self.target(node)?;
-        if let Some(copy) = self.copies.get(&(i, line)) {
+        let key = (i, line, [to_box[0], to_box[1], to_box[2], to_box[3]].map(f32::to_bits), self.view.map(f32::to_bits));
+        if let Some(copy) = self.copies.get(&key) {
             return copy.clone();
         }
         let copy = (self.measures(i) && !self.circles(i)).then(|| loop {
@@ -238,16 +261,74 @@ impl<'a> Writer<'a> {
                 break id;
             }
         });
-        self.copies.insert((i, line), copy.clone());
+        self.copies.insert(key, copy.clone());
         if let Some(id) = &copy {
-            self.queue.push((i, line, current, id.clone()));
+            self.queue.push((i, line, current, to_box, self.view, id.clone()));
         }
         copy
     }
 
+    fn view_length(&self, value: &str) -> Option<f32> {
+        let raw = value.trim();
+        if let Some(pct) = raw.strip_suffix('%') {
+            let diag = self.view[0].hypot(self.view[1]) / std::f32::consts::SQRT_2;
+            pct.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|p| p * diag / 100.0)
+        } else {
+            svg_length(raw)
+        }
+    }
+
+    fn axis_length(&self, value: &str, axis: usize) -> Option<f32> {
+        let raw = value.trim();
+        if let Some(pct) = raw.strip_suffix('%') {
+            pct.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|p| p * self.view[axis] / 100.0)
+        } else {
+            svg_length(raw)
+        }
+    }
+
+    fn view_dashes(&self, value: &str) -> Vec<f32> {
+        if value.split(',').any(|part| part.trim().is_empty()) {
+            return Vec::new();
+        }
+        value.split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|v| !v.is_empty())
+            .map(|v| self.view_length(v))
+            .collect::<Option<_>>()
+            .unwrap_or_default()
+    }
+
+    /// What the line of an element is written with where Rune would measure it otherwise. It takes one that
+    /// stays as wide in pixels of the picture, and knows nothing of `pathLength`.
+    fn measured(&self, node: &Styled, [width, dashes, offset]: Line, to_box: [f32; 6]) -> Vec<(&'static str, String)> {
+        let steady = is_steady(node);
+        let sharp = if steady { self.sharp } else { 1.0 };
+        let width = width.map_or(Some(1.0), |v| self.view_length(v)).filter(|_| steady);
+        let mut out: Vec<_> = width.map(|width| ("stroke-width", (width * sharp).to_string())).into_iter().collect();
+        let dashes = dashes.map(|v| self.view_dashes(v)).unwrap_or_default();
+        if dashes.is_empty() {
+            return out;
+        }
+        let shape = node.tag().and_then(|tag| shape_d_in(tag, self.view, &node.attributes));
+        let (length, unit) = shape.map_or((0.0, 1.0), |d| {
+            let unit = dash_unit(node, &d);
+            let length = if steady { path_length(&transform_svg_path(&d, to_box)) } else { path_length(&d) };
+            (length, unit)
+        });
+        let period = dashes.iter().sum::<f32>() * unit;
+        if !period.is_finite() || period <= 0.0 || length / period * dashes.len() as f32 / 2.0 > MOST_DASHES {
+            out.push(("stroke-dasharray", "none".to_owned()));
+        } else if steady || unit != 1.0 {
+            let offset = offset.and_then(|v| self.view_length(v)).unwrap_or(0.0);
+            out.push(("stroke-dasharray", dashes.iter().map(|v| (v * unit * sharp).to_string()).collect::<Vec<_>>().join(" ")));
+            out.push(("stroke-dashoffset", (offset * unit * sharp).to_string()));
+        }
+        out
+    }
+
     /// Writes element `i` and what is in it. `line` is what it inherits, and `current` says whether
     /// its parent's fill and stroke follow the text color, which each element inside reads anew.
-    fn write(&mut self, i: usize, role: Role, mut line: Line<'a>, mut current: [bool; 2], out: &mut String) {
+    fn write(&mut self, i: usize, role: Role, mut line: Line<'a>, mut current: [bool; 2], mut to_box: [f32; 6], out: &mut String) {
         use std::fmt::Write;
         let (doc, styled) = (self.doc, self.styled);
         let node: &Styled = &styled.nodes[i];
@@ -275,7 +356,22 @@ impl<'a> Writer<'a> {
         for (own, name) in line.iter_mut().zip(LINE) {
             *own = svg_own(node, name).or(*own);
         }
-        let copy = self.copied(node, line);
+        let prev_view = self.view;
+        if !root {
+            to_box = mat_mul(to_box, parse_svg_transform(node.attributes.get("transform")));
+            if node.tag() == Some("svg") {
+                let x = node.attributes.get("x").and_then(|v| self.axis_length(v, 0)).unwrap_or(0.0);
+                let y = node.attributes.get("y").and_then(|v| self.axis_length(v, 1)).unwrap_or(0.0);
+                let nested_w = node.attributes.get("width").and_then(|v| self.axis_length(v, 0)).unwrap_or(self.view[0]);
+                let nested_h = node.attributes.get("height").and_then(|v| self.axis_length(v, 1)).unwrap_or(self.view[1]);
+                let (nested_view, fit) = svg_view(&node.attributes, nested_w, nested_h);
+                self.view = nested_view;
+                to_box = mat_mul(to_box, mat_mul([1.0, 0.0, 0.0, 1.0, x, y], fit));
+            }
+        }
+        let copy = self.copied(node, line, to_box);
+        let round = round_d(node);
+        let tag = if round.is_some() { "path" } else { tag };
         let _ = write!(out, "<{tag}");
         let mut set = |name: &str, value: &str| {
             let _ = write!(out, " {name}=\"");
@@ -283,8 +379,8 @@ impl<'a> Writer<'a> {
             out.push('"');
         };
         let text = matches!(node.tag(), Some("text" | "tspan"));
-        // Rune measures such a line in the pixels of the picture.
-        let steady = if is_steady(node) { steady_line(line, self.sharp) } else { Vec::new() };
+        let measured = self.measured(node, line, to_box);
+        let written = |name: &str| measured.iter().any(|(own, _)| *own == name);
         for (name, value) in &node.attributes {
             let name = name.as_str();
             let sized = root && matches!(name, "width" | "height" | "xmlns" | "opacity" | "x" | "y");
@@ -292,8 +388,13 @@ impl<'a> Writer<'a> {
             let renamed = name == "id" && matches!(role, Role::Copy(_)) || matches!(name, "href" | "xlink:href") && copy.is_some();
             // The box is masked by what CSS says, which goes over the attribute.
             let masked = root && name == "mask" && !mask_layers(s).is_empty();
+            let rounded = round.is_some() && matches!(name, "cx" | "cy" | "r" | "rx" | "ry" | "d");
+            // Dashes that are written anew are in units of the shape.
+            let scaled = name == "pathLength" && written("stroke-dasharray");
+            // To leave an attribute out is what `unset` means, which Rune doesn't know.
+            let unset = sheet_model::variables::SVG_PAINT_ATTRIBUTES.contains(&name) && value.trim().eq_ignore_ascii_case("unset");
             // An event handler or a style could only be ignored, or repeat what is resolved here.
-            if sized || typed || renamed || masked || steady.iter().any(|(own, _)| *own == name) || matches!(name, "style" | "class" | "visibility") || inherits[0] && name == "fill" || inherits[1] && name == "stroke" || name.starts_with("on") || name.starts_with("data-") {
+            if unset || sized || typed || renamed || masked || rounded || scaled || written(name) || matches!(name, "style" | "class" | "visibility") || inherits[0] && name == "fill" || inherits[1] && name == "stroke" || name.starts_with("on") || name.starts_with("data-") {
                 continue;
             }
             if value.trim().eq_ignore_ascii_case("currentcolor") {
@@ -307,8 +408,11 @@ impl<'a> Writer<'a> {
                 set(name, &hex(s.color));
             }
         }
-        for (name, value) in &steady {
+        for (name, value) in &measured {
             set(name, value);
+        }
+        if let Some(d) = &round {
+            set("d", d);
         }
         if let Some(copy) = copy {
             set("href", &format!("#{copy}"));
@@ -349,30 +453,21 @@ impl<'a> Writer<'a> {
         out.push('>');
         let inside = if let Role::Copy(_) = role { Role::Copy(None) } else { Role::Own };
         for &child in &node.children {
-            self.write(child, inside, line, current, out);
+            self.write(child, inside, line, current, to_box, out);
         }
         if root && !self.queue.is_empty() {
             out.push_str("<defs>");
-            while let Some((i, line, current, id)) = self.queue.pop() && out.len() < MOST_BYTES {
-                self.write(i, Role::Copy(Some(&id)), line, current, out);
+            while let Some((i, line, current, copy_box, copy_view, id)) = self.queue.pop() && out.len() < MOST_BYTES {
+                let saved = self.view;
+                self.view = copy_view;
+                self.write(i, Role::Copy(Some(&id)), line, current, copy_box, out);
+                self.view = saved;
             }
             out.push_str("</defs>");
         }
         let _ = write!(out, "</{tag}>");
+        self.view = prev_view;
     }
-}
-
-/// The width and dashes that a line is drawn with, `sharp` times as large.
-fn steady_line([width, dashes, offset]: Line, sharp: f32) -> Vec<(&'static str, String)> {
-    let width = width.map_or(Some(1.0), svg_length);
-    let dashes = dashes.map(svg_dashes).unwrap_or_default();
-    let offset = offset.and_then(svg_length).unwrap_or(0.0);
-    let mut out: Vec<_> = width.map(|width| ("stroke-width", (width * sharp).to_string())).into_iter().collect();
-    if !dashes.is_empty() {
-        out.push(("stroke-dasharray", dashes.iter().map(|v| (v * sharp).to_string()).collect::<Vec<_>>().join(" ")));
-        out.push(("stroke-dashoffset", (offset * sharp).to_string()));
-    }
-    out
 }
 
 fn hex(c: sheet_css::Rgba) -> String {

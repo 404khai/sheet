@@ -1586,7 +1586,9 @@ mod variables {
             id: "path".into(), parent_id: Some("icon".into()), order: 1., namespace: Namespace::Svg, tag: "path".into(),
             attributes: Default::default(), styles: Default::default(),
         };
-        for key in ["fill", "stroke", "aria-label", "data-name", "title", "href"] {
+        let painted = ["fill", "stroke", "stroke-linejoin", "stroke-miterlimit", "vector-effect", "stop-color", "stop-opacity"];
+        let labels = ["aria-label", "data-name", "title", "href"];
+        for key in painted.into_iter().chain(labels) {
             path.attributes.insert(key.into(), "var(--ink)".into());
         }
         let icon = Node::Element(ElementNode { id: "icon".into(), parent_id: None, tag: "svg".into(), attributes: Default::default(), ..path.clone() });
@@ -1596,6 +1598,7 @@ mod variables {
             Operation::InstanceSetOverride { instance_id: "i1".into(), id: "r1-path".into(), value: Override::Attributes {
                 attributes: set(&[
                     ("fill", Some("var( --ink, red)")),
+                    ("stop-color", Some("var(--ink, blue)")),
                     ("aria-label", Some("The var(--ink) token")),
                     ("title", Some("Use var(--ink)")),
                     ("href", Some("https://example.com/var(--ink)")),
@@ -1607,16 +1610,15 @@ mod variables {
         let attributes = |id: &str| -> BTreeMap<String, String> {
             renamed.element(id).map(|e| e.attributes.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()).unwrap_or_default()
         };
-        assert_eq!(attributes("path"), pairs(&[
-            ("fill", "var(--fg)"), ("stroke", "var(--fg)"),
-            ("aria-label", "var(--ink)"), ("data-name", "var(--ink)"),
-            ("title", "var(--ink)"), ("href", "var(--ink)"),
-        ]));
-        assert_eq!(attributes("r1-path"), pairs(&[
-            ("fill", "var( --fg, red)"), ("stroke", "var(--fg)"),
-            ("aria-label", "The var(--ink) token"), ("data-name", "var(--ink)"),
+        let mut want: BTreeMap<String, String> = painted.map(|key| (key.to_owned(), "var(--fg)".to_owned())).into();
+        want.extend(labels.map(|key| (key.to_owned(), "var(--ink)".to_owned())));
+        assert_eq!(attributes("path"), want);
+        want.extend(pairs(&[
+            ("fill", "var( --fg, red)"), ("stop-color", "var(--fg, blue)"),
+            ("aria-label", "The var(--ink) token"),
             ("title", "Use var(--ink)"), ("href", "https://example.com/var(--ink)"),
         ]));
+        assert_eq!(attributes("r1-path"), want);
     }
 
     #[test]

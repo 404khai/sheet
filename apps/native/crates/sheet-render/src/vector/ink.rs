@@ -12,7 +12,7 @@ use super::space::{Affine, Bounds};
 use super::text::Placed;
 use crate::capture::Scene;
 use crate::css_geom::{area_box, box_shadow_sigma, content_insets, drop_shadow_sigma, filter_blur_sigma, inset, object_fit_rect, padding_box, text_shadow_sigma};
-use crate::paint::{effect, has_layers, own_fill, picture, shape_d, svg_length, svg_paths, svg_view, transform_svg_path};
+use crate::paint::{dash_unit, effect, has_layers, own_fill, picture, shape_d_in, svg_length, svg_paths, svg_view, transform_svg_path};
 
 pub(crate) struct Ink<'a> {
     scene: &'a Scene,
@@ -59,53 +59,6 @@ enum Cap {
     Butt,
     Round,
     Square,
-}
-
-/// An SVG basic shape as path data, resolving percentage geometry against `view` per SVG 1.1 §7.10.
-fn shape_d_in(tag: &str, view: [f32; 2], attrs: &sheet_model::Props) -> Option<String> {
-    let val = |name: &str, basis: f32| -> Option<f32> {
-        let raw = attrs.get(name)?.trim();
-        if let Some(pct) = raw.strip_suffix('%') {
-            pct.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|p| p * basis / 100.0)
-        } else {
-            svg_length(raw)
-        }
-    };
-    let len = |name: &str, basis: f32| val(name, basis).unwrap_or(0.0);
-    match tag {
-        "rect" => {
-            let (x, y, w, h) = (len("x", view[0]), len("y", view[1]), len("width", view[0]), len("height", view[1]));
-            if w <= 0.0 || h <= 0.0 {
-                return None;
-            }
-            let (rx, ry) = match (val("rx", view[0]), val("ry", view[1])) {
-                (Some(rx), Some(ry)) => (rx, ry),
-                (Some(r), None) | (None, Some(r)) => (r, r),
-                (None, None) => (0.0, 0.0),
-            };
-            let (rx, ry) = (rx.max(0.0).min(w / 2.0), ry.max(0.0).min(h / 2.0));
-            if rx > 0.0 && ry > 0.0 {
-                Some(format!(
-                    "M{} {}h{}a{rx} {ry} 0 0 1 {rx} {ry}v{}a{rx} {ry} 0 0 1 -{rx} {ry}h-{}a{rx} {ry} 0 0 1 -{rx} -{ry}v-{}a{rx} {ry} 0 0 1 {rx} -{ry}z",
-                    x + rx, y, w - 2.0 * rx, h - 2.0 * ry, w - 2.0 * rx, h - 2.0 * ry
-                ))
-            } else {
-                Some(format!("M{x} {y}h{w}v{h}h-{w}z"))
-            }
-        }
-        "circle" => {
-            let (cx, cy) = (len("cx", view[0]), len("cy", view[1]));
-            let r = len("r", view[0].hypot(view[1]) / std::f32::consts::SQRT_2);
-            (r > 0.0).then(|| format!("M{} {cy}a{r} {r} 0 1 0 {} 0a{r} {r} 0 1 0 -{} 0z", cx - r, 2.0 * r, 2.0 * r))
-        }
-        "ellipse" => {
-            let (cx, cy) = (len("cx", view[0]), len("cy", view[1]));
-            let (rx, ry) = (len("rx", view[0]), len("ry", view[1]));
-            (rx > 0.0 && ry > 0.0).then(|| format!("M{} {cy}a{rx} {ry} 0 1 0 {} 0a{rx} {ry} 0 1 0 -{} 0z", cx - rx, 2.0 * rx, 2.0 * rx))
-        }
-        "line" => Some(format!("M{} {}L{} {}", len("x1", view[0]), len("y1", view[1]), len("x2", view[0]), len("y2", view[1]))),
-        _ => shape_d(tag, &|name| attrs.get(name)),
-    }
 }
 
 /// Splits one subpath into its painted dash runs (`None` when too many dashes to enumerate safely).
@@ -480,26 +433,18 @@ impl<'a> Ink<'a> {
             if raw_dash.len() % 2 == 1 {
                 raw_dash.extend_from_within(..);
             }
-            let raw_offset = inherited("stroke-dashoffset").and_then(length).unwrap_or(0.0);
+            let unit = f64::from(dash_unit(node, &d));
+            // A `pathLength` of nothing makes every dash endless, so the line is solid.
+            let dash: Vec<f64> = if unit.is_finite() { raw_dash.iter().map(|&v| v * unit).collect() } else { Vec::new() };
+            let offset = inherited("stroke-dashoffset").and_then(length).unwrap_or(0.0) * unit;
             let steady = said(at, "vector-effect") == Some("non-scaling-stroke");
             // Where the file has no way to keep a line as wide, the line may scale after all.
             let boxed = ["clip-path", "mask", "filter"].iter().any(|name| said(at, name).is_some());
             let scales = !steady || matches!(steadied(styled, at, place, false, boxed), Steady::Never);
             let half = width / 2.0;
             // A pen draws in pixels of the box or in the units of the shape.
-            for (is_steady, to_pen, m) in [steady.then_some((true, to_box, m)), scales.then_some((false, Affine::IDENTITY, shown))].into_iter().flatten() {
+            for (to_pen, m) in [steady.then_some((to_box, m)), scales.then_some((Affine::IDENTITY, shown))].into_iter().flatten() {
                 let mapped: Vec<(Vec<[f64; 2]>, bool)> = subpaths.iter().map(|(pts, closed)| (pts.iter().map(|&p| to_pen.point(p)).collect(), *closed)).collect();
-                let declared_len = node.attributes.get("pathLength").and_then(|v| v.trim().parse::<f64>().ok()).filter(|&l| l.is_finite() && l > 0.0);
-                let unit = if !is_steady && let Some(declared) = declared_len {
-                    let total: f64 = mapped.iter().flat_map(|(pts, closed)| {
-                        pts.iter().zip(pts.iter().skip(1).chain(pts.first().filter(|_| *closed))).map(|(&a, &b)| (b[0] - a[0]).hypot(b[1] - a[1]))
-                    }).sum();
-                    if total > 0.0 { total / declared } else { 1.0 }
-                } else {
-                    1.0
-                };
-                let dash: Vec<f64> = raw_dash.iter().map(|&v| v * unit).collect();
-                let offset = raw_offset * unit;
                 for (points, closed) in mapped {
                     match dash_runs(&points, closed, &dash, offset) {
                         Some(runs) => {

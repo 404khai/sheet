@@ -174,7 +174,8 @@ fn dots(at: impl IntoIterator<Item = [f32; 2]>) -> String {
 
 const DOTS: &str = "the canvas dots round corners with squares, and doesn't smooth the dots of straight sides";
 const FILL: &str = "on the canvas the background shows along the outside of an opaque border";
-const CIRCLE: &str = "the canvas has inline SVG drawn by a painter with a circle of few corners";
+const CIRCLE: &str = "the canvas has SVG files drawn by a painter with a circle of few curves";
+const CURVES: &str = "the canvas leaves out some pixels of a soft edge, where two of the lines that a curve is cut into meet";
 const STOPS: &str = "the canvas keeps 16 stops of a gradient";
 const HARD: &str = "the canvas doesn't smooth where one color ends and the next begins";
 const ORDER: &str = "the canvas fills the shapes of simple inline SVG first, whatever their paint order";
@@ -460,32 +461,27 @@ mod inline {
             <path d='M40 40L160 160'/><rect x='60' y='100' width='40' height='60' stroke='none' fill='currentColor'/></svg>");
         colors_by_element: case("<svg viewBox='0 0 200 200' width='200' height='200' style='position:absolute;left:0;top:0;color:#1450c8'>\
             <rect x='20' y='20' width='60' height='60' fill='currentColor'/><g style='color:#c81450'><rect x='100' y='20' width='60' height='60' fill='currentColor'/></g></svg>");
-        styles_of_the_root: case(icon("viewBox='0 0 25 25' stroke='#c81450'", "fill:#1450c8;opacity:.6", "<path style='stroke-width:2px' d='M4 4h16v16h-16z'/>"))
-            .like("the canvas skips what CSS says about shapes in inline SVG", div("50px", "50px", "100px", "100px", "opacity:.6", &div("12px", "12px", "72px", "72px", "box-sizing:border-box;border:8px solid #c81450;background:#1450c8", "")));
+        styles_of_the_root: case(icon("viewBox='0 0 25 25' stroke='#c81450'", "fill:#1450c8;opacity:.6", "<path style='stroke-width:2px' d='M4 4h16v16h-16z'/>"));
         ids_used_twice: case(icon("viewBox='0 0 24 24'", "", "<defs><linearGradient id='clip1' x1='0' x2='1'><stop offset='0' stop-color='#f0c020'/><stop offset='1' stop-color='#1450c8'/></linearGradient>\
                 <clipPath id='__sh_1'><circle cx='12' cy='12' r='9'/></clipPath></defs><rect width='24' height='24' fill='url(#clip1)' clip-path='url(#__sh_1)'/>")
-            + "<svg viewBox='0 0 24 24' width='40' height='40' style='position:absolute;left:0;top:0'><defs><linearGradient id='clip1'><stop offset='0' stop-color='#c81450'/></linearGradient></defs><rect width='24' height='24' fill='url(#clip1)'/></svg>").curved()
-            .like(CIRCLE, div("50px", "50px", "100px", "100px", "background:linear-gradient(90deg,#f0c020,#1450c8);clip-path:circle(37.5px)", "") + &div("0", "0", "40px", "40px", "background:#c81450", ""));
+            + "<svg viewBox='0 0 24 24' width='40' height='40' style='position:absolute;left:0;top:0'><defs><linearGradient id='clip1'><stop offset='0' stop-color='#c81450'/></linearGradient></defs><rect width='24' height='24' fill='url(#clip1)'/></svg>").curved();
         a_group: case(drawing("<defs><clipPath id='all'><rect width='200' height='200'/></clipPath></defs><g clip-path='url(#all)'><g transform='rotate(15 100 100)' opacity='.5'>\
             <rect x='40' y='40' width='80' height='80' fill='#1450c8'/><rect x='80' y='80' width='80' height='80' fill='#c81450'/></g></g>"));
         a_hole: case(icon("viewBox='0 0 24 24'", "", "<path fill-rule='evenodd' fill='#1450c8' d='M2 2h20v20h-20zM7 7h10v10h-10z'/>")).curved();
         a_shape_used_twice: case(icon("viewBox='0 0 24 24'", "", "<defs><path id='p' d='M0 0h6v6z'/></defs><use href='#p' x='2' y='2' fill='#1450c8'/><use xlink:href='#p' x='12' y='12' fill='#c81450'/>")).curved();
         shapes: case(icon("viewBox='0 0 25 25' fill='#1450c8'", "", "<path d='M2 2h20v20z'/><circle cx='8' cy='16' r='5' fill='#c81450'/>")).curved()
-            .like(CIRCLE, div("50px", "50px", "100px", "100px", "background:#1450c8;clip-path:polygon(8px 8px,88px 8px,88px 88px)", "") + &div("62px", "94px", "40px", "40px", "border-radius:20px;background:#c81450", ""));
+            .like(CURVES, div("50px", "50px", "100px", "100px", "background:#1450c8;clip-path:polygon(8px 8px,88px 8px,88px 88px)", "") + &div("62px", "94px", "40px", "40px", "border-radius:20px;background:#c81450", ""));
         dashes: case(drawing("<path d='M20 40H180' stroke='#1450c8' stroke-width='8' stroke-dasharray='20 10'/>"));
-        lines_of_an_icon: case("<svg viewBox='0 0 24 24' width='144' height='144' style='position:absolute;left:20px;top:20px' fill='none' stroke='#1450c8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M4 4L20 20M20 4L4 20'/></svg>").curved()
-            .like("the canvas doesn't scale lines with the viewBox", drawing("<path d='M44 44L140 140M140 44L44 140' fill='none' stroke='#1450c8' stroke-width='12' stroke-linecap='round'/>"));
+        lines_of_an_icon: case("<svg viewBox='0 0 24 24' width='144' height='144' style='position:absolute;left:20px;top:20px' fill='none' stroke='#1450c8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M4 4L20 20M20 4L4 20'/></svg>").curved();
         fitted_to_a_corner: case("<svg viewBox='0 0 20 10' preserveAspectRatio='xMaxYMin meet' width='120' height='160' style='position:absolute;left:40px;top:20px;background:#eee'><rect width='20' height='10' fill='#1450c8'/><circle cx='5' cy='5' r='3' fill='#c81450' stroke='#fff'/></svg>").curved()
-            .like("the canvas skips preserveAspectRatio", div("40px", "20px", "120px", "160px", "background:#eee", &(div("0", "0", "120px", "60px", "background:#1450c8", "")
+            .like(CURVES, div("40px", "20px", "120px", "160px", "background:#eee", &(div("0", "0", "120px", "60px", "background:#1450c8", "")
                 + &div("9px", "9px", "42px", "42px", "box-sizing:border-box;border-radius:21px;background:#c81450;border:6px solid #fff", ""))));
-        covering: case("<svg viewBox='0 0 20 10' preserveAspectRatio='xMinYMin slice' width='120' height='160' style='position:absolute;left:40px;top:20px;overflow:hidden'><rect width='20' height='10' fill='#1450c8'/><circle cx='5' cy='5' r='3' fill='#c81450' stroke='#fff'/></svg>").curved()
-            .like("the canvas skips preserveAspectRatio", div("40px", "20px", "120px", "160px", "overflow:hidden;background:#1450c8",
-                &div("24px", "24px", "112px", "112px", "box-sizing:border-box;border-radius:56px;background:#c81450;border:16px solid #fff", "")));
+        covering: case("<svg viewBox='0 0 20 10' preserveAspectRatio='xMinYMin slice' width='120' height='160' style='position:absolute;left:40px;top:20px;overflow:hidden'><rect width='20' height='10' fill='#1450c8'/><circle cx='5' cy='5' r='3' fill='#c81450' stroke='#fff'/></svg>").curved();
         stretched: case("<svg viewBox='0 0 20 10' preserveAspectRatio='none' width='120' height='120' style='position:absolute;left:40px;top:40px;background:#eee'><circle cx='10' cy='5' r='5' fill='#1450c8'/></svg>").curved()
-            .like("the canvas skips preserveAspectRatio", div("40px", "40px", "120px", "120px", "background:#eee", &div("30px", "0", "60px", "120px", "border-radius:50%;background:#1450c8", "")));
+            .like(CURVES, div("40px", "40px", "120px", "120px", "background:#eee", &div("30px", "0", "60px", "120px", "border-radius:50%;background:#1450c8", "")));
         in_a_round_box: case(icon("viewBox='0 0 24 24'", "box-sizing:border-box;overflow:hidden;border:6px solid #1450c8;border-radius:30px;background:#f0c020", "<rect width='24' height='24' fill='#c81450'/>")).limit(TWICE, 0.25);
         with_a_shadow: case("<svg viewBox='0 0 200 200' width='200' height='200' style='position:absolute;left:0;top:0;filter:drop-shadow(4px 6px 4px rgba(0,0,0,.6))'><circle cx='100' cy='100' r='50' fill='#1450c8'/></svg>").curved()
-            .like(CIRCLE, layer_of("border-radius:50px;background:#1450c8;filter:drop-shadow(4px 6px 4px rgba(0,0,0,.6))"));
+            .like(CURVES, layer_of("border-radius:50px;background:#1450c8;filter:drop-shadow(4px 6px 4px rgba(0,0,0,.6))"));
         markers: case(icon("viewBox='0 0 24 24'", "", "<defs><marker id='m' markerWidth='4' markerHeight='4' refX='2' refY='2'><circle cx='2' cy='2' r='2' fill='#c81450'/></marker></defs><path d='M4 4L20 20' stroke='#1450c8' marker-end='url(#m)'/>")).notes(&["markers"]);
         patterns: case(icon("viewBox='0 0 25 25'", "", "<defs><pattern id='p' width='4' height='4' patternUnits='userSpaceOnUse'><rect width='2' height='2' fill='#c81450'/></pattern></defs><rect width='24' height='24' fill='url(#p)'/>")).curved().notes(&["patterns"]);
         clipped_at_its_root: case(icon("viewBox='0 0 100 100' clip-path='url(#half)'", "", "<defs><clipPath id='half'><rect width='50' height='100'/></clipPath></defs><rect width='100' height='100' fill='#1450c8'/>"));
@@ -523,11 +519,8 @@ mod inline {
         a_shape_in_the_text_color_used_in_another: case(drawing("<g fill='currentColor' style='color:#1450c8'><defs><rect id='p' width='40' height='40'/></defs><use href='#p' x='20' y='20'/><use href='#p' x='100' y='20' fill='#c81450'/></g>"));
         lines_that_stay_as_wide: case(icon("viewBox='0 0 20 20' fill='none' stroke='#1450c8' stroke-width='4'", "", "<path vector-effect='non-scaling-stroke' d='M4 4H16'/><path vector-effect='non-scaling-stroke' stroke-dasharray='10 5' stroke-dashoffset='3' d='M0 10H20M10 12V20'/>"));
         lines_that_stay_as_wide_in_a_stretched_chart: case("<svg viewBox='0 0 20 10' preserveAspectRatio='none' width='160' height='160' style='position:absolute;left:20px;top:20px'>\
-                <rect vector-effect='non-scaling-stroke' x='2' y='2' width='16' height='6' fill='#f0c020' stroke='#1450c8' stroke-width='6'/></svg>")
-            .like("the canvas skips preserveAspectRatio", div("33px", "49px", "134px", "102px", "box-sizing:border-box;border:6px solid #1450c8;background:#f0c020", ""));
-        lines_that_stay_as_wide_when_turned: case(drawing("<g transform='rotate(30 100 100) scale(2 1)'><path vector-effect='non-scaling-stroke' d='M30 60H70V140H30z' fill='#f0c020' stroke='#1450c8' stroke-width='8'/></g>"))
-            .like("the canvas leaves the corners of lines in inline SVG open", div("56px", "56px", "88px", "88px", "box-sizing:border-box;border:8px solid #1450c8;background:#f0c020;transform:rotate(30deg)", ""))
-            .limit("the canvas cuts the tip off a corner that is turned", 0.35);
+                <rect vector-effect='non-scaling-stroke' x='2' y='2' width='16' height='6' fill='#f0c020' stroke='#1450c8' stroke-width='6'/></svg>");
+        lines_that_stay_as_wide_when_turned: case(drawing("<g transform='rotate(30 100 100) scale(2 1)'><path vector-effect='non-scaling-stroke' d='M30 60H70V140H30z' fill='#f0c020' stroke='#1450c8' stroke-width='8'/></g>")).curved();
         lines_that_stay_as_wide_where_no_file_can_say_so: case(drawing("<defs><path id='p' d='M10 10H30M20 20V40' fill='none' stroke='#1450c8' stroke-width='4' stroke-dasharray='8' vector-effect='non-scaling-stroke'/></defs><use href='#p'/><use href='#p' transform='translate(20 40) scale(4 3)'/>"))
             .curved().notes(&["vector-effect"])
             .like("this says how wide the lines are", drawing("<path d='M10 10H30M20 20V40' fill='none' stroke='#1450c8' stroke-width='4' stroke-dasharray='8'/><path d='M60 70H140M100 100V160' fill='none' stroke='#1450c8' stroke-width='4' stroke-dasharray='8'/>"));
