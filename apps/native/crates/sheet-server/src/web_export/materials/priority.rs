@@ -50,8 +50,16 @@ pub(super) fn move_inline(doc: &mut Document, surface: &str, vars: &Variables, t
             });
             let extra = guarded.into_iter().map(|(exclude, declarations)| {
                 let guard = format!(":where(:not({}))", exclude.join(","));
+                let parsed = sheet_css::selector::parse_element_list(&rule.selector).is_some();
                 let selector = sheet_css::tokens::split_top(&rule.selector, ',').into_iter()
-                    .map(|part| format!("{part}{guard}")).collect::<Vec<_>>().join(",");
+                    .map(|part| {
+                        let part = part.trim();
+                        if parsed && sheet_css::selector::parse_list(part).is_none() {
+                            part.to_owned()
+                        } else {
+                            format!("{part}{guard}")
+                        }
+                    }).collect::<Vec<_>>().join(",");
                 StyleRule { id: sheet_model::new_id("rule"), selector, declarations, conditions: rule.conditions.clone(), order: rule.order }
             }).collect::<Vec<_>>();
             for rule in extra {

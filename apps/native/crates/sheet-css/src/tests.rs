@@ -716,6 +716,43 @@ fn tile_size(css: &str) -> crate::paint::TileSize {
     crate::paint::TileSize::parse(css, &UNITS).expect(css)
 }
 
+#[test]
+fn a_pseudo_element_in_a_selector_list_leaves_the_other_selectors_working() {
+    let applies = |selector: &str| style_of(&format!("<style>{selector} {{ box-sizing:border-box }}</style><nav class='card'></nav>")).box_sizing_border;
+    for selector in [
+        "*, *::before, *::after", "*, ::before, ::after", "*, :before, :AFTER", "::selection, .card",
+        "nav, input::placeholder, input::-webkit-search-cancel-button", ".card, ::-webkit-slider-thumb:hover",
+        ".card, x-tab::part(label active), ::slotted( img )", ".card, ::part(label):hover::before, ::before::marker",
+        ".card, ::cue, ::cue(b), ::highlight(found)", ".card, ::part(-label --1), ::highlight(-found)",
+        r".card, ::part(\31 ), ::part(a \31 b -\31), ::highlight(\61 bc)", ".card, ::part(a):disabled",
+        ".card, ::file-selector-button:not(:hover)",
+    ] {
+        assert!(applies(selector), "{selector}");
+    }
+    // A pseudo-element's own styles never reach the layer, and an invalid selector drops its list.
+    for selector in [
+        ".card::before", "::after", ".card, .card::sparkle", ".card, ::-moz-focus-inner", ".card, ::before .icon",
+        ".card, ::before.icon", ".card, .card::", ".card, .card:sparkle",
+        ".card, ::before::before", ".card, ::before::after", ".card, ::placeholder::before", ".card, ::part(a)::part(b)",
+        ".card, ::before:hover", ".card, ::part(a):first-child", ".card, ::part(a):not(.b)",
+        ".card, ::part", ".card, ::part()", ".card, ::part(1)", ".card, ::part(-)", ".card, ::part(-1)",
+        r".card, ::part(1\31)", ".card, ::part(a):disabled(x)", ".card, ::part(a):has(.b)", ".card, ::part(a):not(:has(.b))", ".card, .x:disabled(x)", ".card, .x:has",
+        ".card, ::before(x)", ".card, ::before()", ".card, ::slotted(a b)", ".card, ::slotted(a, b)",
+        ".card, ::highlight(-)", ".card, ::highlight(-1)", ".card, ::highlight(a b)", ".card, ::cue()", ".card, ::-webkit-thumb(x)",
+    ] {
+        assert!(!applies(selector), "{selector}");
+    }
+    // Too deep for any real selector, and enough to run out of stack.
+    for open in [":not(", "::slotted("] {
+        let selector = format!(".card, {}a{}", open.repeat(4096), ")".repeat(4096));
+        assert!(!applies(&selector), "{open}");
+    }
+    assert!(applies(&format!(".card{}.b{}", ":not(:not(".repeat(4) + ":not(", ")".repeat(9))));
+    // Exports read "not fully understood" as a reason to keep a rule and its images.
+    assert!(crate::selector::parse_list("*, *::before").is_none());
+    assert!(!crate::cascade::supports_matches("selector(::before)"));
+}
+
 fn style_of(html: &str) -> crate::style::ComputedStyle {
     let mut d = Document::empty("d", "D", 0.0);
     let import = d.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
