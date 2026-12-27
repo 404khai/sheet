@@ -3917,6 +3917,7 @@ version = "1.0.7"
 dependencies = [
  "glam",
  "image",
+ "naga",
  "objc2",
  "rayon",
  "resvg",

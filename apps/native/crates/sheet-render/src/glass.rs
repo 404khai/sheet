@@ -8,10 +8,13 @@ use rune_fx::{Fx, FxFrame, FxOptions, FxRenderer, FxSlot, LensParams, Shape, rgb
 use sheet_model::material::Material;
 
 mod color;
-pub(crate) use color::apply as color;
+pub(crate) use color::{apply as filter, composite, save};
+#[cfg(test)]
+pub(crate) use color::shader_source;
 
 const CHROME: u32 = 0x4c45;
 const DESIGN: u32 = 0x5347;
+pub(crate) const FOREGROUND: u32 = 0x5346;
 
 /// The editor's own macOS controls carry their frost, veil, shade and bevel in the slot.
 pub fn chrome(e: El, data: [f32; 4]) -> El {
@@ -167,9 +170,10 @@ impl GlassCompositor {
         frame.ui.draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site: &EffectSite<'_>| {
             let Some(backdrop) = site.backdrop else { return };
             if let Some(run) = colors.get(site.index) {
-                if let EffectPhase::Draw(pass) = phase {
-                    self.colors.draw(device, queue, pass, site, backdrop, run);
-                }
+                let foreground = if site.opacity < 1. {
+                    color::foreground(frame.ui, frame.rt.instances(), site.index)
+                } else { None };
+                self.colors.render(device, queue, phase, site, foreground, run);
                 return;
             }
             let Some(fx) = &mut self.fx else { return };

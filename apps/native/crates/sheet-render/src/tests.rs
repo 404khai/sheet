@@ -412,6 +412,19 @@ fn design_materials_svg_reports_which_backdrop_effect_was_omitted() {
 }
 
 #[test]
+fn design_materials_shaders_validate_as_webgpu_wgsl() {
+    for source in [
+        crate::glass::shader_source(false),
+        crate::glass::shader_source(true),
+        format!("{}{}", rune::ELEMENT_SHADER_PRELUDE_WGSL, crate::paint::effect::SUBTREE),
+    ] {
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module).expect("WebGPU filter shader");
+    }
+}
+
+#[test]
 fn design_materials_color_only_backdrops_keep_sharp_edges_and_foreground() {
     for scale in [1, 2] {
         let doc = material_frame("backdrop-filter:brightness(.5)");
@@ -443,6 +456,110 @@ fn design_materials_composite_color_runs_at_element_opacity_once() {
         let pixel = image.get_pixel(x, 28);
         assert!(near(pixel, [expected; 3]), "x={x}: {pixel:?}");
     }
+}
+
+#[test]
+fn design_materials_filter_the_original_backdrop_before_applying_element_opacity() {
+    // On flat #ccc (204), each blur leaves the input unchanged. The two
+    // brightness steps give 51, or 127.5 after clamping an initial doubling.
+    let cases = [
+        ("brightness(.5) blur(4px) brightness(.5)", 128),
+        ("brightness(2) blur(4px) brightness(.5)", 166),
+        ("brightness(2) blur(4px) invert(1) brightness(.5)", 102),
+        ("blur(3px) brightness(.5) blur(2px) brightness(.5)", 128),
+        ("blur(4px) brightness(2) brightness(.5)", 166),
+    ];
+    let mut html = String::from("<main style='position:relative;width:500px;height:100px;background:#ccc'>");
+    for (i, (filter, _)) in cases.iter().enumerate() {
+        html.push_str(&format!("<div style='position:absolute;left:{}px;top:8px;width:84px;height:84px;opacity:.5;backdrop-filter:{filter}'></div>", 100 * i + 8));
+    }
+    html.push_str("</main>");
+    let doc = Document::empty("opacity", "Opacity", 0.);
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Filters", plan.operations)).expect("apply").document;
+    for scale in [1, 2] {
+        let Some(shot) = capture_or_skip(doc.clone(), &opts(None, scale as f32)) else { return };
+        if shot.gpu_limited { return eprintln!("skipping mixed backdrop filters on the CPU renderer"); }
+        let image = decode(&shot);
+        for (i, (filter, expected)) in cases.iter().enumerate() {
+            let pixel = image.get_pixel((100 * i as u32 + 50) * scale, 50 * scale);
+            assert!(near(pixel, [*expected; 3]), "{filter} at {scale}×: {pixel:?}, expected {expected}");
+        }
+    }
+}
+
+#[test]
+fn design_materials_filter_neighbors_outside_the_box_without_painting_over_them() {
+    let doc = Document::empty("edge", "Backdrop edge", 0.);
+    let html = "<main style='position:relative;width:200px;height:110px;background:#c0c0c0'>\
+        <div style='position:absolute;width:72px;height:110px;left:0;top:0;background:#404040'></div>\
+        <div style='position:absolute;left:72px;top:12px;width:100px;height:82px;opacity:.5;\
+            backdrop-filter:brightness(2) blur(4px) brightness(.5)'>\
+            <div style='position:absolute;left:48px;top:20px;width:20px;height:20px;background:lime'></div>\
+            <div style='position:absolute;left:72px;top:20px;width:20px;height:20px;background:#00ff0080'></div>\
+        </div></main>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Filter", plan.operations)).expect("apply").document;
+    for scale in [1, 2] {
+        let Some(shot) = capture_or_skip(doc.clone(), &opts(None, scale as f32)) else { return };
+        if shot.gpu_limited { return eprintln!("skipping layered filters on the CPU renderer"); }
+        let image = decode(&shot);
+        assert!(near(image.get_pixel(72 * scale - 1, 50 * scale), [64; 3]));
+        assert!(near(image.get_pixel(173 * scale, 50 * scale), [192; 3]));
+        let sigma = (4 * scale) as f64;
+        // Evaluate the step edge independently. Its left half doubles to
+        // 128, the right half clamps to 255 before Gaussian filtering.
+        for offset in [0, 1, 4, 8, 24] {
+            let (mut value, mut total) = (0., 0.);
+            for dx in -32..=32 {
+                let weight = (-0.5 * (dx as f64 / sigma).powi(2)).exp();
+                value += weight * if dx + offset * (scale as i32) < 0 { 128. } else { 255. };
+                total += weight;
+            }
+            let expected = (0.5 * 192. + 0.25 * value / total).round() as u8;
+            let pixel = image.get_pixel((72 + offset as u32) * scale, 50 * scale);
+            assert!(pixel.0[..3].iter().all(|c| c.abs_diff(expected) <= 3), "{scale}x offset={offset}: {pixel:?}, expected {expected}");
+        }
+        let child = image.get_pixel(130 * scale, 42 * scale);
+        assert!(near(child, [96, 224, 96]), "opaque foreground fades once with the box: {child:?}");
+        let translucent = image.get_pixel(154 * scale, 42 * scale);
+        assert!(near(translucent, [128, 192, 128]), "translucent foreground fades once: {translucent:?}");
+    }
+}
+
+#[test]
+fn design_materials_fade_the_finished_surface_and_children_together() {
+    let shot = |css: &str| capture_or_skip(material_frame(css), &opts(None, 1.));
+    let Some(clear) = shot("opacity:0") else { return };
+    if clear.gpu_limited { return eprintln!("skipping material opacity: CPU-only capture"); }
+    let clear = decode(&clear);
+    for kind in ["vibrancy-sidebar", "liquid-glass-clear"] {
+        let css = format!("-sheet-material:{kind};backdrop-filter:brightness(.5) blur(4px) brightness(.5) saturate(1)");
+        let full = decode(&shot(&css).expect("opaque panel"));
+        let half = decode(&shot(&format!("{css};opacity:.5")).expect("half-opacity panel"));
+        for (x, y) in [(50, 36), (118, 36), (76, 50), (86, 50), (84, 36), (20, 50)] {
+            let shown = full.get_pixel(x, y);
+            let original = clear.get_pixel(x, y);
+            let expected = std::array::from_fn(|i| ((shown[i] as u16 + original[i] as u16) / 2) as u8);
+            let pixel = half.get_pixel(x, y);
+            assert!(near(pixel, expected), "{kind} ({x},{y}) got {pixel:?}, expected {expected:?}");
+        }
+    }
+}
+
+#[test]
+fn design_materials_blend_a_mixed_chain_in_premultiplied_space() {
+    let doc = Document::empty("alpha", "Alpha", 0.);
+    let html = "<main style='position:relative;width:120px;height:60px;background:#a0402080'>\
+        <div style='position:absolute;inset:10px;opacity:.5;backdrop-filter:opacity(.5) brightness(.5) blur(2px) brightness(.5)'></div></main>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let root = plan.roots[0].clone();
+    let doc = doc.apply(&sheet_model::Transaction::new("Filter", plan.operations)).expect("apply").document;
+    let Some(shot) = capture_or_skip(doc, &opts(Some(&root), 1.)) else { return };
+    if shot.gpu_limited { return eprintln!("skipping translucent backdrop on the CPU renderer"); }
+    let image = decode(&shot);
+    let p = image.get_pixel(60, 30);
+    assert!(near(p, [120, 48, 24]) && p[3].abs_diff(96) <= 1, "{p:?}");
 }
 
 #[test]
@@ -564,8 +681,8 @@ fn check_material_frost(without_storage: bool) {
         Err(e) => panic!("gpu: {e}"),
     };
     if sheet_shaders::gpu::is_warp(&gpu) { return eprintln!("skipping material frost: captures on WARP use CPU painting"); }
-    let draw = |filter: &str| {
-        let doc = material_frame(&format!("-sheet-material:vibrancy-sidebar;backdrop-filter:blur(36px) {filter}"));
+    let panel_with = |css: &str| {
+        let doc = material_frame(css);
         let (styled, layout) = lay_out(&doc, &None, no_images());
         let paint = Paint { blur_allowed: false, doc: &doc, styled: &styled, layout: &layout,
             media: &NoMedia, images: no_images(), skip: None, scale: 1. };
@@ -581,6 +698,7 @@ fn check_material_frost(without_storage: bool) {
         }.expect("GPU frost");
         image::RgbaImage::from_raw(168, 112, pixels).expect("an RGBA frame")
     };
+    let draw = |filter: &str| panel_with(&format!("-sheet-material:vibrancy-sidebar;backdrop-filter:blur(36px) {filter}"));
     let pane = draw("saturate(1.8)");
     let almost = draw("saturate(1.79)");
     let gray = draw("saturate(0)");
@@ -606,6 +724,17 @@ fn check_material_frost(without_storage: bool) {
     assert!(panel.get_pixel(83, 36)[0].abs_diff(panel.get_pixel(84, 36)[0]) < 12);
     assert!(near(panel.get_pixel(17, 17), [16, 32, 96]));
     assert!(!near(panel.get_pixel(150, 17), [236, 48, 32]));
+
+    // Cross both sides of the WebGL uniform limit and then overflow twice.
+    // Every channel saturates before the last multiplication by .25. The
+    // result (64) is then mixed once with the blue or red backdrop.
+    for n in [337, 339, 680] {
+        let panel = panel_with(&format!("opacity:.5;backdrop-filter:{}brightness(.25)", "brightness(2) ".repeat(n)));
+        for (x, expected) in [(50, [40, 48, 80]), (118, [150, 56, 48])] {
+            let pixel = panel.get_pixel(x, 36);
+            assert!(near(pixel, expected), "{n} doublings, without_storage={without_storage}: {pixel:?}");
+        }
+    }
 }
 
 #[test]
@@ -3081,6 +3210,7 @@ fn color_filters_clamp_one_after_another() {
     let filters = [
         ("brightness(2) brightness(.5)", [128; 3]), ("brightness(.5) brightness(2)", [255; 3]), ("invert(1) brightness(.5)", [0; 3]),
         ("brightness(2) opacity(.5) brightness(.5) contrast(3) brightness(2) contrast(2) brightness(.5)", [192; 3]),
+        ("brightness(2) brightness(2) brightness(2) brightness(2) brightness(2) brightness(2) brightness(.25)", [64; 3]),
     ];
     let html: Vec<_> = filters.iter().map(|(filter, _)| tile(filter)).collect();
     let Some(at) = tiles_or_skip(&html.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
