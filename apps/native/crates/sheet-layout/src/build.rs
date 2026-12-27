@@ -428,7 +428,11 @@ impl<'a> Builder<'a> {
                 let placeholder = attrs.get("placeholder").filter(|_| field).cloned();
                 let mut run = match (value, placeholder) {
                     (Some(v), _) => {
-                        b.push(&v, s, None);
+                        if attrs.get("type").is_some_and(|kind| kind == "password") {
+                            b.push(&"•".repeat(v.chars().count()), s, None);
+                        } else {
+                            b.push(&v, s, None);
+                        }
                         b.finish()
                     }
                     (None, Some(p)) => {

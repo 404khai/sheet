@@ -19,6 +19,7 @@ mod inline;
 mod restyle;
 mod targets;
 mod three;
+mod touch;
 pub(crate) use focus::FocusMotion;
 pub(crate) use targets::Targets;
 
@@ -62,6 +63,8 @@ pub(crate) struct Prototype {
     fields: HashMap<NodeId, rune::TextEdit>,
     animating: bool,
     scroll: HashMap<NodeId, [f32; 2]>,
+    touch: Option<touch::Touch>,
+    momentum: Option<touch::Momentum>,
     timers: Vec<(f64, NodeId, String, u32)>,
     visible: HashSet<NodeId>,
     scroll_triggers: Vec<NodeId>,
@@ -212,6 +215,8 @@ impl Prototype {
             fields: HashMap::new(),
             animating: false,
             scroll: HashMap::new(),
+            touch: None,
+            momentum: None,
             timers: Vec::new(),
             visible: HashSet::new(),
             scroll_triggers: Vec::new(),
@@ -242,6 +247,8 @@ impl Prototype {
         if !self.inline && self.original.inline_frame.is_none() { self.scroll.clear(); }
         self.hotspots_until = None;
         self.key_focus = false;
+        self.touch = None;
+        self.momentum = None;
         self.visible.clear();
         self.animations.clear();
         self.animating = false;
@@ -1149,6 +1156,7 @@ impl Editor {
                 return;
             }
         }
+        if drag.phase != Phase::Down && self.move_touch(point, drag, tx) { return; }
         if drag.phase == Phase::Move {
             self.prototype_hover(Some(point), tx);
             return;
@@ -1183,6 +1191,7 @@ impl Editor {
         if drag.phase == Phase::Down {
             tx.blur();
             play.active = hit.clone();
+            play.start_touch(self, hit.as_deref(), point, tx.clock());
             let focus = parent_chain(&self.doc, hit.as_deref(), &play.current)
                 .into_iter()
                 .find(|id| play.can_focus(&self.doc, id));
@@ -1232,6 +1241,7 @@ impl Editor {
             }
             if targets::toggle(node) {
                 let checked = play.attribute(&self.doc, &id, "checked").is_some();
+                crate::widgets::tick(tx);
                 if node
                     .attributes
                     .get("type")
@@ -1266,6 +1276,7 @@ impl Editor {
         let Some(mut play) = self.prototype.take() else {
             return false;
         };
+        play.momentum = None;
         let hit = self.play_hit(&play, at);
         if hit.as_ref().is_some_and(|id| play.scenes.wheel(id, movement[1] * self.zoom)) {
             self.show_prototype(play);
@@ -1273,12 +1284,7 @@ impl Editor {
         }
         let scrolled = hit.and_then(|hit| play.scroll_container(&hit, movement));
         if scrolled == Some(true) {
-            play.sample(self, clock);
-            let actions = play.visible_actions();
-            if !actions.is_empty() {
-                self.play_actions(&mut play, actions, clock, None);
-                play.refresh(self, clock);
-            }
+            self.after_scroll(&mut play, clock);
             self.invalidate_play(&mut play);
         }
         self.show_prototype(play);
@@ -1337,7 +1343,9 @@ impl Editor {
                 &Trigger::KeyDown { key: named.into() },
                 true,
             );
-            if let Some(value) = play.field(&self.doc, &id) {
+            if play.range_key(&id, &event.key) {
+                crate::widgets::tick(tx);
+            } else if let Some(value) = play.field(&self.doc, &id) {
                 let multiline = self.doc.element(&id).is_some_and(|e| e.tag == "textarea");
                 let edit = play.fields.entry(id.clone()).or_insert_with(|| {
                     let mut edit = rune::TextEdit::new(&value);
@@ -1409,9 +1417,12 @@ impl Editor {
             changed = true;
         }
         if play.revision != self.revision() || play.canvas_version != self.version {
+            play.momentum = None;
+            play.touch = None;
             play.refresh(self, clock);
             changed = true;
         }
+        changed |= self.step_momentum(&mut play, clock, tx);
         let mut rebuild = play.leaving.values().flatten().any(|at| *at <= clock);
         let previous_frame = play.current.clone();
         for action in play.visible_actions() {
