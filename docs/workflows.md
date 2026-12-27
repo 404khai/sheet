@@ -39,7 +39,9 @@ Select a box and open **Effects → Material**. Choose **Liquid Glass** for a to
 
 Put a photograph, gradient or another layer behind the box. Move the box across it to see the backdrop change as you edit. A solid fill tints the material. **None** restores the original fill, and **Clear override** reveals a shared material again. Use equal corner radii for refraction.
 
-See the [photo library](./images/native-materials-photos.png) and [listening room](./images/native-materials-player.png) on the canvas. Agents can set the [same material in CSS](../skills/sheet-design-guide/references/web-authoring.md#native-materials). Export the whole frame as PNG to keep the backdrop. Browser previews and code exports approximate the resting appearance with CSS. SVG keeps the tint.
+See the [photo library](./images/native-materials-photos.png) and [listening room](./images/native-materials-player.png) on the canvas. Agents can set the [same material in CSS](../skills/sheet-design-guide/references/web-authoring.md#native-materials).
+
+Browser Play and HTML, JSX and TSX exports use CSS tint and backdrop filters. To change presets with the viewport, set `-sheet-material: var(--panel)` on the box and change `--panel` in a media query. The same technique works with container queries and interaction states. Export the whole frame as PNG to keep the backdrop and glass refraction. SVG keeps the tint.
 
 ### Phone mockups
 

@@ -129,7 +129,7 @@ cargo run -p sheet-server --example web -- /path/to/copy/sheet.db
 
 - `crates/sheet-render/src/paint.rs` translates every laid-out box into Rune elements with fills, per-side borders, border radii, shadows, linear/radial/conic gradients (tiled when `background-size` requests it), opacity layers, clipping, transforms, blur, inline SVG vector shapes, rich text with horizontally padded inline boxes (inline boxes use text line-height and omit top/bottom padding), and live shader frames.
 - `@container` rules resolve after a first layout pass measures each query container; resized query containers and combined CSS states restyle in Play without redundant hover layout passes.
-- `sheet-render::glass::GlassCompositor` draws a lens over the layer's backdrop and below its fill and children. Frames without lenses use Rune's default UI path. The GPU resources are allocated on first use. The design's [materials](workflows.md#liquid-glass-and-vibrancy) are independent of **Settings → General → Vibrancy**, which controls the host window.
+- `sheet-render::glass::GlassCompositor` draws backdrop filters and lenses below a layer's fill and children. Frames without backdrop effects use Rune's default UI path. When automatic blur is off and the GPU lacks the storage buffers for Rune's lens renderer, a uniform-buffer shader samples the backdrop for frost. Refraction requires the lens renderer. The design's [materials](workflows.md#liquid-glass-and-vibrancy) are independent of **Settings → General → Vibrancy**, which controls the host window.
 
 ## Common commands
 
