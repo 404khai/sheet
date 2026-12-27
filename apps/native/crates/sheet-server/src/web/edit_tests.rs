@@ -160,12 +160,15 @@ fn a_delete_sent_twice_spares_a_later_picture_with_the_same_id() {
 #[test]
 fn a_picture_another_design_uses_is_not_deleted_from_the_web() {
     let s = started();
-    let asset = sheet_db::remote::AssetInfo { id: "asset_used".into(), name: "a.png".into(), media_type: "image/png".into(), size: 7 };
-    s.db.apply_edit(&s.id, &Edit::AddAsset { asset }, &[b"picture".to_vec()], "user").expect("asset");
-    let other = s.db.create("Other").expect("design").id;
-    let plan = s.db.live_document(&other).expect("document").1.import_html("<img src=' /api/asset/asset_used '>", html::Target::Append { parent: None }).expect("import");
-    s.db.apply(&other, 0, &Transaction::new("Picture", plan.operations), "user").expect("picture");
-    let (status, reason) = s.edit(Edit::DeleteAsset { id: "asset_used".into() });
-    assert!(status != 200 && reason.contains("shared with other designs"), "{status} {reason}");
-    assert!(s.db.asset_bytes("asset_used").expect("read").is_some());
+    for (i, html) in ["<img src=' /api/asset/asset_used0 '>", r#"<div data-shader="water" data-shader-params='{"image":"\/api\/asset\/asset_\u0075sed1"}'></div>"#].into_iter().enumerate() {
+        let id = format!("asset_used{i}");
+        let asset = sheet_db::remote::AssetInfo { id: id.clone(), name: "a.png".into(), media_type: "image/png".into(), size: 7 };
+        s.db.apply_edit(&s.id, &Edit::AddAsset { asset }, &[b"picture".to_vec()], "user").expect("asset");
+        let other = s.db.create("Other").expect("design").id;
+        let plan = s.db.live_document(&other).expect("document").1.import_html(html, html::Target::Append { parent: None }).expect("import");
+        s.db.apply(&other, 0, &Transaction::new("Picture", plan.operations), "user").expect("picture");
+        let (status, reason) = s.edit(Edit::DeleteAsset { id: id.clone() });
+        assert!(status != 200 && reason.contains("shared with other designs"), "{html}: {status} {reason}");
+        assert!(s.db.asset_bytes(&id).expect("read").is_some());
+    }
 }

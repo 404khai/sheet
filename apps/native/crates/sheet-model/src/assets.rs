@@ -4,9 +4,7 @@ use crate::{Document, Node};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-/// The asset `url` names. The renderer ignores spaces around an address, so they are ignored here too.
 pub fn id(url: &str) -> Option<&str> {
-    let url = url.trim();
     let id = url.strip_prefix("/api/asset/").or_else(|| url.strip_prefix("asset:"))?
         .split(['?', '#']).next()?;
     (!id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))).then_some(id)
@@ -138,6 +136,16 @@ pub fn outside(doc: &Document) -> BTreeSet<Cow<'_, str>> {
 }
 
 pub fn references(doc: &Document) -> BTreeSet<Cow<'_, str>> {
+    named(doc, id)
+}
+
+/// Whether `doc` draws `asset`. The renderer ignores spaces around an address, which [`references`] doesn't.
+pub fn draws(doc: &Document, asset: &str) -> bool {
+    named(doc, |url| id(url.trim())).contains(asset)
+}
+
+fn named(doc: &Document, id: fn(&str) -> Option<&str>) -> BTreeSet<Cow<'_, str>> {
+    let css = |value| urls(value).filter_map(move |(_, url)| id(url)).map(Cow::Borrowed);
     let mut ids = BTreeSet::new();
     for node in doc.nodes.values() {
         let Node::Element(element) = node else { continue };
@@ -150,13 +158,13 @@ pub fn references(doc: &Document) -> BTreeSet<Cow<'_, str>> {
             }
         }
         for value in element.styles.values() {
-            ids.extend(css_references(value).map(Cow::Borrowed));
+            ids.extend(css(value));
         }
     }
     for sheet in doc.stylesheets.values() {
         for rule in sheet.rules.values() {
             for value in rule.declarations.values() {
-                ids.extend(css_references(value).map(Cow::Borrowed));
+                ids.extend(css(value));
             }
         }
     }

@@ -193,6 +193,21 @@ fn a_clone_opens_with_its_images_in_a_fresh_library() {
 }
 
 #[test]
+fn a_folder_saved_without_an_image_it_names_with_spaces_still_opens() {
+    let (_tmp, root, db) = setup();
+    let id = db.create_in_project("Home", Some(&root)).expect("create").id;
+    let mut node = frame("Hero");
+    if let Node::Element(n) = &mut node {
+        n.styles.insert("background-image".into(), "url(' /api/asset/asset_padded ')".into());
+    }
+    insert(&db, &id, node);
+    sync(&db);
+    let other = Db::in_memory().expect("db");
+    other.open_project(&root).expect("open");
+    assert!(text(&other, &id).contains("asset_padded"));
+}
+
+#[test]
 fn an_interrupted_write_finishes_instead_of_loading_half_a_design() {
     let (_tmp, root, db) = setup();
     let id = design(&db, &root, "Home");

@@ -858,13 +858,14 @@ impl Db {
     pub(crate) fn designs_using(&self, id: &str, except: &str) -> Result<Vec<(DesignSummary, Arc<Document>)>> {
         let designs: Vec<String> = self
             .conn
-            .prepare("SELECT id FROM design WHERE user_id = ?1 AND id <> ?2 AND instr(canvas_document, ?3) > 0 ORDER BY created_at, id")
+            // A shader's params are JSON inside JSON, and can spell the ID with escapes such as `\\u0041`.
+            .prepare(r"SELECT id FROM design WHERE user_id = ?1 AND id <> ?2 AND (instr(canvas_document, ?3) > 0 OR instr(canvas_document, '\\u') > 0) ORDER BY created_at, id")
             .and_then(|mut stmt| stmt.query_map([LOCAL_USER, except, id], |r| r.get(0))?.collect())
             .map_err(sql("find designs sharing an image"))?;
         let mut sharing = Vec::new();
         for other in designs {
             let (summary, doc) = self.current_design(&other)?;
-            if assets::references(&doc).contains(id) {
+            if assets::draws(&doc, id) {
                 sharing.push((summary, doc));
             }
         }

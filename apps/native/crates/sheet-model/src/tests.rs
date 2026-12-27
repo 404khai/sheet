@@ -6202,9 +6202,9 @@ fn spaces_around_an_address_do_not_hide_the_asset_it_names() {
     for html in ["<img src=' /api/asset/asset_A '>", "<div style='background-image:url(\" /api/asset/asset_A \")'></div>"] {
         let plan = base.import_html(html, crate::html::Target::Append { parent: None }).expect("import");
         let mut doc = base.apply(&Transaction::new("T", plan.operations)).expect("apply").document;
-        assert_eq!(crate::assets::references(&doc).into_iter().collect::<Vec<_>>(), ["asset_A"], "{html}");
+        assert!(crate::assets::draws(&doc, "asset_A"), "{html}");
         crate::assets::replace(&mut doc, "asset_A", "asset_B");
-        assert_eq!(crate::assets::references(&doc).into_iter().collect::<Vec<_>>(), ["asset_B"], "{html}");
+        assert!(crate::assets::draws(&doc, "asset_B") && !crate::assets::draws(&doc, "asset_A"), "{html}");
     }
 }
 

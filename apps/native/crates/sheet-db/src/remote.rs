@@ -425,9 +425,8 @@ impl Db {
             }
             Edit::DeleteAsset { id } => {
                 none()?;
-                if self.asset_owner(id)?.is_none() { return Ok(()); }
                 let deleted = self.delete_asset_if(id, |db| Ok(db.asset_owner(id)?.flatten().as_deref() == Some(design) && db.designs_using(id, design)?.is_empty()))?;
-                if deleted { Ok(()) } else {
+                if deleted || self.asset_owner(id)?.is_none() { Ok(()) } else {
                     Err(DbError::Invalid("This picture is shared with other designs. Delete it in Sheet on the desktop.".into()))
                 }
             }
