@@ -158,6 +158,31 @@ fn design_materials_follow_responsive_preset_variables_and_inline_precedence() {
 }
 
 #[test]
+fn design_materials_keep_local_preset_values_local_on_repeated_panels() {
+    for inline in [true, false] {
+        let mut css = String::new();
+        let mut rows = String::new();
+        for i in 0..32 {
+            let attr = if inline { "style='--preset:vibrancy'".into() } else {
+                css.push_str(&format!(".c{i}{{--preset:vibrancy}}"));
+                format!("class='c{i}'")
+            };
+            rows.push_str(&format!("<div {attr}><nav class='panel' style='background:#{i:02x}4455'></nav></div>"));
+        }
+        let (mut doc, _) = sample(&format!("<style>{css}.panel{{-sheet-material:var(--preset)}}\
+            @media(max-width:500px){{.panel{{--preset:liquid-glass}}}}</style><main>{rows}</main>"));
+        assert!(materials::for_browser(&mut doc, None));
+        for (width, blur) in [(800., 28.), (375., 6.)] {
+            let tree = sheet_render::style_page(&doc, &doc.roots, (width, 500.));
+            let panels = tree.nodes.iter().filter(|n| n.tag() == Some("nav"));
+            assert_eq!(panels.filter(|n| n.style.backdrop_blur() == blur).count(), 32);
+        }
+        let assignments = doc.to_html().matches("blur(28px)").count();
+        assert!(assignments <= 64, "32 local tokens produced {assignments} filter values");
+    }
+}
+
+#[test]
 fn design_materials_restore_inline_paint_when_an_important_media_rule_stops_matching() {
     let (mut doc, id) = sample("<style>@media(min-width:600px){.panel{-sheet-material:none!important}}</style>\
         <nav class='panel' style='-sheet-material:liquid-glass'></nav>");

@@ -192,15 +192,22 @@ pub fn rules_for(doc: &Document, viewport: (f32, f32), id: &str) -> Vec<Matched>
 /// Tests selectors against the reachable preview tree, including interaction states.
 pub fn preview_selector_matches(doc: &Document, index: &Index, selector: &str) -> bool {
     let Some(list) = parse_list(selector) else { return false };
-    let scope = DocEl { doc, index, id: None, roots: &doc.roots, hovered: None, interaction: 0 };
-    list.iter().any(|selector| matches(selector, scope)) || doc.nodes.values().filter_map(|node| node.as_element())
+    preview_matches_scope(doc, index, &list) || doc.nodes.values().filter_map(|node| node.as_element())
         .any(|element| preview_matches_element(doc, index, &list, &element.id))
+}
+
+/// A custom property on the synthetic root can supply every exported box.
+pub fn preview_matches_scope(doc: &Document, index: &Index, list: &[Selector]) -> bool {
+    preview_matches(list, DocEl { doc, index, id: None, roots: &doc.roots, hovered: None, interaction: 0 })
 }
 
 /// Whether a selector could apply to this box at rest or during interaction.
 /// The receiving browser still evaluates the selector and its conditions.
 pub fn preview_matches_element(doc: &Document, index: &Index, list: &[Selector], id: &str) -> bool {
-    let rest = DocEl { doc, index, id: Some(id), roots: &doc.roots, hovered: None, interaction: 0 };
+    preview_matches(list, DocEl { doc, index, id: Some(id), roots: &doc.roots, hovered: None, interaction: 0 })
+}
+
+fn preview_matches(list: &[Selector], rest: DocEl<'_>) -> bool {
     list.iter().any(|selector| {
         if matches(selector, rest) { return true; }
         let mask = interactions(selector);

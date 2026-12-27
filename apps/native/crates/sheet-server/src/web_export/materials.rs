@@ -70,7 +70,10 @@ impl Variables {
     fn translate(&self, rule: &mut StyleRule, presets: &mut Presets) -> bool {
         let Some(raw) = rule.declarations.get(PROPERTY) else { return false };
         let material = split_important(raw).0;
-        let values = presets.values(raw, &paint_inputs(Some(rule), None), None);
+        // The qualified rules carry each matching box's own paint. Keep one
+        // general binding for a selector that becomes active later.
+        let inputs = if material.contains("var(") { Inputs::new() } else { paint_inputs(Some(rule), None) };
+        let values = presets.values(raw, &inputs, None, None);
         let props = &mut rule.declarations;
         props.remove(PROPERTY);
         props.extend(values);
@@ -306,7 +309,7 @@ pub(super) fn project(doc: &mut Document, images: Option<&sheet_render::Images>,
         let context = inspections.get(&e.id).zip(scopes.get(&e.id));
         if let Some(value) = &inline {
             let measured = context.filter(|(info, _)| source(info, PROPERTY).is_none()).and(style);
-            e.styles.extend(presets.values(value, &paint_inputs(None, context), measured));
+            e.styles.extend(presets.values(value, &paint_inputs(None, context), measured, Some(&e.id)));
         }
         let Some(info) = inspections.get(&e.id) else { continue };
         let mut paints = BTreeMap::<Option<Source>, Props>::new();
@@ -317,14 +320,14 @@ pub(super) fn project(doc: &mut Document, images: Option<&sheet_render::Images>,
                 let (sheet, id) = candidate;
                 let rule = &doc.stylesheets[sheet].rules[id];
                 let inputs = paint_inputs(Some(rule), Some((info, scope)));
-                paints.insert(Some(candidate.clone()), presets.values(&rule.declarations[PROPERTY], &inputs, None));
+                paints.insert(Some(candidate.clone()), presets.values(&rule.declarations[PROPERTY], &inputs, None, Some(&e.id)));
             }
         }
         if let Some(rule) = current {
             // The measured instance may use inherited variables or a custom
             // fill/filter from another rule. Keep the material's conditions.
             let raw = &doc.stylesheets[&rule.0].rules[&rule.1].declarations[PROPERTY];
-            paints.insert(Some(rule), presets.values(raw, &paint_inputs(None, context), style));
+            paints.insert(Some(rule), presets.values(raw, &paint_inputs(None, context), style, Some(&e.id)));
         }
         // A conditional !important rule can hide an inline material only at
         // the export viewport. Keep its bindings available at other widths.
@@ -350,7 +353,7 @@ pub(super) fn project(doc: &mut Document, images: Option<&sheet_render::Images>,
         e.attributes.insert(surface.into(), names.join(" "));
     }
     fallback.install(doc, surface, &vars, &mut presets);
-    let tokens = presets.install(doc);
+    let tokens = presets.install(doc, react);
     if react {
         priority::move_inline(doc, surface, &vars, &tokens);
         project_instances(doc, surface, &vars, &tokens);
