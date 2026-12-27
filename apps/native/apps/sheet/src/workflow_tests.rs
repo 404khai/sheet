@@ -2399,6 +2399,47 @@ fn deleting_an_image_asks_first_and_names_the_designs_that_use_it() {
 }
 
 #[test]
+fn deleting_an_image_keeps_text_not_applied_yet() {
+    // A layer’s text, then the page’s colour and opacity: all three are saved only on Enter.
+    for selected in [true, false] {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(8, 4).write_to(&mut png, image::ImageFormat::Png).expect("png");
+            let asset = db.create_asset(None, "photo.png", "image/png", png.get_ref()).expect("asset");
+            ed.add_frame(db, 400., 300., "Card");
+            assert!(ed.paste_html(db, &format!("<div><img src='/api/asset/{asset}'><p>Before</p></div>")));
+            let text = ed.doc.nodes.values().find(|n| matches!(n, sheet_model::Node::Text(t) if t.text == "Before")).expect("text").id().to_owned();
+            ed.select(selected.then_some(text));
+            ed.refresh_assets(db);
+            // Slow enough that the layout after the delete has to wait to hear the image is gone.
+            ed.images = sheet_render::Images::new(std::sync::Arc::new(|_| { std::thread::sleep(std::time::Duration::from_millis(60)); None }), true);
+            ed.images_seen = 0;
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+        rt.poll = Some(crate::poll);
+        rt.update(|app, _| app.with_editor(|ed, db| {
+            if let Some(edit) = &mut ed.text_edit { edit.text = "Typed".into(); }
+            ed.stage_edit.text = "#123456".into();
+            ed.stage_alpha_edit.text = "40".into();
+            let item = ed.assets[0].clone();
+            ed.ask_delete_asset(db, &item);
+            ed.delete_asset(db);
+        }));
+        for _ in 0..200 {
+            rt.frame(0.016);
+            if rt.state.editor().expect("editor").images_seen > 0 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let ed = rt.state.editor().expect("editor");
+        assert!(ed.images_seen > 0 && ed.assets.is_empty());
+        assert_eq!(ed.text_edit.as_ref().map(|edit| edit.text.as_str()), selected.then_some("Typed"));
+        assert_eq!((ed.stage_edit.text.as_str(), ed.stage_alpha_edit.text.as_str()), ("#123456", "40"));
+    }
+}
+
+#[test]
 fn export_format_webp_is_an_image_with_webp_extension() {
     use crate::editor::ExportFormat;
     assert_eq!(ExportFormat::Webp.ext(), "webp");

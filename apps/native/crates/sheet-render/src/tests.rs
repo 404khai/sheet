@@ -3514,6 +3514,18 @@ fn a_later_supplied_thumbnail_reuses_the_best_ready_pixels() {
 }
 
 #[test]
+fn forgetting_an_asset_drops_every_source_that_names_it() {
+    let images = Images::supplied(|_| {});
+    let sources = ["/api/asset/one", "asset:one", "asset:one?v=1", "asset:one-more"];
+    for src in sources {
+        assert!(images.get(src).is_none());
+        images.supply(src, Some((rune::Pixels::from_rgba(1, 1, vec![255; 4]), (40., 20.))));
+    }
+    images.forget_asset("one");
+    assert_eq!(sources.map(|src| images.get(src).is_some()), [false, false, false, true]);
+}
+
+#[test]
 fn a_supplied_store_asks_once_and_lays_out_with_the_size_it_is_given() {
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = asked.clone();

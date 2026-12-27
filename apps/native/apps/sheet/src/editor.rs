@@ -1449,10 +1449,10 @@ impl Editor {
         if let Err(e) = db.delete_asset(&id) {
             self.status = Some(say(&e));
         }
-        self.images.forget(&format!("/api/asset/{id}"));
+        self.images.forget_asset(&id);
         // The canvas keeps what it has drawn, so draw every page again without the image.
         self.page_layouts.clear();
-        self.relayout();
+        self.keep_drafts(Self::relayout);
         self.refresh_assets(db);
     }
 
@@ -1594,14 +1594,23 @@ impl Editor {
         }
         self.images_seen = g;
         if self.layout_awaits || self.motion_frame.is_some() || self.prototype.is_some() {
-            self.clear_motion_frame();
-            self.layout_document();
+            self.keep_drafts(|ed| {
+                ed.clear_motion_frame();
+                ed.layout_document();
+            });
         } else if self.paint_awaits.replace(false) {
             self.canvas_gen += 1;
             self.frame_gens.clear();
         }
         self.sync_shaders();
         true
+    }
+
+    /// Runs a layout that only an image caused, keeping what is typed in the fields that save on Enter.
+    fn keep_drafts(&mut self, lay_out: impl FnOnce(&mut Self)) {
+        let (text, stage, alpha) = (self.text_edit.clone(), self.stage_edit.clone(), self.stage_alpha_edit.clone());
+        lay_out(self);
+        (self.text_edit, self.stage_edit, self.stage_alpha_edit) = (text, stage, alpha);
     }
 
     pub(crate) fn relayout(&mut self) {
