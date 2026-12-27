@@ -409,11 +409,20 @@ impl Db {
         Db::init(Connection::open_in_memory().map_err(sql("open in-memory database"))?, None)
     }
 
+    fn existing_connection(path: &Path) -> Result<Connection, DbError> {
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|source| DbError::Open { path: path.into(), source })
+    }
+
+    /// Initialize and migrate a configured library, without creating a replacement if it moved.
+    pub fn open_existing(path: &Path) -> Result<Db, DbError> {
+        Self::init(Self::existing_connection(path)?, Some(path.with_file_name("assets")))
+    }
+
     /// An additional connection to a database already initialized by this server.
     /// Never create a new file or run schema migrations on a request worker.
     pub fn open_worker(path: &Path) -> Result<Db, DbError> {
-        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(|source| DbError::Open { path: path.into(), source })?;
+        let conn = Self::existing_connection(path)?;
         if conn.path().is_none_or(str::is_empty) {
             return Err(DbError::Invalid("A worker needs the path of an initialized database file.".into()));
         }

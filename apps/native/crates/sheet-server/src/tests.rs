@@ -1944,12 +1944,15 @@ fn stdio_uses_the_configured_library_and_rejects_stale_or_ambiguous_paths() {
     let dir = tempfile::tempdir().expect("library");
     let path = dir.path().join("Designs = 工作.db");
     let flag = format!("--database={}", path.display());
-    assert_eq!(crate::stdio_database(&["--stdio".into()]).expect("default"), sheet_db::default_path());
     assert!(crate::stdio_database(std::slice::from_ref(&flag)).is_err());
     assert!(!path.exists());
     sheet_db::Db::open(&path).expect("open database");
     let args = ["--stdio".into(), "--client=prime-agent".into(), flag.clone()];
-    assert_eq!(crate::stdio_database(&args).expect("active library"), path);
+    let (selected, db) = crate::stdio_database(&args).expect("active library");
+    assert_eq!(selected, path);
+    let design = db.create("Pinned").expect("create design");
+    let reader = sheet_db::Db::open_worker(&path).expect("read library");
+    assert_eq!(reader.get(&design.id).expect("design").summary.name, "Pinned");
     assert!(crate::stdio_database(&[flag.clone(), flag]).is_err());
     for invalid in ["--database", "--database=", "--database=relative.db"] {
         assert!(crate::stdio_database(&[invalid.into()]).is_err());
@@ -1964,7 +1967,10 @@ fn stdio_can_identify_prime_agent_despite_a_generic_client_name() {
         mcp_request(2, "context", json!({"op":"listAgents","designId":"x"})),
     ].iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
     let mut out = Vec::new();
-    crate::serve_stdio_as(dir.path().join("sheet.db"), Default::default(), input.as_bytes(), &mut out, Some("prime-agent")).expect("stdio");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("library");
+    let shared = crate::Shared::new(path, Default::default());
+    crate::serve_stdio_as(&shared, &db, input.as_bytes(), &mut out, Some("prime-agent"));
     let replies = String::from_utf8(out).expect("stdout");
     let reply: Value = serde_json::from_str(replies.lines().nth(1).expect("list agents")).expect("response");
     let (agents, failed) = call_result(&reply);

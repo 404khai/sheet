@@ -79,22 +79,26 @@ pub const APP_NAME: &str = if cfg!(debug_assertions) { "Sheet Dev" } else { "She
 pub const DEFAULT_ADDR: &str = if cfg!(debug_assertions) { "127.0.0.1:4101" } else { "127.0.0.1:4100" };
 pub const DESIGN_URL_PREFIX: &str = if cfg!(debug_assertions) { "sheet-dev://design/" } else { "sheet://design/" };
 
-/// A library selected during setup takes precedence over the agent's own environment.
-/// If it moved, fail before opening SQLite would create an empty replacement.
+/// A generated command must use the library selected in Sheet. Only an unpinned
+/// manual launch may create a library from the agent's environment.
 #[cfg(not(target_arch = "wasm32"))]
-fn stdio_database(flags: &[String]) -> Result<PathBuf, &'static str> {
+fn stdio_database(flags: &[String]) -> Result<(PathBuf, Db), String> {
     let mut paths = flags.iter().filter_map(|arg| {
         if arg == "--database" { Some("") } else { arg.strip_prefix("--database=") }
     });
-    let Some(path) = paths.next() else { return Ok(sheet_db::default_path()) };
+    let Some(path) = paths.next() else {
+        let path = sheet_db::default_path();
+        let db = Db::open(&path).map_err(|e| e.to_string())?;
+        return Ok((path, db));
+    };
     let path = Path::new(path);
     if !path.is_absolute() || paths.next().is_some() {
-        return Err("Supply a single --database=<absolute path> or repair the agent in Sheet.");
+        return Err("Supply a single --database=<absolute path> or repair the agent in Sheet.".into());
     }
-    if !path.is_file() {
-        return Err("The configured library is unavailable. Open it in Sheet and repair the agent in Settings → Agents.");
-    }
-    Ok(path.to_owned())
+    let db = Db::open_existing(path).map_err(|e| {
+        format!("The configured library is unavailable ({e}). Open it in Sheet and repair the agent in Settings → Agents.")
+    })?;
+    Ok((path.to_owned(), db))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -116,36 +120,28 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
     if flags.iter().any(|a| a == "--background") {
         return background::run(sheet_db::default_path());
     }
-    let stdio = flags.iter().any(|a| a == "--stdio");
-    let path = if stdio {
-        match stdio_database(&flags) {
-            Ok(path) => path,
+    let sync_projects = |path: &Path| sheet_db::repository::projects::SyncWorker::start(path)
+        .inspect_err(|e| eprintln!("[sheet-mcp] project folders are not syncing ({e})"));
+    if flags.iter().any(|a| a == "--stdio") {
+        let (path, db) = match stdio_database(&flags) {
+            Ok(library) => library,
             Err(message) => {
                 eprintln!("[sheet-mcp] {message}");
                 return 1;
             }
-        }
-    } else {
-        sheet_db::default_path()
-    };
-    // Opening first creates the library a new installation does not have yet.
-    let _projects = Db::open(&path)
-        .and_then(|_| sheet_db::repository::projects::SyncWorker::start(&path))
-        .inspect_err(|e| eprintln!("[sheet-mcp] project folders are not syncing ({e})"));
-    if stdio {
+        };
+        let _projects = sync_projects(&path);
         eprintln!("[sheet-mcp] stdio ready, database {}", path.display());
         let client = flags.iter().find_map(|arg| arg.strip_prefix("--client="));
-        return match serve_stdio_as(path, Presence::default(), std::io::stdin().lock(), std::io::stdout().lock(), client) {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("[sheet-mcp] {e}");
-                1
-            }
-        };
+        let shared = Shared::new(path, Presence::default());
+        serve_stdio_as(&shared, &db, std::io::stdin().lock(), std::io::stdout().lock(), client);
+        return 0;
     }
+    let path = sheet_db::default_path();
     let addr = std::env::var("SHEET_MCP_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.into());
     match spawn(&addr, path.clone(), Presence::default()) {
         Ok(bound) => {
+            let _projects = sync_projects(&path);
             eprintln!("[sheet-mcp] MCP on http://{bound}/mcp, database {}", path.display());
             loop {
                 std::thread::park();
@@ -334,21 +330,21 @@ impl Shared {
 /// MCP over stdio: one JSON-RPC message per line in, one reply per line out. One process
 /// serves one client, so the session `initialize` opens is the process's for good.
 pub fn serve_stdio(db_path: PathBuf, presence: Presence, input: impl std::io::BufRead, output: impl std::io::Write) -> Result<(), ServeError> {
-    serve_stdio_as(db_path, presence, input, output, None)
+    let db = Db::open(&db_path).map_err(ServeError::Db)?;
+    serve_stdio_as(&Shared::new(db_path, presence), &db, input, output, None);
+    Ok(())
 }
 
 /// Like HTTP's `?client=`, `--client=` identifies clients that send a generic name.
 #[cfg(not(target_arch = "wasm32"))]
-fn serve_stdio_as(db_path: PathBuf, presence: Presence, input: impl std::io::BufRead, mut output: impl std::io::Write, client: Option<&str>) -> Result<(), ServeError> {
-    let db = Db::open(&db_path).map_err(ServeError::Db)?;
-    let shared = Shared::new(db_path, presence);
+fn serve_stdio_as(shared: &Shared, db: &Db, input: impl std::io::BufRead, mut output: impl std::io::Write, client: Option<&str>) {
     let mut session = None;
     for line in input.lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
-        let (_, reply, opened) = mcp(&shared, &db, &line, session.as_ref(), client);
+        let (_, reply, opened) = mcp(shared, db, &line, session.as_ref(), client);
         if opened.is_some() {
             session = opened;
         }
@@ -358,7 +354,6 @@ fn serve_stdio_as(db_path: PathBuf, presence: Presence, input: impl std::io::Buf
             break;
         }
     }
-    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
