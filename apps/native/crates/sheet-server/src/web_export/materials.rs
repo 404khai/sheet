@@ -242,6 +242,13 @@ fn binding(var: &str, value: &str) -> String {
     value
 }
 
+fn element_arms(selector: &str) -> Vec<&str> {
+    sheet_css::tokens::split_top(selector, ',').into_iter()
+        .map(str::trim)
+        .filter(|part| sheet_css::selector::parse_list(part).is_some())
+        .collect()
+}
+
 /// Share one rule across boxes with the same paint, source and conditions.
 /// A :where() qualifier adds no specificity. An authored fill or filter is
 /// adjusted immediately after its source, so later responsive rules still win.
@@ -260,8 +267,12 @@ impl Fallbacks {
         let marker = format!(":where([{surface}~=\"{name}\"])");
         let rule = from.as_ref().and_then(|(sheet, id)| sheets.get(sheet)?.rules.get(id));
         let selector = if let Some(rule) = rule {
-            sheet_css::tokens::split_top(&rule.selector, ',').into_iter()
-                .map(|part| format!("{}{marker}", part.trim())).collect::<Vec<_>>().join(",")
+            let parts = element_arms(&rule.selector);
+            if parts.is_empty() {
+                marker
+            } else {
+                parts.into_iter().map(|part| format!("{part}{marker}")).collect::<Vec<_>>().join(",")
+            }
         } else { marker };
         let conditions = rule.map(|r| r.conditions.clone()).unwrap_or_default();
         let id = sheet_model::new_id("rule");
@@ -288,7 +299,12 @@ impl Fallbacks {
                 if let Some(rule) = sheet.rules.get_mut(&id) && vars.translate(rule, presets)
                     && !rule.conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. }))
                 {
-                    add(format!(":where({})", rule.selector), rule.conditions.clone(), vars.bindings());
+                    let selector = if sheet_css::selector::parse_element_list(&rule.selector).is_some() {
+                        element_arms(&rule.selector).join(",")
+                    } else {
+                        rule.selector.clone()
+                    };
+                    add(format!(":where({selector})"), rule.conditions.clone(), vars.bindings());
                 }
                 sheet.rule_order.push(id.clone());
                 if let Some(extra) = self.rules.remove(&Some((sheet.id.clone(), id))) {

@@ -350,8 +350,16 @@ const LEGACY_PSEUDO_ELEMENTS: [&str; 4] = ["before", "after", "first-line", "fir
 /// Whether browsers accept `::name` or `::name(arg)`. One they don't makes the whole list invalid,
 /// except that any `-webkit-` name is accepted.
 fn is_pseudo_element(name: &str, arg: Option<&str>) -> bool {
-    let ident = |s: &str| !s.starts_with(|c: char| c.is_ascii_digit())
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii());
+    let is_ident_start = |c: char| c.is_ascii_alphabetic() || c == '_' || !c.is_ascii();
+    let ident = |s: &str| {
+        let mut chars = s.chars();
+        let starts = match chars.next() {
+            Some('-') => chars.next().is_some_and(|c| c == '-' || is_ident_start(c)),
+            Some(c) => is_ident_start(c),
+            None => false,
+        };
+        starts && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii())
+    };
     match (name, arg) {
         ("part", Some(names)) => !names.trim().is_empty() && names.split_whitespace().all(ident),
         ("highlight", Some(name)) => !name.trim().is_empty() && ident(name.trim()),

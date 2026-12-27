@@ -723,7 +723,8 @@ fn a_pseudo_element_in_a_selector_list_leaves_the_other_selectors_working() {
         "*, *::before, *::after", "*, ::before, ::after", "*, :before, :AFTER", "::selection, .card",
         "nav, input::placeholder, input::-webkit-search-cancel-button", ".card, ::-webkit-slider-thumb:hover",
         ".card, x-tab::part(label active), ::slotted( img )", ".card, ::part(label):hover::before, ::before::marker",
-        ".card, ::cue, ::cue(b), ::highlight(found)", ".card, ::file-selector-button:not(:hover)",
+        ".card, ::cue, ::cue(b), ::highlight(found)", ".card, ::part(-label --1), ::highlight(-found)",
+        ".card, ::file-selector-button:not(:hover)",
     ] {
         assert!(applies(selector), "{selector}");
     }
@@ -733,8 +734,9 @@ fn a_pseudo_element_in_a_selector_list_leaves_the_other_selectors_working() {
         ".card, ::before.icon", ".card, .card::", ".card, .card:sparkle",
         ".card, ::before::before", ".card, ::before::after", ".card, ::placeholder::before", ".card, ::part(a)::part(b)",
         ".card, ::before:hover", ".card, ::part(a):first-child", ".card, ::part(a):not(.b)",
-        ".card, ::part", ".card, ::part()", ".card, ::part(1)", ".card, ::before(x)", ".card, ::before()",
-        ".card, ::slotted(a b)", ".card, ::slotted(a, b)", ".card, ::highlight(a b)", ".card, ::cue()", ".card, ::-webkit-thumb(x)",
+        ".card, ::part", ".card, ::part()", ".card, ::part(1)", ".card, ::part(-)", ".card, ::part(-1)",
+        ".card, ::before(x)", ".card, ::before()", ".card, ::slotted(a b)", ".card, ::slotted(a, b)",
+        ".card, ::highlight(-)", ".card, ::highlight(-1)", ".card, ::highlight(a b)", ".card, ::cue()", ".card, ::-webkit-thumb(x)",
     ] {
         assert!(!applies(selector), "{selector}");
     }
