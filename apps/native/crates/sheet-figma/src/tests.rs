@@ -27,7 +27,7 @@ fn large_imports_warn_and_remain_editable_above_the_old_limit() {
     assert!(plan.warnings.first().is_some_and(|warning| warning.contains("25001 nodes") && warning.contains("slower")));
     let applied = doc.apply(&Transaction::new("Import library", plan.operations)).expect("apply large import");
     assert_eq!(applied.document.nodes.len(), 25_001);
-    assert_eq!(Document::parse(&applied.document.to_json()).expect("reopen import"), applied.document);
+    assert_eq!(Document::parse(applied.document.to_json()).expect("reopen import"), applied.document);
 }
 
 // Exercise the real document ceiling without cloning a styled page for every slot.

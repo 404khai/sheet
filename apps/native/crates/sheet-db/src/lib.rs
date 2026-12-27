@@ -239,7 +239,7 @@ fn migrate_asset_scope(conn: &Connection) -> Result<(), DbError> {
         let mut rows = designs.query([]).map_err(sql("read designs for asset migration"))?;
         while let Some(row) = rows.next().map_err(sql("read design for asset migration"))? {
             let raw: String = row.get(2).map_err(sql("read canvas document"))?;
-            let Ok(doc) = Document::parse_for_inspection(&raw) else { continue };
+            let Ok(doc) = Document::parse_for_inspection(raw) else { continue };
             let design: String = row.get(0).map_err(sql("read design ID"))?;
             let user: String = row.get(1).map_err(sql("read design owner"))?;
             for id in sheet_model::assets::references(&doc) {
