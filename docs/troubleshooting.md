@@ -33,9 +33,11 @@ Sheet installs updates itself only in release builds that it can safely replace:
 
 ## Play and editor UI
 
-### The Play button does not appear in the titlebar
+### I can’t find Live or maximize a frame
 
-**Play** (`⌘↩`) is intentionally scoped to playable selections. Select a frame or layer that contains at least one native interactive control (`button`, `a[href]`, `input`, `textarea`, `select`, `summary`), a prototype interaction record, an interactive CSS state (such as `:hover` or `:focus`), or a playable CSS animation. Selecting a nested control plays it inside its own screen.
+The **Design / Live** switch appears when the current page has a working control, link, scrollable area, prototype interaction, CSS state change or animation. A disabled input, a button with no action and a transition without a state change have nothing to run.
+
+In **Live**, click the frame to show the expand arrows above its top-right corner. In **Design**, select one interactive layer or frame. Use the arrows or press `⌘↩` (`Ctrl+Enter` on Windows and Linux) to maximize it. Press `Esc` to return.
 
 ### Browser Play says it requires `127.0.0.1`
 
