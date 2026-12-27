@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -847,12 +848,17 @@ impl Db {
         Ok(self.asset_bytes(id)?.map(|(_, bytes)| digest(&bytes)))
     }
 
-    /// Moves the image under `id` to a new ID for every design but `design` that uses it.
-    fn split_asset(&self, design: &str, id: &str) -> Result<()> {
+    /// The names of the designs that use image `id`, archived ones included.
+    pub fn asset_users(&self, id: &str) -> Result<Vec<String>> {
+        Ok(self.designs_using(id, "")?.into_iter().map(|(summary, _)| summary.name).collect())
+    }
+
+    /// Every design but `except` that uses image `id`, oldest first.
+    fn designs_using(&self, id: &str, except: &str) -> Result<Vec<(DesignSummary, Arc<Document>)>> {
         let designs: Vec<String> = self
             .conn
             .prepare("SELECT id FROM design WHERE user_id = ?1 AND id <> ?2 AND instr(canvas_document, ?3) > 0 ORDER BY created_at, id")
-            .and_then(|mut stmt| stmt.query_map([LOCAL_USER, design, id], |r| r.get(0))?.collect())
+            .and_then(|mut stmt| stmt.query_map([LOCAL_USER, except, id], |r| r.get(0))?.collect())
             .map_err(sql("find designs sharing an image"))?;
         let mut sharing = Vec::new();
         for other in designs {
@@ -861,6 +867,12 @@ impl Db {
                 sharing.push((summary, doc));
             }
         }
+        Ok(sharing)
+    }
+
+    /// Moves the image under `id` to a new ID for every design but `design` that uses it.
+    fn split_asset(&self, design: &str, id: &str) -> Result<()> {
+        let sharing = self.designs_using(id, design)?;
         let Some((first, _)) = sharing.first() else { return Ok(()) };
         let fresh = sheet_model::new_id("asset");
         // An image no single design owns shows in each of them.

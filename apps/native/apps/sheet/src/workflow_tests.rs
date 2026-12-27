@@ -2330,6 +2330,75 @@ fn a_canvas_image_drop_creates_a_layer_at_the_pointer_and_a_reusable_asset() {
 }
 
 #[test]
+fn deleting_an_image_asks_first_and_names_the_designs_that_use_it() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create_named("Poster");
+    let poster = app.editor().expect("editor").design.id.clone();
+    let mut asset = String::new();
+    app.with_editor(|ed, db| {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(8, 4).write_to(&mut png, image::ImageFormat::Png).expect("png");
+        asset = db.create_asset(None, "photo.png", "image/png", png.get_ref()).expect("asset");
+        db.create_asset(None, "spare.png", "image/png", png.get_ref()).expect("unused asset");
+        ed.refresh_assets(db);
+        let item = ed.assets.iter().find(|a| a.id == asset).expect("listed").clone();
+        ed.insert_asset(db, &item);
+    });
+    app.create_named("Blank");
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    show_layers(&mut rt);
+    rt.click("left-tabs/assets");
+    rt.frame(0.016);
+    let stored = |rt: &rune::Runtime<App>, id: &str| rt.state.db.as_ref().expect("db").asset_bytes(id).expect("read").is_some();
+
+    // Used by another design: named, and kept on Cancel or Escape.
+    for cancel in [true, false] {
+        rt.click(&format!("asset-delete/{asset}"));
+        rt.frame(0.016);
+        assert_eq!(rt.state.editor().expect("editor").asset_deletion.as_ref().expect("asked").designs, ["Poster"]);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("These designs use this image and will lose it. You can’t undo this.")));
+        if cancel {
+            rt.click("asset-delete/cancel");
+        } else {
+            rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        }
+        rt.frame(0.016);
+        assert!(rt.state.editor().expect("editor").asset_deletion.is_none() && stored(&rt, &asset));
+    }
+
+    // An archived design can come back, so it still counts.
+    rt.state.close_tab(&poster);
+    rt.state.db.as_ref().expect("db").set_archived(&poster, true).expect("archive");
+    assert_eq!(rt.state.db.as_ref().expect("db").asset_users(&asset).expect("users"), ["Poster"]);
+
+    // Nothing uses the other one: still asked, then deleted.
+    let spare = rt.state.editor().expect("editor").assets.iter().find(|a| a.name == "spare.png").expect("spare").id.clone();
+    rt.click(&format!("asset-delete/{spare}"));
+    rt.frame(0.016);
+    assert!(rt.state.editor().expect("editor").asset_deletion.as_ref().expect("asked").designs.is_empty() && stored(&rt, &spare));
+    rt.click("asset-delete/ok");
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("editor");
+    assert!(ed.asset_deletion.is_none() && ed.status.is_none(), "{:?}", ed.status);
+    assert!(ed.assets.iter().all(|a| a.id != spare) && !stored(&rt, &spare) && stored(&rt, &asset));
+
+    // The canvas using a deleted image draws again instead of keeping the picture.
+    rt.update(|app, _| app.open(&poster));
+    rt.frame(0.016);
+    show_layers(&mut rt);
+    rt.click("left-tabs/assets");
+    rt.frame(0.016);
+    let drawn = rt.state.editor().expect("editor").canvas_gen;
+    rt.click(&format!("asset-delete/{asset}"));
+    rt.frame(0.016);
+    rt.click("asset-delete/ok");
+    rt.frame(0.016);
+    assert!(rt.state.editor().expect("editor").canvas_gen != drawn && !stored(&rt, &asset));
+}
+
+#[test]
 fn export_format_webp_is_an_image_with_webp_extension() {
     use crate::editor::ExportFormat;
     assert_eq!(ExportFormat::Webp.ext(), "webp");

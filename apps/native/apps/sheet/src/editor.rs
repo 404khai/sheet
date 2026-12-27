@@ -363,6 +363,8 @@ pub struct Editor {
     /// A prop value or a new variant being typed in the instance inspector.
     pub prop_edit: Option<crate::component_props::PropEdit>,
     pub reset_preview: Option<crate::component_props::ResetPreview>,
+    /// The image the delete confirmation is about.
+    pub asset_deletion: Option<AssetDeletion>,
     pub editing_shared_props: bool,
     pub component_drag: Option<(String, [f32; 2])>,
     /// A library component being dragged from the panel: its name and the page point under it.
@@ -679,6 +681,13 @@ pub struct AssetItem {
     pub media_type: String,
 }
 
+/// An image to delete once confirmed, with the names of the designs that use it.
+pub struct AssetDeletion {
+    pub id: String,
+    pub name: String,
+    pub designs: Vec<String>,
+}
+
 /// Where files were dropped, kept while a browser reads them.
 pub struct Landing {
     page: PageId,
@@ -900,6 +909,7 @@ impl Editor {
             component_edit: None,
             prop_edit: None,
             reset_preview: None,
+            asset_deletion: None,
             editing_shared_props: false,
             component_drag: None,
             kit_drag: None,
@@ -1425,11 +1435,24 @@ impl Editor {
         self.refresh_assets(db);
     }
 
-    pub fn delete_asset(&mut self, db: &Db, id: &str) {
-        if let Err(e) = db.delete_asset(id) {
+    /// Asks before deleting an image for good, naming the designs that would lose it.
+    pub fn ask_delete_asset(&mut self, db: &Db, asset: &AssetItem) {
+        match db.asset_users(&asset.id) {
+            Ok(designs) => self.asset_deletion = Some(AssetDeletion { id: asset.id.clone(), name: asset.name.clone(), designs }),
+            Err(e) => self.status = Some(say(&e)),
+        }
+    }
+
+    /// Deletes the image the confirmation names.
+    pub fn delete_asset(&mut self, db: &Db) {
+        let Some(AssetDeletion { id, .. }) = self.asset_deletion.take() else { return };
+        if let Err(e) = db.delete_asset(&id) {
             self.status = Some(say(&e));
         }
         self.images.forget(&format!("/api/asset/{id}"));
+        // The canvas keeps what it has drawn, so draw every page again without the image.
+        self.page_layouts.clear();
+        self.relayout();
         self.refresh_assets(db);
     }
 
@@ -2363,6 +2386,7 @@ impl Editor {
         self.agent_motion.clear();
         self.agent_motion.land();
         self.parked = true;
+        self.asset_deletion = None;
         self.confirm_restore = None;
         self.shader_plan = None;
         if !self.shader_frames.is_empty() {

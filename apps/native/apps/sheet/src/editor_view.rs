@@ -1115,6 +1115,9 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     if let Some(preview) = &ed.reset_preview {
         root = root.child(crate::component_props::reset_dialog(t, preview));
     }
+    if let Some(deletion) = &ed.asset_deletion {
+        root = root.child(delete_asset_dialog(t, deletion));
+    }
     if let Some(d) = &ed.svg_draft {
         // No dismiss on the backdrop: a stray click must not throw away pasted markup.
         root = root.child(modal(t, "svg", crate::inspector::svg_dialog(t, d), |_: &mut App| {}));
@@ -1290,6 +1293,33 @@ fn assets(t: &Theme, ed: &Editor, width: f32) -> El {
         .child(col().key("assets").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(grid))
 }
 
+fn delete_asset_dialog(t: &Theme, deletion: &crate::editor::AssetDeletion) -> El {
+    let dismiss = |s: &mut App| {
+        if let Some(e) = s.editor_mut() { e.asset_deletion = None; }
+    };
+    let title = tr!("Delete {{0}}?", deletion.name);
+    let description = if deletion.designs.is_empty() {
+        tr!("You can’t undo this.")
+    } else {
+        tr!("These designs use this image and will lose it. You can’t undo this.")
+    };
+    let mut designs = col().key("asset-delete/designs").w_full().max_h(160.0).gap(6.0).scroll(ScrollSpec::default());
+    for name in &deletion.designs {
+        designs = designs.child(label(name.clone(), ty::MEDIUM, t.ink).truncate().w_full());
+    }
+    let body = col().key("asset-delete/content").role("dialog").label(title.clone()).modal(true, dismiss)
+        .w(396.0).padding(18.0).gap(10.0)
+        .child(label(title, ty::TITLE, t.ink).w_full().truncate())
+        .child(label(description, ty::SM, t.muted_fg).wrap().w_full())
+        .children((!deletion.designs.is_empty()).then_some(designs))
+        .child(row().w_full().items_center().gap(8.0).child(el().grow(1.0))
+            .child(crate::widgets::ghost(t, "asset-delete/cancel", tr!("Cancel")).autofocus().on_press(dismiss))
+            .child(crate::widgets::filled_shell(t, t.destructive_fill, row().key("asset-delete/ok").h(32.0).px(14.0).radius(9.0).continuous_corners().items_center())
+                .child(label(tr!("Delete"), ty::MEDIUM, Color::WHITE))
+                .on_press(|s: &mut App| s.with_editor(|e, db| e.delete_asset(db)))));
+    modal(t, "asset-delete", body, dismiss)
+}
+
 /// A tile, the name under it and the gap to the next row.
 const ASSET_ROW: f32 = crate::editor::GALLERY_TILE.1 + 4.0 + 16.0 + 8.0;
 
@@ -1302,13 +1332,13 @@ fn asset_row(t: &Theme, ed: &Editor, i: usize, columns: usize) -> El {
         if let Some(px) = ed.images.thumb(&a.src(), (w.max(h) * 2.0) as u32) {
             tile = tile.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fit));
         }
-        let (item, del) = (a.clone(), a.id.clone());
+        let (item, del) = (a.clone(), a.clone());
         cells = cells.child(
             col().key(format!("asset/{}", a.id)).gap(4.0)
                 .child(tile.focusable(true).help(tr!("{{0}} · {{1}} KB", a.name, a.size / 1024)).on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_asset(db, &item))))
                 .child(row().w(w).h(16.0).items_center().gap(4.0)
                     .child(label(a.name.clone(), ty::XS, t.muted_fg).truncate().grow(1.0).min_w(0.0))
-                    .child(el().child(crate::icons::icon("trash", 14.0, t.muted_fg)).key(format!("asset-delete/{}", a.id)).help(tr!("Delete this asset")).on_press(move |s: &mut App| s.with_editor(|e, db| e.delete_asset(db, &del))))),
+                    .child(el().child(crate::icons::icon("trash", 14.0, t.muted_fg)).key(format!("asset-delete/{}", a.id)).help(tr!("Delete this asset")).on_press(move |s: &mut App| s.with_editor(|e, db| e.ask_delete_asset(db, &del))))),
         );
     }
     cells
