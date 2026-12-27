@@ -45,19 +45,29 @@ impl Editor {
         self.inspection.effective.get(key).map(String::as_str)
     }
 
-    // CSS-wide keywords stand for a whole list. Keep ordinary authored functions
-    // (including variables) intact, and only expand an explicitly inherited list.
-    pub fn backdrop_input(&self) -> String {
+    /// The editable filter list and the blur its slider replaces. The renderer
+    /// combines adjacent blurs, but the slider only changes the first one.
+    pub fn backdrop_input(&self) -> (String, f32) {
+        use sheet_css::length::{Units, parse_length};
+        let style = self.target_style();
+        let computed = style.map_or(0., ComputedStyle::backdrop_blur);
         let declared = &self.inspection.declared;
         let Some(value) = declared.get("backdrop-filter").or_else(|| declared.get("-webkit-backdrop-filter")) else {
-            return String::new();
+            return (String::new(), computed);
         };
         let (value, _) = split_important(value);
         match value.to_ascii_lowercase().as_str() {
-            "initial" | "unset" | "revert" | "revert-layer" | "none" => String::new(),
-            "inherit" => self.effective("backdrop-filter").unwrap_or_default().to_owned(),
-            _ => value,
+            "initial" | "unset" | "revert" | "revert-layer" | "none" => return (String::new(), computed),
+            "inherit" => return (self.effective("backdrop-filter").unwrap_or_default().to_owned(), computed),
+            _ => {}
         }
+        let amount = crate::props::filter_arg(&value, "blur").and_then(|arg| {
+            if arg.is_empty() { return Some(0.); }
+            let (vw, vh) = sheet_render::page_box(&self.doc, &self.page);
+            let rem = self.styled.nodes.first()?.style.font_size;
+            parse_length(arg, &Units { em: style?.font_size, rem, vw, vh })?.fixed()
+        });
+        (value, amount.unwrap_or(computed))
     }
 
     pub fn layered_fill(&self) -> bool {

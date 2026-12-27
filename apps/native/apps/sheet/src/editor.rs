@@ -6076,10 +6076,25 @@ mod tests {
                 <main style='-sheet-material:vibrancy'><nav class='bar' style='width:180px;height:48px'>Library</nav></main>")));
             let bar = ed.doc.nodes.values().filter_map(Node::as_element).find(|e| e.tag == "nav").expect("bar");
             ed.select(Some(bar.id.clone()));
-            let next = crate::props::with_filter(&ed.backdrop_input(), "blur", Some("20px"));
+            let (value, amount) = ed.backdrop_input();
+            assert_eq!(amount, match decl { "inherit" => 28., d if d.starts_with("brightness") => 4., _ => 6. });
+            let next = crate::props::with_filter(&value, "blur", Some("20px"));
             assert_eq!(next.as_deref(), Some(expected), "{decl}");
             ed.set_style(&db, "backdrop-filter", next);
             assert_eq!(ed.target_style().expect("bar").backdrop_blur(), 20., "{decl}");
+        }
+    }
+
+    #[test]
+    fn design_material_blur_slider_reads_the_first_of_adjacent_blurs() {
+        for (property, first, px) in [("backdrop-filter", "4px", 4.), ("-webkit-backdrop-filter", ".5em", 10.), ("backdrop-filter", "0px", 0.)] {
+            let (db, mut ed) = editor();
+            assert!(ed.paste_html(&db, &format!("<nav style='font-size:20px;-sheet-material:liquid-glass;{property}:blur({first}) blur(30px)'>Library</nav>")));
+            let (value, amount) = ed.backdrop_input();
+            assert_eq!(amount, px);
+            ed.set_style(&db, property, crate::props::with_filter(&value, "blur", Some("20px")));
+            assert_eq!(ed.backdrop_input(), ("blur(20px) blur(30px)".to_owned(), 20.));
+            assert_eq!(ed.target_style().expect("bar").backdrop_blur(), 20f32.hypot(30.));
         }
     }
 

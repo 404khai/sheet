@@ -1683,7 +1683,7 @@ fn effects(t: &Theme, ed: &Editor) -> El {
     for fx in &EFFECTS {
         let backdrop = fx.property == "backdrop-filter";
         let (value, amount) = if backdrop {
-            (ed.backdrop_input(), ed.target_style().map_or(0., |s| s.backdrop_blur()))
+            ed.backdrop_input()
         } else {
             let value = ed.style(fx.property).unwrap_or("");
             (value.to_owned(), effect_amount(value, fx))
