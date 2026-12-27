@@ -594,7 +594,7 @@ enum SvgPaint {
 }
 
 impl SvgPaint {
-    fn from_value(value: Option<&String>, inherited: Self, gradients: &std::collections::HashMap<String, sheet_css::Rgba>) -> Self {
+    fn from_value(value: Option<&String>, inherited: Self, gradients: &std::collections::HashMap<&str, sheet_css::Rgba>) -> Self {
         match value.map(|v| v.trim()) {
             None | Some("inherit" | "unset" | "revert") => inherited,
             Some("none") => Self::None,
@@ -628,7 +628,7 @@ impl SvgPaint {
     }
 }
 
-fn svg_alpha(value: Option<&String>) -> Option<f32> {
+fn svg_alpha(value: Option<&str>) -> Option<f32> {
     let value = value?.trim();
     let (value, scale) = value.strip_suffix('%').map_or((value, 1.0), |v| (v, 100.0));
     value.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| (v / scale).clamp(0.0, 1.0))
@@ -864,9 +864,7 @@ pub(crate) fn transform_svg_path(d: &str, m: [f32; 6]) -> String {
     out
 }
 
-fn collect_svg_gradients(styled: &StyledTree, root: usize) -> std::collections::HashMap<String, sheet_css::Rgba> {
-    let mut raw_stops: std::collections::HashMap<String, Vec<sheet_css::Rgba>> = std::collections::HashMap::new();
-    let mut hrefs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+fn collect_svg_gradients(styled: &StyledTree, root: usize) -> std::collections::HashMap<&str, sheet_css::Rgba> {
     fn stop_attr<'a>(styled: &'a StyledTree, idx: usize, attr: &str) -> Option<&'a str> {
         let attrs = &styled.nodes[idx].attributes;
         if let Some(v) = attrs.get(attr) {
@@ -879,17 +877,18 @@ fn collect_svg_gradients(styled: &StyledTree, root: usize) -> std::collections::
             })
         })
     }
-    fn walk(
-        styled: &StyledTree,
+    fn walk<'a>(
+        styled: &'a StyledTree,
         i: usize,
-        raw_stops: &mut std::collections::HashMap<String, Vec<sheet_css::Rgba>>,
-        hrefs: &mut std::collections::HashMap<String, String>,
+        colors: &mut std::collections::HashMap<&'a str, sheet_css::Rgba>,
+        hrefs: &mut std::collections::HashMap<&'a str, &'a str>,
     ) {
         let node = &styled.nodes[i];
         if let Some(tag) = node.tag() {
             if tag.eq_ignore_ascii_case("lineargradient") || tag.eq_ignore_ascii_case("radialgradient") {
                 if let Some(id) = node.attributes.get("id").filter(|s| !s.is_empty()) {
-                    let mut stops = Vec::new();
+                    let [mut r, mut g, mut b, mut a] = [0.0; 4];
+                    let mut stops = 0;
                     for &c in &node.children {
                         let cn = &styled.nodes[c];
                         if cn.tag().is_some_and(|t| t.eq_ignore_ascii_case("stop")) {
@@ -897,63 +896,47 @@ fn collect_svg_gradients(styled: &StyledTree, root: usize) -> std::collections::
                                 .and_then(parse_color)
                                 .map(|cv| cv.resolve(cn.style.color))
                                 .unwrap_or(sheet_css::Rgba::BLACK);
-                            let alpha = stop_attr(styled, c, "stop-opacity")
-                                .map(str::to_owned)
-                                .as_ref()
-                                .and_then(|s| svg_alpha(Some(s)))
-                                .unwrap_or(1.0);
-                            stops.push(color.with_alpha(color.a * alpha));
+                            let alpha = svg_alpha(stop_attr(styled, c, "stop-opacity")).unwrap_or(1.0);
+                            r += color.r;
+                            g += color.g;
+                            b += color.b;
+                            a += color.a * alpha;
+                            stops += 1;
                         }
                     }
-                    if !stops.is_empty() {
-                        raw_stops.insert(id.clone(), stops);
+                    if stops > 0 {
+                        let mean = |v: f32| (v / stops as f32).clamp(0.0, 1.0);
+                        colors.insert(id, sheet_css::Rgba { r: mean(r), g: mean(g), b: mean(b), a: mean(a) });
                     } else if let Some(h) = node.attributes.get("href").or_else(|| node.attributes.get("xlink:href"))
                         && let Some(target) = h.trim().strip_prefix('#')
                     {
-                        hrefs.insert(id.clone(), target.to_owned());
+                        hrefs.insert(id, target);
                     }
                 }
                 return;
             }
         }
         for &child in &node.children {
-            walk(styled, child, raw_stops, hrefs);
+            walk(styled, child, colors, hrefs);
         }
     }
-    walk(styled, root, &mut raw_stops, &mut hrefs);
-    let average = |stops: &[sheet_css::Rgba]| -> sheet_css::Rgba {
-        let n = stops.len() as f32;
-        let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for s in stops {
-            r += s.r as f32;
-            g += s.g as f32;
-            b += s.b as f32;
-            a += s.a;
+    let mut colors = std::collections::HashMap::new();
+    let mut hrefs = std::collections::HashMap::new();
+    walk(styled, root, &mut colors, &mut hrefs);
+    // Imported artwork often shares one set of stops across many gradients. Consume each
+    // link once, so chains reuse the same color and cycles terminate without recursion.
+    let mut chain = Vec::new();
+    for mut id in hrefs.keys().copied().collect::<Vec<_>>() {
+        while let Some(next) = hrefs.remove(id) {
+            chain.push(id);
+            id = next;
         }
-        sheet_css::Rgba {
-            r: (r / n).clamp(0.0, 1.0),
-            g: (g / n).clamp(0.0, 1.0),
-            b: (b / n).clamp(0.0, 1.0),
-            a: (a / n).clamp(0.0, 1.0),
+        if let Some(color) = colors.get(id).copied() {
+            colors.extend(chain.iter().map(|&name| (name, color)));
         }
-    };
-    let mut out = std::collections::HashMap::new();
-    for (id, stops) in &raw_stops {
-        out.insert(id.clone(), average(stops));
+        chain.clear();
     }
-    for (id, target) in hrefs {
-        for _ in 0..4 {
-            if let Some(stops) = raw_stops.get(&target) {
-                out.insert(id, average(stops));
-                break;
-            }
-            match out.get(&target).copied() {
-                Some(c) => { out.insert(id, c); break; }
-                None => break,
-            }
-        }
-    }
-    out
+    colors
 }
 
 #[derive(Clone, Copy)]
@@ -1428,7 +1411,7 @@ pub(crate) fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut imp
         i: usize,
         inh: SvgInherit<'a>,
         root: bool,
-        gradients: &std::collections::HashMap<String, sheet_css::Rgba>,
+        gradients: &std::collections::HashMap<&str, sheet_css::Rgba>,
         visit: &mut impl FnMut(SvgPath<'a>),
     ) {
         let node = &styled.nodes[i];
@@ -1447,8 +1430,8 @@ pub(crate) fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut imp
         let here = SvgInherit {
             fill: SvgPaint::from_value(a("fill"), inh.fill, gradients),
             stroke: SvgPaint::from_value(a("stroke"), inh.stroke, gradients),
-            fill_alpha: svg_alpha(a("fill-opacity")).unwrap_or(inh.fill_alpha),
-            stroke_alpha: svg_alpha(a("stroke-opacity")).unwrap_or(inh.stroke_alpha),
+            fill_alpha: svg_alpha(a("fill-opacity").map(String::as_str)).unwrap_or(inh.fill_alpha),
+            stroke_alpha: svg_alpha(a("stroke-opacity").map(String::as_str)).unwrap_or(inh.stroke_alpha),
             width: a("stroke-width").and_then(|w| w.trim_end_matches("px").parse().ok()).unwrap_or(inh.width),
             // The outer layout box applies the SVG root opacity.
             opacity: if root { 1.0 } else { inh.opacity * node.style.opacity },

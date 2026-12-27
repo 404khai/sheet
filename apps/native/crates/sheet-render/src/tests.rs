@@ -1032,6 +1032,26 @@ fn assert_inked(page: &image::RgbaImage, ink: [u8; 3], case: &str, past: impl Fn
 }
 
 #[test]
+fn svg_paths_share_gradient_stops_and_leave_cycles_to_the_fallback() {
+    let base = Document::empty("g", "Gradients", 0.);
+    let html = "<svg width='30' height='10'><defs>\
+        <linearGradient id='copy' href='#other'/><radialGradient id='other' href='#original'/>\
+        <linearGradient id='original'><stop stop-color='#f00' stop-opacity='50%'/><stop stop-color='#00f'/></linearGradient>\
+        <linearGradient id='a' href='#b'/><linearGradient id='b' href='#a'/></defs>\
+        <rect width='10' height='10' fill='url(#copy)'/><rect x='10' width='10' height='10' fill='url(#other)'/>\
+        <rect x='20' width='10' height='10' fill='url(#a) #0f0'/></svg>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = base.apply(&sheet_model::Transaction::new("SVG", plan.operations)).expect("insert").document;
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let at = layout.boxes.iter().find(|b| b.content == sheet_layout::Content::Svg).expect("SVG");
+    let mut fills = Vec::new();
+    crate::paint::svg_paths(&styled, at.styled, &mut |path| fills.push(path.fill));
+    let purple = Some(sheet_css::Rgba { r: 0.5, g: 0., b: 0.5, a: 0.75 });
+    let green = Some(sheet_css::Rgba { r: 0., g: 1., b: 0., a: 1. });
+    assert_eq!(fills, [purple, purple, green]);
+}
+
+#[test]
 fn svg_stops_joins_and_steady_lines_follow_css() {
     let stops = "<defs><linearGradient id='own'><stop style='stop-color:#f00;stop-opacity:.5'/></linearGradient>\
         <linearGradient id='rule'><stop class='cool'/></linearGradient>\
