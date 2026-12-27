@@ -406,6 +406,7 @@ pub struct Editor {
     pub playing: Option<crate::playback::Playback>,
     /// Live is a canvas input mode. Only a frame the user has entered needs a runtime.
     pub(crate) live_canvas: bool,
+    pub(crate) focus_motion: Option<crate::prototype::FocusMotion>,
     pub(crate) prototype: Option<Box<crate::prototype::Prototype>>,
     pub(crate) play_targets: std::cell::RefCell<crate::prototype::Targets>,
     pub(crate) motion_frame: Option<(Arc<Document>, Arc<StyledTree>, Arc<Layout>)>,
@@ -923,6 +924,7 @@ impl Editor {
             scrub: None,
             playing: None,
             live_canvas: false,
+            focus_motion: None,
             prototype: None,
             play_targets: Default::default(),
             motion_frame: None,
@@ -1968,6 +1970,7 @@ impl Editor {
             self.dot_offset.set(pan.map(|v| v.rem_euclid(pitch)));
         }
         self.live_zoom.set(self.zoom);
+        self.project_focus();
         // Shaders follow the camera: sharper when zoomed in, still once off screen.
         self.sync_shaders();
     }

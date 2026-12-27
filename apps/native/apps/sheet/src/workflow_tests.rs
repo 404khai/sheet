@@ -698,6 +698,7 @@ fn play_follows_one_live_selection_and_exits_without_a_selection() {
     let ed = rt.state.editor().expect("editor");
     assert!(ed.prototype.is_none());
     assert_eq!(ed.selected.as_ref(), Some(&ids[0]));
+    rt.frame(0.3); // The frame controls return when the camera lands.
     rt.click("canvas/maximize");
     rt.click("prototype/stop");
     assert!(rt.state.editor().expect("editor").prototype.is_none());

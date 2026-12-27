@@ -14,10 +14,12 @@ use sheet_model::{Document, Node, NodeId, PageId};
 
 use crate::{App, editor::Editor, icons::solid, playback::Playback};
 
-mod restyle;
+mod focus;
 mod inline;
+mod restyle;
 mod targets;
 mod three;
+pub(crate) use focus::FocusMotion;
 pub(crate) use targets::Targets;
 
 type Frame = (
@@ -832,6 +834,7 @@ impl Editor {
     }
 
     pub(crate) fn stop_prototype(&mut self) {
+        self.finish_focus();
         if let Some(play) = self.prototype.take() {
             self.canvas_gen += 1;
             if play.inline { return; }
@@ -841,6 +844,7 @@ impl Editor {
 
     fn maximize_inline(&mut self, clock: f64) {
         let Some(mut play) = self.prototype.take() else { return };
+        self.begin_focus(&play.current, true, clock);
         play.original = CanvasOrigin::capture(self, Some(play.current.clone()));
         play.inline = false;
         play.hovered = None;
@@ -856,6 +860,11 @@ impl Editor {
     /// Restore the canvas the user came from while keeping live input values.
     fn return_to_canvas(&mut self, clock: f64) {
         let Some(mut play) = self.prototype.take() else { return };
+        if self.page == play.original.page {
+            self.begin_focus(&play.current, false, clock);
+        } else {
+            self.finish_focus();
+        }
         self.restore_canvas(&play.original);
         if let Some(frame) = play.original.inline_frame.take()
             && self.layout.by_node.contains_key(&frame)
@@ -879,6 +888,7 @@ impl Editor {
     /// Plays `frame` in place of the current one, keeping where Play returns to on exit.
     pub(crate) fn switch_play_frame(&mut self, frame: NodeId, clock: f64) {
         if !self.presenting() || !self.layout.by_node.contains_key(&frame) { return; }
+        self.finish_focus();
         let Some(mut play) = self.prototype.take() else { return };
         if play.current != frame {
             play.current = frame;
@@ -1552,6 +1562,7 @@ impl App {
     pub(crate) fn toggle_play(&mut self, tx: &mut Tx) {
         if self.settings.is_some() { return; }
         let clock = tx.clock();
+        tx.wake_after(Duration::ZERO);
         self.with_editor(|ed, db| {
             if ed.presenting() {
                 ed.return_to_canvas(clock);
@@ -1569,6 +1580,7 @@ impl App {
             }
             ed.commit_canvas_text(db);
             if ed.canvas_text.is_none() && let Some(frame) = ed.play_frame() {
+                ed.begin_focus(&frame, true, clock);
                 ed.start_prototype(frame, clock);
                 tx.blur();
             }

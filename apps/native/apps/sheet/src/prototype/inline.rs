@@ -248,6 +248,40 @@ mod tests {
     }
 
     #[test]
+    fn focus_motion_reverses_from_the_displayed_position_and_respects_reduce_motion() {
+        let (mut rt, [toggle, ..]) = fixture();
+        click(&mut rt, &toggle);
+        let screen_x = |ed: &Editor| {
+            let [x, ..] = ed.displayed_rect(&toggle).unwrap();
+            ed.viewport[0] + ed.live_pan.get()[0] + x * ed.live_zoom.get()
+        };
+        let initial = screen_x(editor(&rt));
+        let camera = editor(&rt).editing_camera();
+        rt.click("canvas/maximize");
+        rt.frame(0.055);
+        let mid = screen_x(editor(&rt));
+        let ed = editor(&rt);
+        let [x, ..] = ed.displayed_rect(&toggle).unwrap();
+        let goal = ed.viewport[0] + ed.pan[0] + x * ed.zoom;
+        assert!(initial < mid && mid < goal, "{initial} -> {mid} -> {goal}");
+        assert_eq!(ed.editing_camera(), camera);
+        rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+        rt.frame(0.);
+        assert!((screen_x(editor(&rt)) - mid).abs() < 1.);
+        rt.frame(0.3);
+        assert!(editor(&rt).focus_motion.is_none());
+        assert_eq!(screen_x(editor(&rt)), initial);
+        rt.update(|app, tx| {
+            app.editor().unwrap().agent_motion.reduced.set(true);
+            app.toggle_play(tx);
+            let ed = app.editor().unwrap();
+            assert!(ed.presenting() && ed.focus_motion.is_none());
+            assert_eq!(ed.live_pan.get(), ed.pan);
+            assert_eq!(ed.live_zoom.get(), ed.zoom);
+        });
+    }
+
+    #[test]
     fn maximize_restores_the_live_session_and_design_reenables_authoring() {
         let (mut rt, [toggle, ..]) = fixture();
         assert!(rt.find("canvas/mode/live").is_some());

@@ -910,6 +910,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             }
             changed |= e.poll_comment_pictures(tx);
             changed |= e.step_motion(clock);
+            changed |= e.step_focus(clock, tx);
             changed |= e.step_prototype(clock, tx);
             if let Some(play) = &e.playing {
                 tx.wake_after(play.next_wake(clock));
