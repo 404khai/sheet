@@ -69,7 +69,7 @@ commands! {
         PixelGrid "pixel-grid" "Toggle pixel grid";
         Stage "stage" "Toggle stage background";
         ToggleUi "toggle-ui" "Show or hide panels" "mod+backslash";
-        Play "play" "Play or stop prototype" "mod+enter";
+        Play "play" "Maximize or restore frame" "mod+enter";
     }
     "Layers" "layers" {
         Find "find" "Find layers" "mod+f";

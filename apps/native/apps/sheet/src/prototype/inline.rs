@@ -248,6 +248,36 @@ mod tests {
     }
 
     #[test]
+    fn maximize_restores_the_live_session_and_design_reenables_authoring() {
+        let (mut rt, [toggle, ..]) = fixture();
+        assert!(rt.find("canvas/mode/live").is_some());
+        assert!(rt.find("canvas/maximize").is_none());
+        click(&mut rt, &toggle);
+        let ed = editor(&rt);
+        let camera = (ed.pan, ed.zoom);
+        let original = ed.doc.clone();
+        rt.click("canvas/maximize");
+        rt.frame(0.35);
+        assert!(editor(&rt).presenting());
+        assert!(rt.find("canvas/mode").is_none());
+        assert!(session(&rt).render.as_ref().unwrap().0.element(&toggle).unwrap().attributes.contains_key("checked"));
+        rt.click("prototype/stop");
+        rt.frame(0.35);
+        assert!(session(&rt).inline);
+        assert_eq!((editor(&rt).pan, editor(&rt).zoom), camera);
+        assert!(session(&rt).render.as_ref().unwrap().0.element(&toggle).unwrap().attributes.contains_key("checked"));
+        rt.click("canvas/mode/design");
+        assert!(editor(&rt).prototype.is_none() && !editor(&rt).live_canvas);
+        click(&mut rt, &toggle);
+        assert!(editor(&rt).selected.is_some());
+        assert_eq!(editor(&rt).doc, original);
+        rt.click("canvas/mode/live");
+        assert!(editor(&rt).live_canvas);
+        assert!(rt.find("resize:11").is_none());
+        assert!(session(&rt).render.as_ref().unwrap().0.element(&toggle).unwrap().attributes.get("checked").is_none());
+    }
+
+    #[test]
     fn scrolling_an_inline_list_stops_at_its_edge_without_panning_the_canvas() {
         let mut app = App::init_at(":memory:".into(), true);
         app.create();

@@ -116,18 +116,18 @@ fn inspector_button(t: &Theme, ed: &Editor, open: bool) -> El {
 
 pub(super) fn canvas_controls(t: &Theme, s: &App, ed: &Editor, layout: &Layout, center: El) -> El {
     let top = (HEADER - CONTROL) * 0.5 + if ed.rulers { RULER } else { 0. };
-    let play = super::play_button(t, ed, &s.prefs.shortcuts).map(|button| control(t, el().h(CONTROL).px(3.).center(), 10.).child(button));
+    let mode = super::preview::mode_switch(t, ed);
     let agents = crate::agent_motion::badges_width(ed);
-    let stack = play.is_some() && layout.canvas < (if layout.layers.is_none() { 420. } else { 280. }) + agents;
-    let available = layout.canvas - 190. - if play.is_some() && !stack { 82. } else { 0. }
+    let stack = mode.is_some() && layout.canvas < (if layout.layers.is_none() { 350. } else { 210. }) + super::preview::MODE_WIDTH + agents;
+    let available = layout.canvas - 190. - if mode.is_some() && !stack { super::preview::MODE_WIDTH + GAP } else { 0. }
         - if layout.layers.is_none() { 120. } else { 0. };
     let mut tools = row().key("canvas/controls").pin(None, Some(top), Some(INSET), None).frame_motion(SLIDE)
         .gap(GAP).items_center();
     let mut center = center;
     if stack {
-        center = center.children(play.map(|button| button.pin(None, Some(top + CONTROL + GAP), Some(INSET), None)));
+        center = center.children(mode.map(|button| button.pin(None, Some(top + CONTROL + GAP), Some(INSET), None)));
     } else {
-        tools = tools.children(play);
+        tools = tools.children(mode);
     }
     let tools = tools
         .children(crate::agent_motion::badges(t, ed, available))
@@ -233,7 +233,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let canvas_x = GUTTER + layout.layers.map_or(0., |w| w + GUTTER);
     let leading = if open { canvas_x + GAP } else { button_x + CONTROL + GAP };
     let agents = crate::agent_motion::badges_width(ed);
-    let available = canvas_x + layout.canvas - leading - 182. - if ed.play_frame().is_some() { 82. } else { 0. }
+    let available = canvas_x + layout.canvas - leading - 182. - if ed.live_canvas || ed.has_playable_frames() { super::preview::MODE_WIDTH + GAP } else { 0. }
         - if agents > 0. { agents + GAP } else { 0. };
     let wrap = available < 156.;
     let tab_x = if wrap { canvas_x + GAP } else { leading };

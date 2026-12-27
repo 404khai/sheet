@@ -1934,7 +1934,7 @@ fn prototype_play_uses_live_css_and_restores_the_authored_document() {
     let revision = app.editor().expect("editor").revision();
     let mut rt = rune::Runtime::new(app, view, (1100.0, 760.0), rune::Env::default());
     rt.frame(0.0);
-    assert!(rt.find("titlebar/play").is_some(), "the titlebar has the one Play control");
+    assert!(rt.find("canvas/maximize").is_some(), "the selected frame has a maximize control");
     rt.update(|app, tx| assert!(on_key(app, &KeyEvent { key: Key::Enter, mods: rune::Mods { cmd: true, ..Default::default() } }, tx)));
     rt.frame(0.016);
     rt.update(|app, tx| {

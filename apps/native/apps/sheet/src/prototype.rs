@@ -65,9 +65,23 @@ pub(crate) struct Prototype {
     canvas_version: u64,
     mode: Option<String>,
     trail: Vec<NodeId>,
-    original: (PageId, Option<NodeId>, [f32; 2], f32),
-    original_fitted: bool,
+    original: CanvasOrigin,
     camera: Option<Camera>,
+}
+
+struct CanvasOrigin {
+    page: PageId,
+    selection: Option<NodeId>,
+    pan: [f32; 2],
+    zoom: f32,
+    fitted: bool,
+    inline_frame: Option<NodeId>,
+}
+
+impl CanvasOrigin {
+    fn capture(ed: &Editor, inline_frame: Option<NodeId>) -> Self {
+        Self { page: ed.page.clone(), selection: ed.selected.clone(), pan: ed.pan, zoom: ed.zoom, fitted: ed.fitted, inline_frame }
+    }
 }
 
 struct Camera {
@@ -200,8 +214,7 @@ impl Prototype {
             canvas_version: ed.version,
             mode: None,
             trail: Vec::new(),
-            original: (ed.page.clone(), ed.selected.clone(), ed.pan, ed.zoom),
-            original_fitted: ed.fitted,
+            original: CanvasOrigin::capture(ed, None),
             camera: None,
         }
     }
@@ -221,7 +234,7 @@ impl Prototype {
         self.hovered = None;
         self.focused = None;
         self.active = None;
-        if !self.inline { self.scroll.clear(); }
+        if !self.inline && self.original.inline_frame.is_none() { self.scroll.clear(); }
         self.hotspots_until = None;
         self.key_focus = false;
         self.visible.clear();
@@ -778,8 +791,8 @@ impl Editor {
 
     pub(crate) fn editing_camera(&self) -> Option<(PageId, [f32; 2], f32)> {
         if let Some(play) = &self.prototype && !play.inline {
-            let (page, _, pan, zoom) = &play.original;
-            return play.original_fitted.then(|| (page.clone(), *pan, *zoom));
+            let origin = &play.original;
+            return origin.fitted.then(|| (origin.page.clone(), origin.pan, origin.zoom));
         }
         self.fitted.then(|| (self.page.clone(), self.pan, self.zoom))
     }
@@ -808,30 +821,74 @@ impl Editor {
         self.canvas_gen += 1;
     }
 
+    fn restore_canvas(&mut self, origin: &CanvasOrigin) {
+        let page = origin.page.clone().filter(|id| self.doc.is_page_node(id));
+        if page != self.page { self.set_play_page(page); }
+        if self.selected != origin.selection {
+            self.select(origin.selection.clone().filter(|id| self.doc.nodes.contains_key(id)));
+        }
+        self.set_camera(origin.pan, origin.zoom);
+        self.fitted = origin.fitted;
+    }
+
     pub(crate) fn stop_prototype(&mut self) {
         if let Some(play) = self.prototype.take() {
             self.canvas_gen += 1;
             if play.inline { return; }
-            let (page, selection, pan, zoom) = play.original;
-            let page = page.filter(|id| self.doc.is_page_node(id));
-            if page != self.page {
-                self.set_play_page(page);
-            }
-            if self.selected != selection {
-                self.select(selection.filter(|id| self.doc.nodes.contains_key(id)));
-            }
-            self.set_camera(pan, zoom);
-            self.fitted = play.original_fitted;
+            self.restore_canvas(&play.original);
         }
+    }
+
+    fn maximize_inline(&mut self, clock: f64) {
+        let Some(mut play) = self.prototype.take() else { return };
+        play.original = CanvasOrigin::capture(self, Some(play.current.clone()));
+        play.inline = false;
+        play.hovered = None;
+        play.active = None;
+        play.refresh(self, clock);
+        self.hovered = None;
+        self.show_prototype(play);
+        self.fit_prototype();
+        self.canvas_gen += 1;
+    }
+
+    /// The frame can navigate, change devices or open a menu while maximized.
+    /// Restore the canvas the user came from while keeping live input values.
+    fn return_to_canvas(&mut self, clock: f64) {
+        let Some(mut play) = self.prototype.take() else { return };
+        self.restore_canvas(&play.original);
+        if let Some(frame) = play.original.inline_frame.take()
+            && self.layout.by_node.contains_key(&frame)
+        {
+            self.live_canvas = true;
+            play.inline = true;
+            play.camera = None;
+            play.hovered = None;
+            play.active = None;
+            play.basis = None;
+            if play.current != frame {
+                play.current = frame;
+                play.reset_frame(&self.doc, clock);
+            }
+            play.refresh(self, clock);
+            self.show_prototype(play);
+        }
+        self.canvas_gen += 1;
     }
 
     /// Plays `frame` in place of the current one, keeping where Play returns to on exit.
     pub(crate) fn switch_play_frame(&mut self, frame: NodeId, clock: f64) {
-        if self.prototype.as_ref().is_none_or(|play| play.current == frame) {
-            return;
+        if !self.presenting() || !self.layout.by_node.contains_key(&frame) { return; }
+        let Some(mut play) = self.prototype.take() else { return };
+        if play.current != frame {
+            play.current = frame;
+            play.trail.clear();
+            play.reset_frame(&self.doc, clock);
+            play.refresh(self, clock);
+            self.canvas_gen += 1;
         }
-        self.stop_prototype();
-        self.start_prototype(frame, clock);
+        self.show_prototype(play);
+        self.fit_prototype();
     }
 
     pub(crate) fn fit_prototype(&mut self) {
@@ -1212,7 +1269,7 @@ impl Editor {
         };
         if event.key == Key::Escape {
             self.prototype = Some(play);
-            self.stop_prototype();
+            self.return_to_canvas(tx.clock());
             return true;
         }
         if event.key == Key::Tab {
@@ -1496,8 +1553,14 @@ impl App {
         if self.settings.is_some() { return; }
         let clock = tx.clock();
         self.with_editor(|ed, db| {
+            if ed.presenting() {
+                ed.return_to_canvas(clock);
+                tx.blur();
+                return;
+            }
             if ed.prototype.is_some() {
-                ed.stop_prototype();
+                ed.maximize_inline(clock);
+                tx.blur();
                 return;
             }
             if ed.play_frame().is_none() {
@@ -1507,6 +1570,7 @@ impl App {
             ed.commit_canvas_text(db);
             if ed.canvas_text.is_none() && let Some(frame) = ed.play_frame() {
                 ed.start_prototype(frame, clock);
+                tx.blur();
             }
         });
     }
@@ -1527,13 +1591,9 @@ pub(crate) fn play_bar(t: &crate::theme::Theme, ed: &Editor) -> rune::El {
     // The glass sits under each button (first child), so the button is its child.
     let glass_button = |b: El| chrome_glass(t, el().size(32.0, 32.0).radius(10.0).continuous_corners(), 10.0).child(b.size(32.0, 32.0).radius(10.0).continuous_corners());
     let exit = enter(glass_button(
-        icon_button(t, "prototype/stop", "close", tr!("Exit Play · Esc"))
-            .label(tr!("Exit Play"))
-            .on_press(|s: &mut App| {
-                if let Some(ed) = s.editor_mut() {
-                    ed.stop_prototype();
-                }
-            }),
+        icon_button(t, "prototype/stop", "close", tr!("Return to canvas · Esc"))
+            .label(tr!("Return to canvas"))
+            .on_press(App::toggle_play),
     ));
     // Leave the top left clear for the native window controls on Mac.
     let exit = if cfg!(target_os = "macos") {

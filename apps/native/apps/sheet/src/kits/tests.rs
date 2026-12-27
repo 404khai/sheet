@@ -123,7 +123,7 @@ fn play(item: &str, name: &str) -> rune::Runtime<App> {
     rt.on_key = Some(crate::on_key);
     rt.poll = Some(crate::poll);
     rt.frame(0.);
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     assert!(rt.state.editor().expect("editor").prototype.is_some(), "{item} can play");
     rt.frame(0.1);
     rt
@@ -302,7 +302,7 @@ fn a_dialog_in_an_artboard_opens_in_its_middle_over_the_rest() {
     let mut rt = rune::Runtime::new(app, crate::view, (1200., 800.), rune::Env::default());
     rt.poll = Some(crate::poll);
     rt.frame(0.);
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     rt.frame(0.1);
     // Both sit in the middle, so press the corner of the button the switch leaves clear.
     let trigger = find(&rt, |e| e.attributes.contains_key("aria-expanded")).remove(0);

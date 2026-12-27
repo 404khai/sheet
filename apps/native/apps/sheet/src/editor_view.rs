@@ -26,6 +26,7 @@ pub(crate) mod navigation;
 #[cfg(target_os = "macos")]
 mod macos;
 mod sidebars;
+mod preview;
 use sidebars::Sidebar;
 use crate::files::{DropFiles, extension};
 
@@ -67,7 +68,6 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layers:
         .child(crate::tabs::strip(t, s, Some(new_button(t)), ed.agent_motion.reduced.get()))
         .child(el().w(12.0))
         .children(page_button(t, ed, single_panel && layers))
-        .children(play_button(t, ed, &s.prefs.shortcuts))
         .children(connection(t, s, ed))
 }
 
@@ -111,24 +111,6 @@ fn bar_icon(t: &Theme, key: &str, glyph: &'static str, on: bool, help: &str) -> 
         .label(help.to_owned()).help(help.to_owned())
         .child(icon(glyph, 15.0, if on { t.ink } else { t.muted_fg }).group_color(t.ink))
 }
-
-fn play_button(t: &Theme, ed: &Editor, keys: &Bindings) -> Option<El> {
-    let playing = ed.presenting();
-    if !playing {
-        ed.play_frame()?;
-    }
-    let tint = if playing { t.ink } else { t.muted_fg };
-    let button = row().key("titlebar/play").h(28.0).pl(8.0).pr(10.0).gap(5.0).radius(7.0).continuous_corners().items_center()
-        .hover(t.hover).press(t.hover).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
-        .hover_group_pointer()
-        .label(if playing { tr!("Stop") } else { tr!("Play") })
-        .help(if playing { tr!("Stop playing  Esc").to_owned() } else { keys.hint(Command::Play, tr!("Play selection")) })
-        .child(icon(if playing { "stop" } else { "play" }, 12.0, tint).group_color(t.ink))
-        .child(label(if playing { tr!("Stop") } else { tr!("Play") }, ty::SM, tint).group_color(t.ink));
-    let button = if playing { button.fill(t.hover) } else { button };
-    Some(button.on_press(|s: &mut App, tx: &mut Tx| s.toggle_play(tx)))
-}
-
 
 // ---------------------------------------------------------------------------------------------
 // Left: pages, layers, components; assets, icons and shaders
@@ -1102,6 +1084,8 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
         { center = macos::canvas_controls(t, s, ed, &layout, center); }
         #[cfg(not(target_os = "macos"))]
         {
+            let top = 14. + if ed.rulers { RULER } else { 0. };
+            center = center.children(preview::mode_switch(t, ed).map(|switch| switch.pin(None, Some(top), Some(16.), None)));
             if !stack_zoom {
                 center = center.child(zoom_controls().pin(None, None, Some(16.0), Some(20.0)));
             }
@@ -1447,9 +1431,10 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     };
     let labels_frame_gens = ed.frame_gens.values().copied().fold(0u64, u64::wrapping_add);
     let selection = ed.selected.as_ref().filter(|_| !ed.live_canvas);
+    let playable = if ed.live_canvas { ed.prototype.as_ref().map(|p| p.current.clone()) } else { ed.play_frame() };
     let labels_version = (
         (&ed.design.id, &ed.page, ed.canvas_gen, labels_frame_gens),
-        (ed.zoom.to_bits(), selection, ed.tool == Tool::Select, resizing, ed.live_canvas),
+        (ed.zoom.to_bits(), selection, ed.tool == Tool::Select, resizing, ed.live_canvas, &playable),
         (t.dark, bg.to_bits(), view_key, dither_frame, &busy),
     );
     layer = layer.child(memo("overlay/frame-labels", labels_version, || {
@@ -1519,7 +1504,9 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                 continue;
             }
             // The name stops short of the working mark at the frame's right edge.
-            let room = if ribboned(*w) && busy.contains(id) {
+            let room = if playable.as_ref() == Some(id) {
+                w - preview::BUTTON - 6.
+            } else if ribboned(*w) && busy.contains(id) {
                 w - crate::agent_motion::dither::RIBBON_SIZE[0] - 8.0
             } else if busy.contains(id) {
                 w - 14.0
@@ -1560,7 +1547,8 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             };
             titles.push([*x, *y, width.min(measured)]);
             let id = id.clone();
-            let title = label(shown, ty::XS, title_ink(t.muted_fg)).label(name)
+            let ink = if ed.live_canvas && playable.as_ref() == Some(&id) { t.selection } else { t.muted_fg };
+            let title = label(shown, ty::XS, title_ink(ink)).label(name)
                 .truncate().max_w(width).absolute(*x, *y).key(format!("frame-label/{id}"));
             group = group.child(if ed.tool == Tool::Select {
                 title.hit().on_press(move |s: &mut App, tx: &mut Tx| {
@@ -1589,7 +1577,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                 .size(w + 2., h + 2.).inert().a11y_hidden()
                 .border(1., t.selection.alpha(if on { 1. } else { 0.55 })));
         }
-        return layer;
+        return layer.children(current.and_then(|id| preview::maximize(t, ed, id)));
     }
     // The in-place text field, over the text's own box, at its size and zoom.
     if let Some(ct) = &ed.canvas_text
@@ -1780,11 +1768,12 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         }
         let [_, outset, lower] = device_outsets(sel, w.into(), h.into());
         let title_y = y - 17.0 - outset;
-        let size_above = outset > 0.0 && w >= 150.0;
+        let expanded_space = if playable.as_ref() == Some(sel) { preview::BUTTON + 6. } else { 0. };
+        let size_above = outset > 0.0 && w >= 150.0 + expanded_space;
         let (size_x, size_y, title_w) = if size_above {
-            (x + w - 80.0, title_y, w - 80.0)
+            (x + w - 80.0 - expanded_space, title_y, w - 80.0 - expanded_space)
         } else {
-            (x + w / 2.0 - 40.0, y + h + 6.0 + lower, w.max(80.0))
+            (x + w / 2.0 - 40.0, y + h + 6.0 + lower, (w - expanded_space).max(0.))
         };
         layer = layer
             // Above the box, as frame titles sit: these are page coordinates before the pan, so
@@ -1819,7 +1808,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     if !ed.pen.is_empty() {
         layer = layer.child(pen_preview(t, ed));
     }
-    crate::prototype::outline(t, ed, layer)
+    layer.children(playable.as_deref().and_then(|id| preview::maximize(t, ed, id)))
 }
 
 /// Positions zoom with the canvas, but the strokes, end ticks and distance pills

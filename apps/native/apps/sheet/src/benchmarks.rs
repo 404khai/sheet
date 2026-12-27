@@ -82,7 +82,7 @@ fn play_hover() {
         let mut rt = rune::Runtime::new(app, crate::view, (1440.0, 900.0), rune::Env::default());
         rt.poll = Some(crate::poll);
         rt.frame(0.0);
-        rt.click("titlebar/play");
+        rt.click("canvas/maximize");
         rt.settle_all();
         rt.frame(1.0 / 60.0);
         let ed = rt.state.editor().expect("editor");
