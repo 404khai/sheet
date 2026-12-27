@@ -361,8 +361,8 @@ fn is_pseudo_element(name: &str, arg: Option<&str>) -> bool {
         starts && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii())
     };
     match (name, arg) {
-        ("part", Some(names)) => !names.trim().is_empty() && names.split_whitespace().all(ident),
-        ("highlight", Some(name)) => !name.trim().is_empty() && ident(name.trim()),
+        ("part", Some(names)) => !names.trim().is_empty() && mask_escapes(names).is_some_and(|names| names.split_whitespace().all(ident)),
+        ("highlight", Some(name)) => mask_escapes(name).is_some_and(|name| ident(name.trim())),
         ("slotted", Some(inner)) => parse_list(inner).is_some_and(|list| list.len() == 1 && list[0].parts.len() == 1),
         ("cue", Some(inner)) => parse_list(inner).is_some(),
         (_, Some(_)) => false,
@@ -372,6 +372,28 @@ fn is_pseudo_element(name: &str, arg: Option<&str>) -> bool {
                 | "placeholder" | "selection" | "spelling-error" | "target-text"
         ),
     }
+}
+
+/// `s` with `_` in place of each CSS escape, such as `\31 `, since an escape can stand anywhere in a name.
+fn mask_escapes(s: &str) -> Option<String> {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let first = chars.next().filter(|c| !matches!(c, '\n' | '\r' | '\x0c'))?;
+        if first.is_ascii_hexdigit() {
+            // Up to six digits, then one space that ends the escape.
+            for _ in 0..5 {
+                if chars.next_if(char::is_ascii_hexdigit).is_none() { break; }
+            }
+            chars.next_if(char::is_ascii_whitespace);
+        }
+        out.push('_');
+    }
+    Some(out)
 }
 
 /// Whether `::last::next` is valid, as Chrome reads it.
@@ -514,11 +536,7 @@ fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
         ("is" | "matches", Some(a)) => Pseudo::Is(parse_list(a)?),
         ("where", Some(a)) => Pseudo::Where(parse_list(a)?),
         // Dynamic and form states: false in a still document.
-        (
-            "visited" | "target"
-            | "disabled" | "invalid" | "placeholder-shown" | "has",
-            _,
-        ) => Pseudo::Never,
+        ("visited" | "target" | "disabled" | "invalid" | "placeholder-shown", None) | ("has", Some(_)) => Pseudo::Never,
         ("hover", None) => Pseudo::Hover,
         ("active", None) => Pseudo::Active,
         ("focus", None) => Pseudo::Focus,

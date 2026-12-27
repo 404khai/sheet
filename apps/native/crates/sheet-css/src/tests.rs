@@ -724,6 +724,7 @@ fn a_pseudo_element_in_a_selector_list_leaves_the_other_selectors_working() {
         "nav, input::placeholder, input::-webkit-search-cancel-button", ".card, ::-webkit-slider-thumb:hover",
         ".card, x-tab::part(label active), ::slotted( img )", ".card, ::part(label):hover::before, ::before::marker",
         ".card, ::cue, ::cue(b), ::highlight(found)", ".card, ::part(-label --1), ::highlight(-found)",
+        r".card, ::part(\31 ), ::part(a \31 b -\31), ::highlight(\61 bc)", ".card, ::part(a):disabled",
         ".card, ::file-selector-button:not(:hover)",
     ] {
         assert!(applies(selector), "{selector}");
@@ -735,6 +736,7 @@ fn a_pseudo_element_in_a_selector_list_leaves_the_other_selectors_working() {
         ".card, ::before::before", ".card, ::before::after", ".card, ::placeholder::before", ".card, ::part(a)::part(b)",
         ".card, ::before:hover", ".card, ::part(a):first-child", ".card, ::part(a):not(.b)",
         ".card, ::part", ".card, ::part()", ".card, ::part(1)", ".card, ::part(-)", ".card, ::part(-1)",
+        r".card, ::part(1\31)", ".card, ::part(a):disabled(x)", ".card, .x:disabled(x)", ".card, .x:has",
         ".card, ::before(x)", ".card, ::before()", ".card, ::slotted(a b)", ".card, ::slotted(a, b)",
         ".card, ::highlight(-)", ".card, ::highlight(-1)", ".card, ::highlight(a b)", ".card, ::cue()", ".card, ::-webkit-thumb(x)",
     ] {
