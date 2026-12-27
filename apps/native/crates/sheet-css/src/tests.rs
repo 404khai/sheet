@@ -736,12 +736,18 @@ fn a_pseudo_element_in_a_selector_list_leaves_the_other_selectors_working() {
         ".card, ::before::before", ".card, ::before::after", ".card, ::placeholder::before", ".card, ::part(a)::part(b)",
         ".card, ::before:hover", ".card, ::part(a):first-child", ".card, ::part(a):not(.b)",
         ".card, ::part", ".card, ::part()", ".card, ::part(1)", ".card, ::part(-)", ".card, ::part(-1)",
-        r".card, ::part(1\31)", ".card, ::part(a):disabled(x)", ".card, .x:disabled(x)", ".card, .x:has",
+        r".card, ::part(1\31)", ".card, ::part(a):disabled(x)", ".card, ::part(a):has(.b)", ".card, ::part(a):not(:has(.b))", ".card, .x:disabled(x)", ".card, .x:has",
         ".card, ::before(x)", ".card, ::before()", ".card, ::slotted(a b)", ".card, ::slotted(a, b)",
         ".card, ::highlight(-)", ".card, ::highlight(-1)", ".card, ::highlight(a b)", ".card, ::cue()", ".card, ::-webkit-thumb(x)",
     ] {
         assert!(!applies(selector), "{selector}");
     }
+    // Too deep for any real selector, and enough to run out of stack.
+    for open in [":not(", "::slotted("] {
+        let selector = format!(".card, {}a{}", open.repeat(4096), ")".repeat(4096));
+        assert!(!applies(&selector), "{open}");
+    }
+    assert!(applies(&format!(".card{}.b{}", ":not(:not(".repeat(4) + ":not(", ")".repeat(9))));
     // Exports read "not fully understood" as a reason to keep a rule and its images.
     assert!(crate::selector::parse_list("*, *::before").is_none());
     assert!(!crate::cascade::supports_matches("selector(::before)"));

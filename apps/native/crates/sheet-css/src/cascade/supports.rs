@@ -58,7 +58,7 @@ fn balanced(s: &str) -> bool {
 
 fn supported_selector(selector: &Selector) -> bool {
     selector.parts.iter().all(|(part, _)| part.pseudos.iter().all(|pseudo| match pseudo {
-        Pseudo::Never => false,
+        Pseudo::Never | Pseudo::Has => false,
         Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) | Pseudo::NthChild { of: Some(list), .. } => list.iter().all(supported_selector),
         _ => true,
     }))

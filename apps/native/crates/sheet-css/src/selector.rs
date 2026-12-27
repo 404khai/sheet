@@ -59,6 +59,8 @@ pub enum Pseudo {
     FocusWithin,
     Checked,
     Never,
+    /// `:has()`, which never matches here either.
+    Has,
     /// `::before` and the like: a box the document has no node for, so it matches none.
     Element,
 }
@@ -162,7 +164,24 @@ pub fn parse_element_list(s: &str) -> Option<Vec<Selector>> {
     if list.is_empty() { None } else { Some(list) }
 }
 
+/// Each level of `:not(:is(…))` parses inside the one before, so deeper input could run out of stack.
+const MAX_NESTING: usize = 64;
+
+fn nesting(s: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0);
+    for b in s.bytes() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        deepest = deepest.max(depth);
+    }
+    deepest
+}
+
 fn parse_arms(s: &str) -> Option<Vec<Selector>> {
+    if nesting(s) > MAX_NESTING { return None; }
     let mut out = Vec::new();
     for part in crate::tokens::split_top(s, ',') {
         out.push(parse_complex(part)?);
@@ -536,7 +555,8 @@ fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
         ("is" | "matches", Some(a)) => Pseudo::Is(parse_list(a)?),
         ("where", Some(a)) => Pseudo::Where(parse_list(a)?),
         // Dynamic and form states: false in a still document.
-        ("visited" | "target" | "disabled" | "invalid" | "placeholder-shown", None) | ("has", Some(_)) => Pseudo::Never,
+        ("visited" | "target" | "disabled" | "invalid" | "placeholder-shown", None) => Pseudo::Never,
+        ("has", Some(_)) => Pseudo::Has,
         ("hover", None) => Pseudo::Hover,
         ("active", None) => Pseudo::Active,
         ("focus", None) => Pseudo::Focus,
@@ -652,7 +672,7 @@ fn pseudo_matches<E: Element>(p: &Pseudo, e: E, budget: &mut usize) -> bool {
         Pseudo::FocusVisible => e.focus_visible(),
         Pseudo::FocusWithin => e.focus_within(),
         Pseudo::Checked => e.checked(),
-        Pseudo::Never | Pseudo::Element => false,
+        Pseudo::Never | Pseudo::Has | Pseudo::Element => false,
     }
 }
 
