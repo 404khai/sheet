@@ -746,6 +746,11 @@ fn escapes_and_spaces_in_a_selector_mean_what_they_do_in_a_browser() {
     }
     assert!(!applies("nav[title='a b']", "<nav title='a  b'></nav>"));
     assert!(!applies(r".\31 nav", "<div class='1'><nav></nav></div>"), "one space only ends the escape");
+    // A line ending of two characters is one space, and a no-break space is part of a name.
+    assert!(applies(".c\\61\r\nrd", "<nav class='card'></nav>"));
+    assert!(applies(".a\u{a0}b", "<nav class='a\u{a0}b'></nav>") && applies(".\\31\u{a0}b", "<nav class='1\u{a0}b'></nav>"));
+    assert!(!applies("nav\\ ", "<nav></nav>"), "a name cut short must not match everything");
+    assert!(!applies("nav[title='a\nb']", "<nav title='a\nb'></nav>"), "a line break ends a quoted value early");
 }
 
 #[test]

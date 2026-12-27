@@ -162,13 +162,18 @@ impl<'a> Cursor<'a> {
         self.s.get(self.i).copied()
     }
     fn ident(&mut self) -> Option<String> {
+        let start = self.i;
         let mut name = String::new();
         while let Some(c) = self.src.get(self.i..)?.chars().next() {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii() {
                 self.i += c.len_utf8();
                 name.push(c);
             } else if c == '\\' {
-                name.push(self.escape()?);
+                let Some(c) = self.escape() else {
+                    self.i = start;
+                    return None;
+                };
+                name.push(c);
             } else {
                 break;
             }
@@ -187,6 +192,7 @@ impl<'a> Cursor<'a> {
         }
         self.i += digits;
         // One space after the digits only ends the escape.
+        if self.src.get(self.i..).is_some_and(|rest| rest.starts_with("\r\n")) { self.i += 1; }
         if self.peek().is_some_and(|c| c.is_ascii_whitespace()) { self.i += 1; }
         let code = u32::from_str_radix(&rest[..digits], 16).ok()?;
         Some(char::from_u32(code).filter(|c| *c != '\0').unwrap_or(char::REPLACEMENT_CHARACTER))
@@ -353,7 +359,8 @@ fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp, bool)> {
         q @ (b'"' | b'\'') => {
             c.i += 1;
             let start = c.i;
-            while c.peek().is_some_and(|x| x != q) {
+            while let Some(x) = c.peek().filter(|x| *x != q) {
+                if matches!(x, b'\n' | b'\r' | b'\x0c') && c.s[c.i - 1] != b'\\' { return None; }
                 c.i += 1;
             }
             let v = c.src.get(start..c.i)?.to_owned();

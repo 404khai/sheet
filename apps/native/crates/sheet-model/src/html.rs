@@ -630,10 +630,13 @@ fn single_spaced(selector: &str) -> String {
                     let Some(digit) = chars.next_if(char::is_ascii_hexdigit) else { break };
                     out.push(digit);
                 }
-                if chars.next_if(|c| c.is_whitespace()).is_some() { out.push(' '); }
+                if let Some(end) = chars.next_if(char::is_ascii_whitespace) {
+                    if end == '\r' { chars.next_if_eq(&'\n'); }
+                    out.push(' ');
+                }
             }
-        } else if quote.is_none() && c.is_whitespace() {
-            while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        } else if quote.is_none() && c.is_ascii_whitespace() {
+            while chars.next_if(char::is_ascii_whitespace).is_some() {}
             out.push(' ');
         } else {
             match quote {
