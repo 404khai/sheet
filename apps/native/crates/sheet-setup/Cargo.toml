@@ -5,6 +5,7 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+jsonc-parser = { version = "0.34.2", features = ["cst", "serde_json"] }
 serde_json = { workspace = true }
 tempfile = "3"
 toml_edit = "0.25"

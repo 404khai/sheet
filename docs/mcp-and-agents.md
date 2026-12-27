@@ -45,12 +45,12 @@ Open **Settings → Agents** in Sheet to inspect, connect, or repair configurati
 | **Grok Build** (formerly Cursor) | `~/.cursor/mcp.json`, which both its app and its terminal client read | JSON `mcpServers.sheet` (`{ "url": "http://127.0.0.1:4100/mcp" }`) |
 | **VS Code** | macOS: `~/Library/Application Support/Code/User/mcp.json`<br>Windows: `%APPDATA%\Code\User\mcp.json`<br>Linux: `~/.config/Code/User/mcp.json` | JSON `servers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp" }`) |
 | **GitHub Copilot** | Same VS Code user `mcp.json` path above | JSON `servers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp" }`) |
-| **OpenCode** | `~/.config/opencode/opencode.json` | JSON `mcp.sheet` (`{ "type": "remote", "url": "http://127.0.0.1:4100/mcp", "enabled": true }`) |
+| **OpenCode** | `~/.config/opencode/opencode.jsonc` if it exists, otherwise `opencode.json` in the same folder | JSONC `mcp.servers.sheet` (`{ "type": "remote", "url": "http://127.0.0.1:4100/mcp", "enabled": true }`); comments and other settings are kept |
 | **Antigravity** | `~/.gemini/antigravity/mcp_config.json` | JSON `mcpServers.sheet` (`{ "serverUrl": "http://127.0.0.1:4100/mcp" }`) |
 | **Pi** | `~/.pi/agent/mcp.json` | JSON `mcpServers.sheet` (`{ "url": "http://127.0.0.1:4100/mcp" }`) |
 | **Prime Agent** | `~/.prime/agent/settings.json` | JSON `mcpServers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp?client=prime-agent" }`) |
 
-Restart your agent or refresh its MCP tools after connecting or changing the server port.
+Restart your agent or refresh its MCP tools after connecting or changing the server port. If Sheet finds its older OpenCode entry at `mcp.sheet`, it moves that entry under `mcp.servers` and keeps any other options on it.
 
 Sheet recognises an agent by the name its client sends. Prime Agent's client sends none of its own, so its address carries `?client=prime-agent`; without it, Sheet shows it as “Agent” and it can't claim comments assigned to Prime Agent.
 

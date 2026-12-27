@@ -10,6 +10,9 @@ pub mod json;
 
 use std::path::{Path, PathBuf};
 
+use jsonc_parser::cst::{CstInputValue, CstRootNode};
+use jsonc_parser::ParseOptions;
+
 use json::Json;
 
 pub const SERVER_NAME: &str = "sheet";
@@ -67,24 +70,31 @@ impl Agent {
             Agent::Codex => home.join(".codex").join("config.toml"),
             Agent::GrokBuild => home.join(".cursor").join("mcp.json"),
             Agent::VsCode | Agent::GithubCopilot => vscode_user_dir(home).join("mcp.json"),
-            Agent::OpenCode => home.join(".config").join("opencode").join("opencode.json"),
+            Agent::OpenCode => {
+                // OpenCode V2 treats .jsonc as its native config. Editing the legacy .json
+                // beside it would split the person's settings across two active files.
+                let dir = home.join(".config").join("opencode");
+                let jsonc = dir.join("opencode.jsonc");
+                if jsonc.exists() { jsonc } else { dir.join("opencode.json") }
+            }
             Agent::Antigravity => home.join(".gemini").join("antigravity").join("mcp_config.json"),
             Agent::Pi => home.join(".pi").join("agent").join("mcp.json"),
             Agent::PrimeAgent => home.join(".prime").join("agent").join("settings.json"),
         }
     }
 
-    /// The JSON key holding the server map, and Sheet's entry in it.
-    fn json_entry(self, url: &str) -> (&'static str, Json) {
-        match self {
+    /// The JSON key holding the server map, and Sheet's entry in it. OpenCode has a nested
+    /// map and its own comment-preserving writer, so it returns `None` here.
+    fn json_entry(self, url: &str) -> Option<(&'static str, Json)> {
+        Some(match self {
             Agent::GrokBuild | Agent::Pi => ("mcpServers", Json::object(&[("url", Json::str(url))])),
             Agent::ClaudeCode => ("mcpServers", Json::object(&[("type", Json::str("http")), ("url", Json::str(url))])),
             // Prime Agent's client gives no name of its own, so the address says who is calling.
             Agent::PrimeAgent => ("mcpServers", Json::object(&[("type", Json::str("http")), ("url", Json::str(&format!("{url}?client=prime-agent")))])),
             Agent::VsCode | Agent::GithubCopilot => ("servers", Json::object(&[("type", Json::str("http")), ("url", Json::str(url))])),
-            Agent::OpenCode => ("mcp", Json::object(&[("type", Json::str("remote")), ("url", Json::str(url)), ("enabled", Json::Bool(true))])),
             Agent::Antigravity | Agent::Codex => ("mcpServers", Json::object(&[("serverUrl", Json::str(url))])),
-        }
+            Agent::OpenCode => return None,
+        })
     }
 }
 
@@ -179,15 +189,20 @@ fn planned_config(agent: Agent, url: &str, path: &Path) -> Result<(Installed, St
     if agent == Agent::Codex {
         return codex_config(&text, url).map_err(unreadable);
     }
+    if agent == Agent::OpenCode {
+        return opencode_config(&text, url).map_err(unreadable);
+    }
     let mut root = if text.trim().is_empty() {
-        if agent == Agent::OpenCode { Json::object(&[("$schema", Json::str("https://opencode.ai/config.json"))]) } else { Json::Object(Vec::new()) }
+        Json::Object(Vec::new())
     } else {
         Json::parse(&text).map_err(unreadable)?
     };
     if !matches!(root, Json::Object(_)) {
         return Err(unreadable("the top-level value must be an object".into()));
     }
-    let (key, expected) = agent.json_entry(url);
+    let Some((key, expected)) = agent.json_entry(url) else {
+        return Err(unreadable("this agent uses a dedicated configuration writer".into()));
+    };
     let mut servers = root.get(key).cloned().unwrap_or_else(|| Json::Object(Vec::new()));
     let current = servers.get(SERVER_NAME);
     let mut entry = current.cloned().unwrap_or_else(|| Json::Object(Vec::new()));
@@ -211,6 +226,95 @@ fn planned_config(agent: Agent, url: &str, path: &Path) -> Result<(Installed, St
     servers.set(SERVER_NAME, entry);
     root.set(key, servers);
     Ok((status, format!("{}\n", root.pretty())))
+}
+
+/// OpenCode V2's native config is JSONC with servers under `mcp.servers`. Its CST writer
+/// changes only the Sheet entry, keeping the person's comments and formatting intact. Older
+/// Sheet versions wrote `mcp.sheet`, so that entry is moved into `mcp.servers` as well.
+fn jsonc_options() -> ParseOptions {
+    ParseOptions {
+        allow_loose_object_property_names: false,
+        allow_missing_commas: false,
+        allow_single_quoted_strings: false,
+        allow_hexadecimal_numbers: false,
+        allow_unary_plus_numbers: false,
+        allow_bare_decimal_point_numbers: false,
+        allow_non_finite_numbers: false,
+        allow_extended_string_escapes: false,
+        ..ParseOptions::default()
+    }
+}
+
+fn opencode_config(text: &str, url: &str) -> Result<(Installed, String), String> {
+    let fresh = text.trim().is_empty();
+    let root = CstRootNode::parse(if fresh { "{}" } else { text }, &jsonc_options()).map_err(|e| e.to_string())?;
+    let root_obj = root.object_value().ok_or_else(|| "the top-level value must be an object".to_owned())?;
+    if fresh {
+        root_obj.append("$schema", CstInputValue::from("https://opencode.ai/config.json"));
+    }
+    let mcp = match root_obj.get("mcp") {
+        Some(prop) => prop.object_value().ok_or_else(|| "expected an object at mcp".to_owned())?,
+        None => root_obj.append("mcp", CstInputValue::Object(Vec::new()))
+            .object_value().ok_or_else(|| "expected an object at mcp".to_owned())?,
+    };
+    let legacy = mcp.get("sheet");
+    let servers = match mcp.get("servers") {
+        Some(prop) => Some(prop.object_value().ok_or_else(|| "expected a server map at mcp.servers".to_owned())?),
+        None => None,
+    };
+    let target = servers.as_ref().and_then(|servers| servers.get("sheet"));
+    let current = match target.as_ref() {
+        Some(prop) => prop.to_serde_value(),
+        None => legacy.as_ref().and_then(|prop| prop.to_serde_value()),
+    };
+    let mut fields = match current {
+        Some(serde_json::Value::Object(fields)) => fields,
+        Some(_) => return Err("expected an HTTP server entry at mcp.servers.sheet".to_owned()),
+        None => serde_json::Map::new(),
+    };
+    if fields.contains_key("command") {
+        return Err("expected an HTTP server entry at mcp.servers.sheet".to_owned());
+    }
+    let before = serde_json::Value::Object(fields.clone());
+    fields.insert("type".into(), serde_json::Value::String("remote".into()));
+    fields.insert("url".into(), serde_json::Value::String(url.to_owned()));
+    fields.insert("enabled".into(), serde_json::Value::Bool(true));
+    for (key, value) in [("enabled", true), ("disabled", false)] {
+        if let Some(field) = fields.get_mut(key) {
+            *field = serde_json::Value::Bool(value);
+        }
+    }
+    let entry = serde_json::Value::Object(fields);
+    if target.is_some() && legacy.is_none() && before == entry {
+        return Ok((Installed::AlreadyInstalled, text.to_owned()));
+    }
+    let status = if target.is_some() || legacy.is_some() { Installed::Updated } else { Installed::Installed };
+    let servers = match servers {
+        Some(servers) => servers,
+        None => mcp.append("servers", CstInputValue::Object(Vec::new()))
+            .object_value().ok_or_else(|| "expected a server map at mcp.servers".to_owned())?,
+    };
+    match servers.get("sheet") {
+        Some(prop) => prop.set_value(cst_input(&entry)),
+        None => { servers.append("sheet", cst_input(&entry)); }
+    }
+    if let Some(prop) = legacy {
+        prop.remove();
+    }
+    let mut out = root.to_string();
+    if !out.ends_with('\n') { out.push('\n'); }
+    Ok((status, out))
+}
+
+fn cst_input(value: &serde_json::Value) -> CstInputValue {
+    match value {
+        serde_json::Value::Null => CstInputValue::Null,
+        serde_json::Value::Bool(value) => CstInputValue::Bool(*value),
+        serde_json::Value::Number(value) => CstInputValue::Number(value.to_string()),
+        serde_json::Value::String(value) => CstInputValue::String(value.clone()),
+        serde_json::Value::Array(values) => CstInputValue::Array(values.iter().map(cst_input).collect()),
+        serde_json::Value::Object(fields) => CstInputValue::Object(fields.iter().map(|(key, value)| (key.clone(), cst_input(value))).collect()),
+    }
 }
 
 fn codex_config(text: &str, url: &str) -> Result<(Installed, String), String> {

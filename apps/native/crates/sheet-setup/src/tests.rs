@@ -110,6 +110,127 @@ fn prime_agent_settings_keep_the_rest_and_name_the_client() {
     assert_eq!(configuration(Agent::PrimeAgent, URL, h.path()), Configuration::Current);
 }
 
+fn jsonc_value(text: &str) -> serde_json::Value {
+    jsonc_parser::cst::CstRootNode::parse(text, &jsonc_parser::ParseOptions::default())
+        .expect("valid JSONC")
+        .to_serde_value()
+        .expect("a JSONC value")
+}
+
+#[test]
+fn opencode_writes_native_v2_shape_and_is_idempotent() {
+    let h = tempfile::tempdir().expect("home");
+    let home = h.path();
+    let expected_path = home.join(".config/opencode/opencode.json");
+    let (path, status) = install_agent(Agent::OpenCode, URL, home).expect("install");
+    assert_eq!(path, expected_path);
+    assert_eq!(status, Installed::Installed);
+    let text = std::fs::read_to_string(&path).expect("config");
+    let cfg = jsonc_value(&text);
+    assert_eq!(cfg["$schema"], "https://opencode.ai/config.json");
+    assert_eq!(cfg["mcp"]["servers"]["sheet"], serde_json::json!({ "type": "remote", "url": URL, "enabled": true }));
+    assert!(cfg["mcp"].get("sheet").is_none(), "no legacy V1 entry: {text}");
+    assert!(!home.join(".config/opencode/opencode.jsonc").exists());
+    assert_eq!(configuration(Agent::OpenCode, URL, home), Configuration::Current);
+    assert_eq!(install_agent(Agent::OpenCode, URL, home).map(|r| r.1), Ok(Installed::AlreadyInstalled));
+}
+
+#[test]
+fn opencode_prefers_existing_jsonc_and_keeps_comments_and_other_settings() {
+    let h = tempfile::tempdir().expect("home");
+    let home = h.path();
+    let dir = home.join(".config/opencode");
+    std::fs::create_dir_all(&dir).expect("opencode folder");
+    let jsonc = dir.join("opencode.jsonc");
+    let legacy_file = dir.join("opencode.json");
+    let original = r#"{
+  "$schema": "https://opencode.ai/config.json",
+  // existing comments/settings
+  "theme": "system",
+  "mcp": {
+    "servers": {
+      "example": {
+        "type": "local",
+        "command": ["/bin/true"],
+      },
+    },
+  },
+}
+"#;
+    std::fs::write(&jsonc, original).expect("jsonc");
+    std::fs::write(&legacy_file, r#"{"keep":true}"#).expect("json");
+    assert_eq!(configuration(Agent::OpenCode, URL, home), Configuration::Missing);
+
+    let (path, status) = install_agent(Agent::OpenCode, URL, home).expect("install");
+    assert_eq!(path, jsonc);
+    assert_eq!(status, Installed::Installed);
+    let text = std::fs::read_to_string(&jsonc).expect("updated jsonc");
+    assert!(text.contains("// existing comments/settings"), "comment kept: {text}");
+    let cfg = jsonc_value(&text);
+    assert_eq!(cfg["theme"], "system");
+    assert_eq!(cfg["mcp"]["servers"]["example"]["type"], "local");
+    assert_eq!(cfg["mcp"]["servers"]["example"]["command"], serde_json::json!(["/bin/true"]));
+    assert_eq!(cfg["mcp"]["servers"]["sheet"], serde_json::json!({ "type": "remote", "url": URL, "enabled": true }));
+    assert!(cfg["mcp"].get("sheet").is_none(), "no `mcp.sheet` beside `mcp.servers`: {text}");
+    assert_eq!(std::fs::read_to_string(&legacy_file).expect("legacy json"), r#"{"keep":true}"#);
+
+    let live = "http://127.0.0.1:49377/mcp";
+    assert_eq!(configuration(Agent::OpenCode, live, home), Configuration::NeedsUpdate);
+    assert_eq!(install_agent(Agent::OpenCode, live, home).map(|r| r.1), Ok(Installed::Updated));
+    let text = std::fs::read_to_string(&jsonc).expect("updated jsonc");
+    assert!(text.contains("// existing comments/settings"), "comment still kept: {text}");
+    assert_eq!(jsonc_value(&text)["mcp"]["servers"]["sheet"]["url"], live);
+    assert_eq!(jsonc_value(&text)["mcp"]["servers"]["example"]["type"], "local");
+    assert_eq!(configuration(Agent::OpenCode, live, home), Configuration::Current);
+    assert_eq!(install_agent(Agent::OpenCode, live, home).map(|r| r.1), Ok(Installed::AlreadyInstalled));
+}
+
+#[test]
+fn opencode_moves_legacy_sheet_entry_into_servers() {
+    let h = tempfile::tempdir().expect("home");
+    let home = h.path();
+    let path = Agent::OpenCode.config_path(home);
+    std::fs::create_dir_all(path.parent().expect("folder")).expect("create folder");
+    std::fs::write(&path, r#"{
+  "theme": "dark",
+  "mcp": {
+    "sheet": {"type":"remote","url":"old","enabled":false,"timeout":30},
+    "other": {"type":"remote","url":"http://127.0.0.1:9999/mcp"}
+  }
+}
+"#).expect("legacy config");
+    assert_eq!(configuration(Agent::OpenCode, URL, home), Configuration::NeedsUpdate);
+    let (returned, status) = install_agent(Agent::OpenCode, URL, home).expect("migrate");
+    assert_eq!(returned, path);
+    assert_eq!(status, Installed::Updated);
+    let cfg = jsonc_value(&std::fs::read_to_string(&path).expect("updated config"));
+    assert_eq!(cfg["mcp"]["servers"]["sheet"], serde_json::json!({ "type": "remote", "url": URL, "enabled": true, "timeout": 30 }));
+    assert!(cfg["mcp"].get("sheet").is_none(), "legacy entry moved: {cfg}");
+    assert_eq!(cfg["mcp"]["other"]["url"], "http://127.0.0.1:9999/mcp");
+    assert_eq!(configuration(Agent::OpenCode, URL, home), Configuration::Current);
+}
+
+#[test]
+fn opencode_refuses_malformed_or_foreign_configs_and_leaves_them_alone() {
+    let h = tempfile::tempdir().expect("home");
+    let home = h.path();
+    let path = Agent::OpenCode.config_path(home);
+    std::fs::create_dir_all(path.parent().expect("folder")).expect("create folder");
+    for bad in [
+        "{ not json",
+        "[]",
+        r#"{"mcp":[]}"#,
+        r#"{"mcp":{"servers":[]}}"#,
+        r#"{"mcp":{"servers":{"sheet":"other"}}}"#,
+        r#"{"mcp":{"servers":{"sheet":{"command":["sheet-mcp","--stdio"]}}}}"#,
+    ] {
+        std::fs::write(&path, bad).expect("malformed config");
+        assert_eq!(configuration(Agent::OpenCode, URL, home), Configuration::Invalid, "{bad}");
+        assert!(install_agent(Agent::OpenCode, URL, home).is_err(), "{bad}");
+        assert_eq!(std::fs::read_to_string(&path).expect("preserved config"), bad);
+    }
+}
+
 #[test]
 fn updating_a_json_endpoint_keeps_agent_options_and_refuses_malformed_maps() {
     let h = tempfile::tempdir().expect("home");
