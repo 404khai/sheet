@@ -586,7 +586,7 @@ fn shape_nodes<'a>(svg: &'a str, icon: &'a Icon) -> impl Iterator<Item = Node> +
             namespace: Namespace::Svg,
             tag: tag.clone(),
             attributes: attrs.clone(),
-            styles: BTreeMap::new(),
+            styles: Default::default(),
         })
     })
 }

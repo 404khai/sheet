@@ -127,7 +127,7 @@ impl Editor {
         let (boxes, free) = self.wrap_boxes(&ids, first)?;
         let fit = infer(&boxes)?;
         let gid = sheet_model::new_id("element");
-        let mut styles = BTreeMap::from([
+        let mut styles = sheet_model::Props::from([
             ("display".into(), "flex".into()),
             ("flex-direction".into(), fit.direction.into()),
             ("align-items".into(), fit.alignment.into()),
@@ -144,7 +144,7 @@ impl Editor {
         let group = ElementNode {
             id: gid.clone(), parent_id: first.parent_id.clone(), order: first.order,
             namespace: Namespace::Html, tag: "div".into(), styles,
-            attributes: BTreeMap::from([(sheet_model::NAME_ATTRIBUTE.into(), "Auto layout".into())]),
+            attributes: sheet_model::Props::from([(sheet_model::NAME_ATTRIBUTE.into(), "Auto layout".into())]),
         };
         let mut ops = vec![Operation::NodeInsert { node: Node::Element(group) }];
         for id in &ids {

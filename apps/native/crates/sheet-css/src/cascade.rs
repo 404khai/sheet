@@ -10,7 +10,7 @@ use sheet_model::{Condition, Document, Node, NodeId};
 
 use crate::container::{Container, ContainerQuery, ContainerSizes};
 use crate::selector::{AttrOp, Element, Selector, Specificity, matches, parse_list};
-use crate::shorthand::{declaration_order, expand_into, valid_background};
+use crate::shorthand::{expand_into, valid_background};
 use crate::style::{ComputedStyle, compute_slice};
 
 /// Reusable flat declaration map that retains String capacities across nodes in a cascade,
@@ -401,7 +401,7 @@ impl Sheets {
                     _ => None,
                 }).collect();
                 let Some(selectors) = parse_list(&rule.selector) else { continue };
-                let mut declarations: Vec<_> = rule
+                let declarations: Vec<_> = rule
                     .declarations
                     .iter()
                     .map(|(k, v)| {
@@ -409,7 +409,6 @@ impl Sheets {
                         (k.trim().to_ascii_lowercase_keep_custom(), v, imp)
                     })
                     .collect();
-                declarations.sort_by(|a, b| declaration_order(&a.0).cmp(&declaration_order(&b.0)));
                 rules.push(CompiledRule { sheet: sheet.id.clone(), rule_id: rule.id.clone(), selector: rule.selector.clone(), selectors, declarations, containers });
             }
         }
@@ -958,7 +957,6 @@ impl StyledTree {
                         }
                     }
                     if let Some(Node::Element(e)) = node {
-                        let start = decls.len();
                         for (k, v) in &e.styles {
                             let (val, imp) = split_important_ref(v);
                             let key = if k.starts_with("--") || !k.bytes().any(|b| b.is_ascii_uppercase()) {
@@ -967,10 +965,6 @@ impl StyledTree {
                                 Cow::Owned(k.to_ascii_lowercase())
                             };
                             decls.push(((imp, 1, Specificity::default(), seq), key, val, None));
-                        }
-                        decls[start..].sort_by(|a, b| declaration_order(&a.1).cmp(&declaration_order(&b.1)));
-                        for decl in &mut decls[start..] {
-                            decl.0.3 = seq;
                             seq += 1;
                         }
                     }
@@ -1086,7 +1080,7 @@ impl StyledTree {
                         }
                         _ => {
                             rem = style.font_size;
-                            (Source::Scope, BTreeMap::new())
+                            (Source::Scope, Default::default())
                         }
                     };
                     (source, attributes, shared.share(style), own_vars, uses, container)
@@ -1094,7 +1088,7 @@ impl StyledTree {
                 Some(Node::Text(t)) => {
                     let mut style = parent_style.inherit();
                     style.display = crate::style::Display::Inline;
-                    (Source::Text { id: t.id.clone(), text: t.text.clone() }, BTreeMap::new(), shared.share(style), parent_vars, Vec::new(), None)
+                    (Source::Text { id: t.id.clone(), text: t.text.clone() }, Default::default(), shared.share(style), parent_vars, Vec::new(), None)
                 }
             };
             if let Some(id) = match &source {

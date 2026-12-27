@@ -1103,7 +1103,7 @@ impl Builder<'_> {
         let component = self.doc.components.get(component_id)?.clone();
         let root = new_id("element");
         let mut props = BTreeMap::new();
-        let mut placement = BTreeMap::new();
+        let mut placement = crate::Props::new();
         for (k, v) in attrs {
             if k.eq_ignore_ascii_case("style") {
                 placement = parse_declarations(v);

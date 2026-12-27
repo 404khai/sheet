@@ -68,7 +68,7 @@ fn tag_builder(helper: &str, tag: &str, namespace: Namespace) -> TagBuilder {
     }
 }
 
-fn css_declarations_string<K: AsRef<str>>(styles: &BTreeMap<K, String>) -> String {
+fn css_declarations_string(styles: &crate::Props) -> String {
     let mut out = String::new();
     for (i, (k, v)) in styles.iter().enumerate() {
         if i > 0 {
@@ -978,7 +978,7 @@ mod tests {
             "head: () => [HtmlHead.style(css)],",
             r#"h.section.id("top").class("hero")"#,
             r#"display: "flex""#,
-            r#"h.img.attrs({ alt: "Logo", src: "https://example.com/a.png" })"#,
+            r#"h.img.attrs({ src: "https://example.com/a.png", alt: "Logo" })"#,
             r#"h.textarea.attr("name", "bio").value("Hello")"#,
             r#"h.button.attr("disabled", "").children("Save")"#,
             r#"h.svg.attr("viewBox", "0 0 24 24").children(h.svgText"#,

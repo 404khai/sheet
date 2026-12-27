@@ -359,7 +359,7 @@ impl TextRangePlan {
                 holder = new_id("text_run");
                 self.operations.push(Operation::NodeInsert { node: Node::Element(ElementNode {
                     id: holder.clone(), parent_id: Some(parent.into()), order, namespace: Namespace::Html,
-                    tag: "span".into(), attributes: BTreeMap::new(), styles: piece.styles,
+                    tag: "span".into(), attributes: Default::default(), styles: piece.styles,
                 }) });
             }
             if piece.selected { self.run_ids.push(holder.clone()); }

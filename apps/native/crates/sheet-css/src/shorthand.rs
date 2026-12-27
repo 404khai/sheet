@@ -114,11 +114,6 @@ fn standard_name(name: &str) -> &str {
 /// Where the declaration of `name` goes in a block. Blocks are kept by name, which puts
 /// `border-bottom-left-radius` ahead of `border-radius`; a longhand beside its shorthand counts
 /// over it, so every shorthand goes first.
-pub fn declaration_order(name: &str) -> (bool, &str) {
-    let name = standard_name(name);
-    (!is_shorthand(name), name)
-}
-
 /// Expands `name: value` into `emit(longhand, value)` with zero allocations for non-shorthands.
 pub fn expand_into(name: &str, value: &str, mut emit: impl FnMut(&str, &str)) {
     let (name, v) = (standard_name(name), value.trim());

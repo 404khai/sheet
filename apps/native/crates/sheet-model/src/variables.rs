@@ -3,7 +3,6 @@
 //! is shared by the editor's Variables panel and the MCP tools, so both write the same shape:
 //! new variables land in an unconditioned `:root` rule, in a `theme` stylesheet made first.
 
-use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
 use sheet_jsx::{Expr, Value};
@@ -123,8 +122,8 @@ struct Rename<'a> {
 
 impl Rename<'_> {
     /// Whether one place declares both names, so the rename would lose a value.
-    fn clashes<K: Borrow<str> + Ord, V>(&self, declarations: &BTreeMap<K, V>) -> bool {
-        declarations.contains_key(self.old_key.as_str()) && declarations.contains_key(self.new_key.as_str())
+    fn clashes<V>(&self, declarations: &impl crate::key::PropertyMap<V>) -> bool {
+        declarations.get_prop(&self.old_key).is_some() && declarations.get_prop(&self.new_key).is_some()
     }
 
     fn patch(&self, declarations: &Props) -> BTreeMap<String, Option<String>> {

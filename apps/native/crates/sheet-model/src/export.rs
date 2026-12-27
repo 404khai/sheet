@@ -42,7 +42,7 @@ const TAILWIND_CDN: &str = "https://cdn.tailwindcss.com/3.4.17";
 
 use crate::html::VOID;
 
-fn write_escaped_declarations<K: AsRef<str>>(map: &std::collections::BTreeMap<K, String>, out: &mut String) {
+fn write_escaped_declarations(map: &Props, out: &mut String) {
     for (i, (k, v)) in map.iter().enumerate() {
         if i > 0 { out.push(';'); }
         escape_attr(k.as_ref(), out);
@@ -69,7 +69,7 @@ impl Placement {
                 ("width", "100%"), ("max-width", "none"), ("height", "100dvh"), ("max-height", "none"),
                 ("min-height", "min-content"), ("overflow", "visible"),
             ].into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
-            Self::Offset(x, y) => [("left".into(), frames::px(x)), ("top".into(), frames::px(y))].into(),
+            Self::Offset(x, y) => [("left", frames::px(x)), ("top", frames::px(y))].into_iter().map(|(k, v)| (k.into(), v)).collect(),
         }
     }
 

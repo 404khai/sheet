@@ -137,7 +137,7 @@ fn box_node(id: &str, parent: Option<&str>, order: f64, tag: &str, svg: bool) ->
     ElementNode {
         id: id.into(), parent_id: parent.map(str::to_owned), order,
         tag: tag.into(), namespace: if svg { Namespace::Svg } else { Namespace::Html },
-        attributes: BTreeMap::new(), styles: BTreeMap::new(),
+        attributes: Default::default(), styles: Default::default(),
     }
 }
 

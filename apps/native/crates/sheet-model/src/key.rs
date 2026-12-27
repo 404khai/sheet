@@ -146,5 +146,279 @@ impl<'de> Deserialize<'de> for Key {
     }
 }
 
-/// Element attributes, element styles and rule declarations: interned names to values.
-pub type Props<V = String> = std::collections::BTreeMap<Key, V>;
+/// Element attributes, element styles and rule declarations: interned names to values, in the
+/// order they were written. CSS declarations are order-sensitive — a later shorthand
+/// (`margin:0`) overrides an earlier longhand (`margin-left:10px`) — so this keeps insertion
+/// order instead of sorting names. It still serializes as one JSON object, keys in that order.
+#[derive(Clone)]
+pub struct Props<V = String> {
+    entries: Vec<(Key, V)>,
+}
+
+impl<V> Default for Props<V> {
+    fn default() -> Self {
+        Props { entries: Vec::new() }
+    }
+}
+
+impl<V> Props<V> {
+    pub fn new() -> Self {
+        Props::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn position<Q: AsRef<str> + ?Sized>(&self, key: &Q) -> Option<usize> {
+        let key = key.as_ref();
+        self.entries.iter().position(|(name, _)| name.as_str() == key)
+    }
+
+    pub fn get<Q: AsRef<str> + ?Sized>(&self, key: &Q) -> Option<&V> {
+        self.position(key).map(|i| &self.entries[i].1)
+    }
+
+    pub fn get_mut<Q: AsRef<str> + ?Sized>(&mut self, key: &Q) -> Option<&mut V> {
+        let i = self.position(key)?;
+        Some(&mut self.entries[i].1)
+    }
+
+    pub fn contains_key<Q: AsRef<str> + ?Sized>(&self, key: &Q) -> bool {
+        self.position(key).is_some()
+    }
+
+    /// Replaces `key`'s value where it already sits, or appends it, so first-seen order holds.
+    pub fn insert(&mut self, key: Key, value: V) -> Option<V> {
+        if let Some(i) = self.position(key.as_str()) {
+            return Some(std::mem::replace(&mut self.entries[i].1, value));
+        }
+        self.entries.push((key, value));
+        None
+    }
+
+    pub fn remove<Q: AsRef<str> + ?Sized>(&mut self, key: &Q) -> Option<V> {
+        let i = self.position(key)?;
+        Some(self.entries.remove(i).1)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&Key, &V)> {
+        self.entries.iter().map(|(k, v)| (k, v))
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&Key, &mut V)> {
+        self.entries.iter_mut().map(|(k, v)| (&*k, v))
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &Key> {
+        self.entries.iter().map(|(k, _)| k)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.entries.iter().map(|(_, v)| v)
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.entries.iter_mut().map(|(_, v)| v)
+    }
+
+    pub fn retain<F: FnMut(&Key, &mut V) -> bool>(&mut self, mut f: F) {
+        self.entries.retain_mut(|(k, v)| f(k, v));
+    }
+
+    pub fn entry(&mut self, key: Key) -> Entry<'_, V> {
+        match self.position(key.as_str()) {
+            Some(i) => Entry::Occupied(&mut self.entries[i].1),
+            None => Entry::Vacant(self, key),
+        }
+    }
+}
+
+/// One property looked up for insertion; the vacant arm appends at the end.
+pub enum Entry<'a, V> {
+    Occupied(&'a mut V),
+    Vacant(&'a mut Props<V>, Key),
+}
+
+impl<'a, V> Entry<'a, V> {
+    pub fn or_insert(self, value: V) -> &'a mut V {
+        self.or_insert_with(|| value)
+    }
+
+    pub fn or_insert_with<F: FnOnce() -> V>(self, make: F) -> &'a mut V {
+        match self {
+            Entry::Occupied(value) => value,
+            Entry::Vacant(props, key) => {
+                props.entries.push((key, make()));
+                &mut props.entries.last_mut().expect("just pushed").1
+            }
+        }
+    }
+}
+
+impl<V: PartialEq> PartialEq for Props<V> {
+    /// Same names and values, whatever order they were written in.
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().all(|(k, v)| other.get(k.as_str()) == Some(v))
+    }
+}
+
+impl<V: Eq> Eq for Props<V> {}
+
+impl<V: fmt::Debug> fmt::Debug for Props<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+impl<Q: AsRef<str> + ?Sized, V> std::ops::Index<&Q> for Props<V> {
+    type Output = V;
+    fn index(&self, key: &Q) -> &V {
+        self.get(key).expect("no entry found for key")
+    }
+}
+
+pub struct IntoIter<V> {
+    entries: std::vec::IntoIter<(Key, V)>,
+}
+
+impl<V> Iterator for IntoIter<V> {
+    type Item = (Key, V);
+    fn next(&mut self) -> Option<(Key, V)> {
+        self.entries.next()
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.entries.size_hint()
+    }
+}
+
+impl<V> IntoIterator for Props<V> {
+    type Item = (Key, V);
+    type IntoIter = IntoIter<V>;
+    fn into_iter(self) -> IntoIter<V> {
+        IntoIter { entries: self.entries.into_iter() }
+    }
+}
+
+impl<'a, V> IntoIterator for &'a Props<V> {
+    type Item = (&'a Key, &'a V);
+    type IntoIter = std::iter::Map<std::slice::Iter<'a, (Key, V)>, fn(&'a (Key, V)) -> (&'a Key, &'a V)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter().map(|(k, v)| (k, v))
+    }
+}
+
+impl<'a, V> IntoIterator for &'a mut Props<V> {
+    type Item = (&'a Key, &'a mut V);
+    type IntoIter = std::iter::Map<std::slice::IterMut<'a, (Key, V)>, fn(&'a mut (Key, V)) -> (&'a Key, &'a mut V)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter_mut().map(|(k, v)| (&*k, v))
+    }
+}
+
+impl<V> Extend<(Key, V)> for Props<V> {
+    fn extend<T: IntoIterator<Item = (Key, V)>>(&mut self, iter: T) {
+        for (key, value) in iter {
+            self.insert(key, value);
+        }
+    }
+}
+
+impl<V> FromIterator<(Key, V)> for Props<V> {
+    fn from_iter<T: IntoIterator<Item = (Key, V)>>(iter: T) -> Self {
+        let mut out = Props::new();
+        out.extend(iter);
+        out
+    }
+}
+
+impl<V, const N: usize> From<[(Key, V); N]> for Props<V> {
+    fn from(items: [(Key, V); N]) -> Self {
+        items.into_iter().collect()
+    }
+}
+
+impl<V: Serialize> Serialize for Props<V> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.entries.len()))?;
+        for (key, value) in &self.entries {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de, V: Deserialize<'de>> Deserialize<'de> for Props<V> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PropsVisitor<V>(std::marker::PhantomData<V>);
+        impl<'de, V: Deserialize<'de>> serde::de::Visitor<'de> for PropsVisitor<V> {
+            type Value = Props<V>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a map of names to values")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Props<V>, A::Error> {
+                let mut out = Props::new();
+                while let Some((key, value)) = map.next_entry::<Key, V>()? {
+                    out.insert(key, value);
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_map(PropsVisitor(std::marker::PhantomData))
+    }
+}
+
+/// Property maps read and written by name: [`Props`] and the plain `BTreeMap` patches that
+/// transactions carry between documents.
+pub trait PropertyMap<V> {
+    fn names(&self) -> Vec<String>;
+    fn get_prop(&self, name: &str) -> Option<&V>;
+    fn get_prop_mut(&mut self, name: &str) -> Option<&mut V>;
+    fn insert_prop(&mut self, name: String, value: V) -> Option<V>;
+    fn remove_prop(&mut self, name: &str) -> Option<V>;
+}
+
+impl<V> PropertyMap<V> for Props<V> {
+    fn names(&self) -> Vec<String> {
+        self.entries.iter().map(|(k, _)| k.as_str().to_owned()).collect()
+    }
+    fn get_prop(&self, name: &str) -> Option<&V> {
+        self.get(name)
+    }
+    fn get_prop_mut(&mut self, name: &str) -> Option<&mut V> {
+        self.get_mut(name)
+    }
+    fn insert_prop(&mut self, name: String, value: V) -> Option<V> {
+        self.insert(Key::new(&name), value)
+    }
+    fn remove_prop(&mut self, name: &str) -> Option<V> {
+        self.remove(name)
+    }
+}
+
+impl<K: Borrow<str> + Ord + From<String>, V> PropertyMap<V> for std::collections::BTreeMap<K, V> {
+    fn names(&self) -> Vec<String> {
+        self.keys().map(|k| k.borrow().to_owned()).collect()
+    }
+    fn get_prop(&self, name: &str) -> Option<&V> {
+        self.get(name)
+    }
+    fn get_prop_mut(&mut self, name: &str) -> Option<&mut V> {
+        self.get_mut(name)
+    }
+    fn insert_prop(&mut self, name: String, value: V) -> Option<V> {
+        self.insert(name.into(), value)
+    }
+    fn remove_prop(&mut self, name: &str) -> Option<V> {
+        self.remove(name)
+    }
+}

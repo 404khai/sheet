@@ -6793,7 +6793,7 @@ fn exported_css_writes_a_repeated_declaration_once_where_it_takes_effect() {
     ].into_iter().map(|s| (s.id.clone(), s)).collect();
     // The later copy stays, after `.x`. A changed value, a condition and keyframes are kept.
     assert_eq!(doc.to_css(), ":root{--gap:4px}@media (min-width:1px){p{color:red}}@keyframes in{from{opacity:0}}@keyframes in{from{opacity:0}}\
-        :root{--gap:8px;--ink:red}.x{color:blue}p{color:red}b{color:red}");
+        :root{--ink:red;--gap:8px}.x{color:blue}p{color:red}b{color:red}");
 }
 
 #[test]
@@ -7574,4 +7574,27 @@ fn a_picked_rule_outlives_its_layers_and_a_picked_deletion_stays() {
     let review = merge(&two, &kept, &removed, &BTreeMap::new()).expect("review");
     assert_eq!(padding(&review.document).as_deref(), Some("9px"));
     assert!(scoped_rules(&review.document, ".title").is_empty(), "{:?}", scoped_rules(&review.document, ".title"));
+}
+
+#[test]
+fn imported_declarations_keep_authored_order_through_json() {
+    let doc = Document::empty("d", "D", 0.);
+    let plan = doc
+        .import_html(
+            "<style>.m{margin-left:10px;margin:0}</style><div class='m' style='padding-left:4px;padding:0'></div>",
+            crate::html::Target::Append { parent: None },
+        )
+        .expect("markup");
+    let doc = doc.apply(&Transaction::new("d", plan.operations)).expect("apply").document;
+    let ordered = |doc: &Document| {
+        let rule = doc.stylesheets.values().flat_map(|s| s.rules.values()).next().expect("rule");
+        let element = doc.nodes.values().filter_map(Node::as_element).find(|e| !e.styles.is_empty()).expect("element");
+        let names = |props: &Props| props.keys().map(|k| k.to_string()).collect::<Vec<_>>();
+        (names(&rule.declarations), names(&element.styles))
+    };
+    let (rules, styles) = ordered(&doc);
+    assert_eq!(rules, ["margin-left", "margin"]);
+    assert_eq!(&styles[..2], ["padding-left", "padding"]);
+    let parsed = Document::parse(&doc.to_json()).expect("round trip");
+    assert_eq!(ordered(&parsed), (rules, styles));
 }

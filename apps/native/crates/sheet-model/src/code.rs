@@ -124,7 +124,7 @@ pub(crate) fn jsx_attr(name: &str, svg: bool) -> String {
     }
 }
 
-pub(crate) fn style_object<K: AsRef<str>>(styles: &BTreeMap<K, String>) -> String {
+pub(crate) fn style_object(styles: &crate::Props) -> String {
     let pairs: Vec<String> = styles
         .iter()
         .map(|(k, v)| {
