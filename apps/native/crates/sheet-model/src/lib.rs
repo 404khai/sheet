@@ -470,6 +470,10 @@ pub fn new_id(prefix: &str) -> String {
     #[cfg(target_arch = "wasm32")]
     use web_time::{SystemTime, UNIX_EPOCH};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+    #[cfg(test)]
+    if let Some(n) = tests::seeded() {
+        return format!("{prefix}_{n:016x}");
+    }
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let mixed = (nanos as u64) ^ (u64::from(process_salt()) << 32) ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15);

@@ -295,15 +295,16 @@ pub fn decode(raw: &str) -> Option<Vec<Interaction>> {
 /// Remap in-subtree targets when a duplicate or a component instance gets fresh ids.
 pub fn remap_element(
     element: &mut crate::ElementNode,
-    mut clone_id: impl FnMut(&str) -> Option<NodeId>,
+    clone_id: impl FnMut(&str) -> Option<NodeId>,
 ) {
-    let Some(mut list) = element
-        .attributes
-        .get(ATTRIBUTE)
-        .and_then(|raw| decode(raw))
-    else {
-        return;
-    };
+    if let Some(json) = element.attributes.get(ATTRIBUTE).and_then(|raw| remap(raw, clone_id)) {
+        element.attributes.insert(ATTRIBUTE.into(), json);
+    }
+}
+
+/// Encoded interactions with other targets, or `None` when they keep the ones they have.
+pub(crate) fn remap(raw: &str, mut clone_id: impl FnMut(&str) -> Option<NodeId>) -> Option<String> {
+    let mut list = decode(raw)?;
     let mut remapped = false;
     for item in &mut list {
         if let Some(target) = item.action.target_mut()
@@ -314,9 +315,7 @@ pub fn remap_element(
             remapped = true;
         }
     }
-    if remapped && let Ok(json) = serde_json::to_string(&list) {
-        element.attributes.insert(ATTRIBUTE.into(), json);
-    }
+    serde_json::to_string(&list).ok().filter(|_| remapped)
 }
 
 impl crate::Document {

@@ -8,7 +8,7 @@
 //! - Editing a template node replays onto every bound live node in the same transaction; live
 //!   nodes are recomputed from (template, override) so undo stays exact.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -654,36 +654,502 @@ impl Document {
         parts
     }
 
+    /// Component → the template layers each instance binds a copy of. What a slot or a populated
+    /// nested instance holds by default is copied once and never bound.
+    fn bound_parts(&self) -> HashMap<&str, HashSet<NodeId>> {
+        let index = self.index();
+        let populated: HashSet<&str> = self.instances.values().filter(|i| i.populated).map(|i| i.root_id.as_str()).collect();
+        let parts = |component: &Component| {
+            let slots: HashSet<&str> = component.slot_targets().collect();
+            let mut parts = HashSet::new();
+            let mut stack = component.template_root_ids.clone();
+            while let Some(id) = stack.pop() {
+                if !slots.contains(id.as_str()) && !populated.contains(id.as_str()) {
+                    stack.extend(index.children(&id).iter().cloned());
+                }
+                parts.insert(id);
+            }
+            parts
+        };
+        self.components.values().map(|component| (component.id.as_str(), parts(component))).collect()
+    }
+
+    /// Instances without a copy of some layer their template binds.
+    pub(crate) fn short_instances(&self) -> BTreeSet<String> {
+        if self.instances.is_empty() {
+            return BTreeSet::new();
+        }
+        let parts = self.bound_parts();
+        let templates = self.template_members();
+        let short = |inst: &&Instance| {
+            let bound: HashSet<&str> = inst.bindings.values().map(String::as_str).collect();
+            (inst.populated || !templates.contains(&inst.root_id))
+                && parts.get(inst.component_id.as_str()).is_some_and(|parts| parts.iter().any(|part| !bound.contains(part.as_str())))
+        };
+        self.instances.values().filter(short).map(|inst| inst.id.clone()).collect()
+    }
+
+    /// The override that gives a copy the look layer `live` of instance `id` has here, were it
+    /// bound as in `bindings`. `like` is the one it had while it was. The outer `None` is a look no
+    /// override can give; the inner one, the look every copy has.
+    pub(crate) fn look_as_override(&self, id: &str, bindings: &BTreeMap<NodeId, NodeId>, live: &str, like: Option<&Override>) -> Option<Option<Override>> {
+        // A nested instance's root follows its own component, and a detached one is no copy. The
+        // template can have a plain layer there by now, which `drop_replaced` sees to.
+        let (component, template) = (|root: &str| self.instance_rooted_at(root).map(|inst| inst.component_id.as_str()), bindings.get(live)?);
+        match (component(live), component(template)) {
+            _ if !self.alike(live, template) => return None,
+            (Some(_), _) => return Some(None),
+            (None, Some(_)) => return None,
+            (None, None) => {}
+        }
+        let mut inst = self.instances.get(id)?.clone();
+        inst.bindings = bindings.iter().filter(|(live, _)| self.nodes.contains_key(live)).map(|(live, template)| (live.clone(), template.clone())).collect();
+        let mut render = |look: Option<&Override>| {
+            inst.overrides.remove(live);
+            inst.overrides.extend(look.map(|look| (live.to_owned(), look.clone())));
+            self.render_live(&inst, live).ok().flatten()
+        };
+        let node = self.nodes.get(live)?;
+        if like.is_some() && render(like).as_ref() == Some(node) {
+            return Some(like.cloned());
+        }
+        match (render(None)?, node) {
+            (plain, node) if plain == *node => Some(None),
+            (Node::Text(_), Node::Text(text)) => Some(Some(Override::Text { text: text.text.clone() })),
+            (Node::Element(plain), Node::Element(node)) if plain.tag == node.tag && plain.namespace == node.namespace => {
+                let (attributes, properties) = (changes(&plain.attributes, &node.attributes), changes(&plain.styles, &node.styles));
+                Some(Some(if attributes.is_empty() && !matches!(like, Some(Override::Attributes { .. })) {
+                    Override::CustomProperties { properties }
+                } else {
+                    Override::Attributes { attributes, properties }
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether both are text, or neither is.
+    fn alike(&self, a: &str, b: &str) -> bool {
+        self.nodes.get(a).zip(self.nodes.get(b)).is_some_and(|(a, b)| a.as_element().is_some() == b.as_element().is_some())
+    }
+
+    /// Gives layers and instance records other ids, wherever this names them.
+    pub(crate) fn rename_layers(&mut self, layers: &HashMap<NodeId, NodeId>, records: &HashMap<String, String>) {
+        fn new(names: &HashMap<String, String>, id: String) -> String {
+            names.get(&id).cloned().unwrap_or(id)
+        }
+        let target = |id: &str| layers.get(id).cloned();
+        let mut renamed: Vec<Node> = layers.keys().filter_map(|id| self.nodes.remove(id)).collect();
+        for node in &mut renamed {
+            node.set_id(layers[node.id()].clone());
+        }
+        for node in renamed {
+            self.nodes.insert(node.id().to_owned(), node);
+        }
+        let refers = |node: &Node| node.parent_id().is_some_and(|frame| layers.contains_key(frame))
+            || node.as_element().is_some_and(|element| element.attributes.contains_key(crate::interactions::ATTRIBUTE));
+        for id in self.nodes.iter().filter(|(_, node)| refers(node)).map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+            let Some(node) = self.nodes.get_mut(&id) else { continue };
+            if let Some(frame) = node.parent_id().and_then(target) {
+                node.set_place(Some(frame), node.order());
+            }
+            if let Node::Element(element) = node {
+                crate::interactions::remap_element(element, target);
+            }
+        }
+        for mut inst in std::mem::take(&mut self.instances).into_values() {
+            inst.id = new(records, inst.id);
+            inst.root_id = new(layers, inst.root_id);
+            inst.bindings = inst.bindings.into_iter().map(|(live, template)| (new(layers, live), new(layers, template))).collect();
+            for look in inst.overrides.values_mut() {
+                if let Override::Attributes { attributes, .. } = look
+                    && let Some(Some(raw)) = attributes.get_mut(crate::interactions::ATTRIBUTE)
+                    && let Some(json) = crate::interactions::remap(raw, target)
+                {
+                    *raw = json;
+                }
+            }
+            inst.overrides = inst.overrides.into_iter().map(|(live, look)| (new(layers, live), look)).collect();
+            self.instances.insert(inst.id.clone(), inst);
+        }
+        for prop in self.components.values_mut().flat_map(|component| &mut component.props) {
+            let target = match &mut prop.kind {
+                PropKind::Text { target } | PropKind::Attribute { target, .. } | PropKind::Slot { target } | PropKind::Boolean { target: Some(target), .. } => target,
+                _ => continue,
+            };
+            *target = new(layers, std::mem::take(target));
+        }
+        let states = std::mem::take(&mut self.metadata.layer_states);
+        self.metadata.layer_states = states.into_iter().map(|(id, state)| (new(layers, id), state)).collect();
+    }
+
+    /// Puts every instance back in step with its template, after a merge of `versions`, the base
+    /// first, took parts of both from any. The copies in `slotted`, each with its instance, were in
+    /// a slot on a side, and there in a place of their own. An instance that already lacked some
+    /// layers on a side is in `as_they_were`, and stays so.
+    pub(crate) fn follow_templates(&mut self, versions: [&Document; 3], slotted: &BTreeMap<NodeId, String>, as_they_were: &BTreeSet<String>) -> Result<(), String> {
+        let nesting = self.nesting();
+        let mut nested = nesting.iter().flat_map(|(outer, inner)| inner.iter().map(move |inner| (outer, inner)));
+        if let Some((outer, inner)) = nested.find(|(outer, inner)| reaches(&nesting, inner, outer)) {
+            let name = |id: &str| self.components.get(id).map_or(id.to_owned(), |c| c.name.clone());
+            return Err(format!("“{}” and “{}” would end up inside each other. Take one of them out of the other on Main or on the branch, then compare again.", name(outer), name(inner)));
+        }
+        // One that a side took out of the instance altogether is not coming back.
+        let copies = self.instances.iter().flat_map(|(id, inst)| inst.bindings.keys().map(move |live| (id, live)));
+        let left = copies.filter(|(id, live)| self.nodes.contains_key(live) && !self.is_inside(id, live));
+        self.free_copies(left.map(|(id, live)| (id.clone(), live.clone())).collect())?;
+        // A layer lifted out of a slot in a template has copies again, and one that took the place of
+        // a copy can turn out not to be what the template has.
+        for _ in 0..2 {
+            self.rebind_copies(versions, self.short_instances().difference(as_they_were));
+            self.lift_guests([versions[1], versions[2]]);
+            self.drop_replaced(versions)?;
+            self.lift_guests([versions[1], versions[2]]);
+        }
+        self.fill_short_instances(as_they_were.clone())?;
+        self.place_copies(slotted)
+    }
+
+    /// The layers instances have as copies.
+    fn copies(&self) -> HashSet<&str> {
+        self.instances.values().flat_map(|inst| inst.bindings.keys().filter(|live| **live != inst.root_id)).map(String::as_str).collect()
+    }
+
+    /// The layers that hold what a template says and nothing else.
+    pub(crate) fn closed_layers(&self) -> HashSet<NodeId> {
+        let (copies, mut closed) = (self.copies(), self.bound_index().into_keys().collect::<HashSet<_>>());
+        for slot in self.live_slots() {
+            closed.remove(&slot);
+        }
+        // What a nested instance holds is up to its own component, even if the one around has a slot
+        // there. In a template it holds nothing.
+        let templates = self.template_members();
+        for inst in self.instances.values() {
+            let empty = !inst.populated && templates.contains(&inst.root_id);
+            let root = inst.bindings.get(&inst.root_id);
+            let slot = self.components.get(&inst.component_id).is_some_and(|c| c.slot_targets().any(|slot| root.is_some_and(|root| root == slot)));
+            if empty || !slot && copies.contains(inst.root_id.as_str()) {
+                closed.insert(inst.root_id.clone());
+            }
+        }
+        closed
+    }
+
+    /// Puts a layer of nobody's template that ended up inside an instance next to it: a side had
+    /// detached the instance, or had put a plain layer in the place of one. What a slot held stays
+    /// where it is when the slot goes, as in the engine.
+    fn lift_guests(&mut self, sides: [&Document; 2]) {
+        let (closed, copies) = (self.closed_layers(), self.copies());
+        let sides = sides.map(|doc| (doc, doc.copies()));
+        let guest = |id: &str, at: &str| {
+            let own = |doc: &Document, copies: &HashSet<&str>| !copies.contains(id)
+                && doc.nodes.get(id).is_some_and(|node| node.parent_id() == Some(at))
+                && std::iter::successors(Some(at), |at| doc.nodes.get(at)?.parent_id()).any(|at| doc.is_bound(at));
+            !copies.contains(id) && !sides.iter().any(|(doc, copies)| own(doc, copies) && doc.instance_rooted_at(at).is_some() == self.instance_rooted_at(at).is_some())
+        };
+        let inside = self.nodes.iter().filter_map(|(id, node)| Some((id, node.parent_id().filter(|at| closed.contains(*at))?)));
+        let guests = inside.filter(|(id, at)| guest(id, at)).map(|(id, _)| id.clone()).collect();
+        self.lift(guests, &closed);
+    }
+
+    /// Moves `guests` out of the layers in `closed`, to right after the outermost one they are in.
+    pub(crate) fn lift(&mut self, guests: Vec<NodeId>, closed: &HashSet<NodeId>) {
+        // By that layer, with the way in, so they keep their order.
+        let mut lifted: BTreeMap<NodeId, Vec<(Vec<f64>, NodeId)>> = BTreeMap::new();
+        for id in guests {
+            let way: Vec<&Node> = std::iter::successors(self.nodes.get(&id), |node| self.nodes.get(node.parent_id().filter(|at| closed.contains(*at))?)).collect();
+            if let [_, .., outer] = way[..] {
+                lifted.entry(outer.id().to_owned()).or_default().push((way.iter().rev().map(|node| node.order()).collect(), id));
+            }
+        }
+        for (outer, mut guests) in lifted {
+            let Some(outer) = self.nodes.get(&outer) else { continue };
+            let (frame, order) = (outer.parent_id().map(str::to_owned), outer.order());
+            let next = self.nodes.values().filter(|node| node.parent_id() == frame.as_deref()).map(Node::order).filter(|next| *next > order).min_by(f64::total_cmp);
+            let step = next.map_or(1.0, |next| (next - order) / (guests.len() + 1) as f64);
+            guests.sort_by(|(a, x), (b, y)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal).then(x.cmp(y)));
+            for (nth, (_, id)) in guests.into_iter().enumerate() {
+                if let Some(node) = self.nodes.get_mut(&id) {
+                    node.set_place(frame.clone(), order + step * (nth + 1) as f64);
+                }
+            }
+        }
+    }
+
+    /// Makes copies an instance or a plain layer, whichever their template layer is, and takes out
+    /// what they hold of the other: one side put one in the place of the other under the same id.
+    fn drop_replaced(&mut self, versions: [&Document; 3]) -> Result<(), String> {
+        fn rooted(doc: &Document) -> HashMap<&str, &Instance> {
+            doc.instances.values().map(|inst| (inst.root_id.as_str(), inst)).collect()
+        }
+        let (parts, index, now, was) = (self.bound_parts(), self.index(), rooted(self), versions.map(rooted));
+        let (mut records, mut gone, mut remade, mut freed) = (Vec::new(), HashSet::new(), Vec::new(), Vec::new());
+        for inst in self.instances.values() {
+            let Some(parts) = parts.get(inst.component_id.as_str()) else { continue };
+            let copies = || inst.bindings.iter().filter(|(live, template)| **live != inst.root_id && parts.contains(*template));
+            let component = |id: &str| now.get(id).map(|inst| inst.component_id.as_str());
+            // The two sides can each have an instance there, of another component. One is the copy.
+            let mut copy: HashMap<&str, &str> = HashMap::new();
+            for (live, template) in copies() {
+                let fits = |live: &str| component(live) == component(template);
+                copy.entry(template).and_modify(|copy| if !fits(copy) && fits(live) { *copy = live }).or_insert(live);
+            }
+            for (live, template) in copies() {
+                let [own, made] = [live, template].map(|id| now.get(id.as_str()).copied());
+                let twin = copy[template.as_str()] != live;
+                if !twin && own.is_some() && component(live) == component(template) {
+                    continue;
+                }
+                if own.is_some_and(|own| !own.overrides.is_empty() || !own.props.is_empty()) {
+                    // Someone chose to keep what was set in it, so it is a layer of its own.
+                    freed.push((inst.id.clone(), live.clone()));
+                    continue;
+                }
+                if twin || own.is_some() && made.is_some() || made.is_some_and(|made| made.populated) {
+                    gone.insert(live.clone());
+                    gone.extend(self.descendants(&index, live));
+                    continue;
+                }
+                // What a side took apart is the instance's own, and so is what it had in a slot there.
+                let apart = |part: &str| versions.iter().zip(&was).skip(1)
+                    .any(|(doc, was)| doc.nodes.contains_key(part) && was.get(live.as_str()).is_none_or(|nested| !nested.bindings.contains_key(part)));
+                records.extend(own.map(|own| own.id.clone()));
+                remade.extend(made.map(|made| (live.clone(), made.clone())));
+                for part in was.iter().filter_map(|was| was.get(live.as_str())).flat_map(|nested| nested.bindings.keys()) {
+                    if part != live && !apart(part) && std::iter::successors(Some(part.as_str()), |at| self.nodes.get(at)?.parent_id()).any(|at| at == live) {
+                        gone.insert(part.clone());
+                        gone.extend(self.descendants(&index, part));
+                    }
+                }
+            }
+        }
+        for (id, live) in &freed {
+            if let Some(inst) = self.instances.get_mut(id) { inst.bindings.remove(live); }
+        }
+        // A layer both sides have is only in there because one moved it into a slot, so it stays.
+        let copies = self.copies();
+        let shared: HashSet<NodeId> = gone.iter().filter(|id| !copies.contains(id.as_str()) && versions[1..].iter().all(|side| side.nodes.contains_key(id))).cloned().collect();
+        let inside = |id: &str| std::iter::successors(self.nodes.get(id), |node| self.nodes.get(node.parent_id()?)).skip(1).any(|at| shared.contains(at.id()));
+        let mut kept: Vec<NodeId> = shared.iter().filter(|id| !inside(id)).cloned().collect();
+        for id in &kept {
+            gone.remove(id);
+            for id in self.descendants(&index, id) {
+                gone.remove(&id);
+            }
+        }
+        kept.extend(freed.into_iter().map(|(_, live)| live));
+        self.lift(kept, &self.closed_layers().union(&gone).cloned().collect());
+        for id in records {
+            self.instances.remove(&id);
+        }
+        for id in &gone {
+            self.nodes.remove(id);
+        }
+        prune_records(self, &gone);
+        for (live, made) in remade {
+            if self.nodes.contains_key(&live) {
+                expand_nested(self, &made, &live, &mut HashSet::new(), 1)?;
+            }
+        }
+        // The root of a nested instance has its override in the nested record.
+        let nested: HashMap<NodeId, String> = self.instances.values().map(|inst| (inst.root_id.clone(), inst.id.clone())).collect();
+        let mut looks = Vec::new();
+        for inst in self.instances.values_mut() {
+            let outer = inst.overrides.keys().filter(|live| **live != inst.root_id && nested.contains_key(*live)).cloned().collect::<Vec<_>>();
+            looks.extend(outer.into_iter().filter_map(|live| inst.overrides.remove_entry(&live)));
+        }
+        for (live, look) in looks {
+            if let Some(inst) = self.instances.get_mut(&nested[&live]) {
+                inst.overrides.entry(live).or_insert(look);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether layer `live` is in instance `id`.
+    pub(crate) fn is_inside(&self, id: &str, live: &str) -> bool {
+        let root = self.instances.get(id).map(|inst| inst.root_id.as_str());
+        std::iter::successors(Some(live), |at| self.nodes.get(at)?.parent_id()).any(|at| Some(at) == root)
+    }
+
+    /// Makes the layers the instances `short` of copies had as copies in any of `versions` copies
+    /// again where their template binds one now. How such a layer looks by now is its override.
+    fn rebind_copies<'a>(&mut self, versions: [&Document; 3], short: impl Iterator<Item = &'a String>) {
+        let parts = self.bound_parts();
+        let mut rebound = Vec::new();
+        for id in short {
+            let Some(inst) = self.instances.get(id) else { continue };
+            let Some(parts) = parts.get(inst.component_id.as_str()) else { continue };
+            let mut bindings = inst.bindings.clone();
+            let mut bound: HashSet<&str> = inst.bindings.values().map(String::as_str).collect();
+            // What a slot held by default was never bound, but `fill_instance` names it alike.
+            let had = versions.iter().filter_map(|doc| doc.instances.get(id)).flat_map(|was| was.bindings.iter().map(|(live, template)| (live.clone(), template)));
+            let named = parts.iter().map(|template| (format!("{}-{template}", inst.root_id), template));
+            for (live, template) in had.chain(named).collect::<Vec<_>>() {
+                if let Some(template) = parts.get(template)
+                    && !bindings.contains_key(&live)
+                    && self.is_inside(id, &live)
+                    && bound.insert(template)
+                {
+                    bindings.insert(live, template.clone());
+                }
+            }
+            for (live, template) in bindings.iter().filter(|(live, _)| !inst.bindings.contains_key(*live)) {
+                // A nested instance a side took apart holds layers of the instance's own.
+                let mut parts = versions.iter().filter_map(|doc| doc.instance_rooted_at(live)).flat_map(|was| was.bindings.keys()).filter(|part| *part != live);
+                if self.instance_rooted_at(live).is_none() && parts.any(|part| self.nodes.contains_key(part)) {
+                    continue;
+                }
+                let like = versions.iter().rev().find_map(|doc| doc.instances.get(id)?.overrides.get(live));
+                if let Some(look) = self.look_as_override(id, &bindings, live, like) {
+                    rebound.push((id.clone(), live.clone(), template.clone(), look));
+                }
+            }
+        }
+        for (id, live, template, look) in rebound {
+            let Some(inst) = self.instances.get_mut(&id) else { continue };
+            inst.overrides.extend(look.map(|look| (live.clone(), look)));
+            inst.bindings.insert(live, template);
+        }
+    }
+
+    /// Copies in the template layers an instance never had, but not for those in `done`.
+    fn fill_short_instances(&mut self, mut done: BTreeSet<String>) -> Result<(), String> {
+        loop {
+            let mut short = self.short_instances();
+            short.retain(|id| !done.contains(id));
+            if short.is_empty() {
+                return Ok(());
+            }
+            for id in short {
+                let Some(mut inst) = self.instances.get(&id).cloned() else { continue };
+                let component = self.components.get(&inst.component_id).cloned().ok_or("The component is missing. Reload the design.")?;
+                fill_instance(self, &component, &inst.root_id, &mut inst.bindings, &mut HashSet::new(), 1)?;
+                self.instances.insert(id.clone(), inst);
+                done.insert(id);
+            }
+        }
+    }
+
+    /// Moves every copy to where its template layer is. One whose template layer is in a slot by
+    /// now is the instance's own layer, and stays where a side put it, if that can still hold it.
+    fn place_copies(&mut self, slotted: &BTreeMap<NodeId, String>) -> Result<(), String> {
+        let parts = self.bound_parts();
+        let (mut places, mut freed) = (Vec::new(), Vec::new());
+        for inst in self.instances.values() {
+            let copies: HashMap<&str, &NodeId> = inst.bindings.iter().map(|(live, template)| (template.as_str(), live)).collect();
+            for (live, template) in inst.bindings.iter().filter(|(live, _)| **live != inst.root_id) {
+                let (Some(node), Some(source)) = (self.nodes.get(live), self.nodes.get(template)) else { continue };
+                let own = parts.get(inst.component_id.as_str()).is_some_and(|parts| !parts.contains(template));
+                if own {
+                    freed.push((inst.id.clone(), live.clone()));
+                }
+                // An instance has no copy of a frame that is new in its slot, and the one it has of
+                // another can be a nested instance there by now.
+                let mut frames = std::iter::successors(source.parent_id(), |at| self.nodes.get(at)?.parent_id()).filter_map(|at| copies.get(at)).map(|frame| (*frame).clone());
+                let frames: Vec<NodeId> = if own { frames.collect() } else { frames.next().into_iter().collect() };
+                if own || frames.first().is_some_and(|frame| node.parent_id() != Some(frame) || node.order() != source.order()) {
+                    places.push((live.clone(), frames, source.order(), own));
+                }
+            }
+        }
+        self.free_copies(freed)?;
+        let closed = self.closed_layers();
+        let holds = |at: &str| !closed.contains(at);
+        let mut put = Vec::new();
+        for (live, frames, order, own) in places {
+            let Some(node) = self.nodes.get_mut(&live) else { continue };
+            let Some(frame) = frames.into_iter().find(|frame| !own || holds(frame)) else { continue };
+            if let Some(at) = node.parent_id().filter(|at| own && slotted.contains_key(&live) && holds(at)) {
+                put.push((live.clone(), at.to_owned(), node.order()));
+            }
+            node.set_place(Some(frame), order);
+        }
+        for (live, frame, order) in put {
+            // The template can have moved the frame a side put one in into that one. Then the two swap.
+            let way = |at: &&str| self.nodes.get(at).and_then(Node::parent_id);
+            let under = std::iter::successors(Some(frame.as_str()), way).find(|at| way(at) == Some(live.as_str())).map(str::to_owned);
+            let Some((outer, at)) = self.nodes.get(&live).map(|node| (node.parent_id().map(str::to_owned), node.order())) else { continue };
+            if let Some(node) = under.and_then(|under| self.nodes.get_mut(&under)) {
+                node.set_place(outer, at);
+            }
+            if let Some(node) = self.nodes.get_mut(&live) {
+                node.set_place(Some(frame), order);
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes copies, by instance, layers of the instance's own. Each keeps the look and the
+    /// settings it had as a copy.
+    pub(crate) fn free_copies(&mut self, freed: Vec<(String, NodeId)>) -> Result<(), String> {
+        let (mut looks, mut settings) = (Vec::new(), Vec::new());
+        for (id, live) in &freed {
+            let Some(inst) = self.instances.get(id) else { continue };
+            match self.instance_rooted_at(live).cloned() {
+                Some(mut nested) => {
+                    // One that was a plain layer on a side has its override in the instance around it.
+                    if let Some(look) = inst.overrides.get(live) {
+                        nested.overrides.entry(live.clone()).or_insert_with(|| look.clone());
+                    }
+                    settings.push(self.resolved_instance(&nested)?.into_owned());
+                }
+                None => looks.extend(self.render_live(inst, live)?),
+            }
+        }
+        for node in looks {
+            self.nodes.insert(node.id().to_owned(), node);
+        }
+        for nested in settings {
+            self.instances.insert(nested.id.clone(), nested);
+        }
+        for (id, live) in freed {
+            unbind(self, &id, &HashSet::from([live]));
+        }
+        Ok(())
+    }
+
     /// Records rooted inside `component`'s template: nested placeholders.
     fn nested_records_of(&self, component: &str) -> Vec<Instance> {
         self.instances.values().filter(|i| self.template_owner(&i.root_id).as_deref() == Some(component)).cloned().collect()
     }
 
-    /// Whether putting an instance of `to` inside `from`'s template would make a cycle.
-    pub fn creates_cycle(&self, from: &str, to: &str) -> bool {
-        if from == to {
-            return true;
-        }
-        // Edges: component X → C when an instance of C sits inside X's template.
-        let mut edges: HashMap<String, Vec<String>> = HashMap::new();
+    /// Component X → C when an instance of C sits inside X's template.
+    fn nesting(&self) -> BTreeMap<String, Vec<String>> {
+        let mut edges: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for inst in self.instances.values() {
             if let Some(owner) = self.template_owner(&inst.root_id) {
                 edges.entry(owner).or_default().push(inst.component_id.clone());
             }
         }
-        // Would `to` reach `from`?
-        let mut stack = vec![to.to_owned()];
-        let mut seen = HashSet::new();
-        while let Some(c) = stack.pop() {
-            if c == from {
-                return true;
-            }
-            if seen.insert(c.clone()) {
-                stack.extend(edges.get(&c).cloned().unwrap_or_default());
-            }
-        }
-        false
+        edges
     }
+
+    /// Whether putting an instance of `to` inside `from`'s template would make a cycle.
+    pub fn creates_cycle(&self, from: &str, to: &str) -> bool {
+        from == to || reaches(&self.nesting(), to, from)
+    }
+}
+
+/// What to set, and to clear, to get from `from` to `to`.
+pub(crate) fn changes(from: &crate::Props, to: &crate::Props) -> BTreeMap<String, Option<String>> {
+    from.keys().chain(to.keys()).filter(|key| from.get(key.as_str()) != to.get(key.as_str()))
+        .map(|key| (key.to_string(), to.get(key.as_str()).cloned())).collect()
+}
+
+/// Whether `from`'s template holds `to`, itself or through the components it holds.
+fn reaches(nesting: &BTreeMap<String, Vec<String>>, from: &str, to: &str) -> bool {
+    let mut stack = vec![from];
+    let mut seen = HashSet::new();
+    while let Some(c) = stack.pop() {
+        if c == to {
+            return true;
+        }
+        if seen.insert(c) {
+            stack.extend(nesting.get(c).into_iter().flatten().map(String::as_str));
+        }
+    }
+    false
 }
 
 /// A live node recomputed from its template, the prop effects on it, and its override.
@@ -752,7 +1218,7 @@ fn record_id(doc: &Document, root: &str) -> String {
 }
 
 /// `id`, or the first of `id-2`, `id-3`, … that isn't taken.
-fn free(id: String, taken: impl Fn(&str) -> bool) -> String {
+pub(crate) fn free(id: String, taken: impl Fn(&str) -> bool) -> String {
     if !taken(&id) { return id; }
     let mut n = 2;
     loop {
@@ -763,7 +1229,8 @@ fn free(id: String, taken: impl Fn(&str) -> bool) -> String {
 }
 
 /// Fills live root `live_root` with `component`'s template content, cloning the template's
-/// descendants beneath it and expanding nested placeholders. Extends `bindings`.
+/// descendants beneath it and expanding nested placeholders. Extends `bindings`, and copies only
+/// what they do not have yet.
 pub(crate) fn fill_instance(doc: &mut Document, component: &Component, live_root: &str, bindings: &mut BTreeMap<NodeId, NodeId>, changed: &mut HashSet<NodeId>, depth: usize) -> Result<(), String> {
     if depth > MAX_NESTING {
         return Err("components nest deeper than 32 levels".into());
@@ -773,19 +1240,28 @@ pub(crate) fn fill_instance(doc: &mut Document, component: &Component, live_root
         return Err(format!("an instance of component {} cannot be built: its template root is missing", component.id));
     };
     doc.nodes.insert(live_root.to_owned(), Node::Element(ElementNode { tag: t.tag.clone(), attributes: t.attributes.clone(), styles: t.styles.clone(), ..l }));
+    let mut fresh: HashSet<NodeId> = bindings.is_empty().then(|| live_root.to_owned()).into_iter().collect();
     bindings.insert(live_root.to_owned(), t.id.clone());
     changed.insert(live_root.to_owned());
     let slots: HashSet<String> = component.slot_targets().map(str::to_owned).collect();
     let nested = doc.nested_records_of(&component.id);
     let populated: HashSet<_> = nested.iter().filter(|i| i.populated).map(|i| i.root_id.as_str()).collect();
     let index = doc.index();
-    let mut clone_map: HashMap<NodeId, NodeId> = HashMap::from([(t.id.clone(), live_root.to_owned())]);
+    let mut clone_map: HashMap<NodeId, NodeId> = bindings.iter().map(|(live, template)| (template.clone(), live.clone())).collect();
     // (template parent, live parent, whether the copies are a slot's default content).
     let mut stack = vec![(t.id.clone(), live_root.to_owned(), false)];
     while let Some((tp, lp, in_slot)) = stack.pop() {
         let unbound = in_slot || slots.contains(&tp) || populated.contains(tp.as_str());
+        // A slot that was there already holds the instance's own layers.
+        if unbound && !fresh.contains(&lp) {
+            continue;
+        }
         for child_id in index.children(&tp) {
             let child = doc.nodes[child_id].clone();
+            if let Some(live) = clone_map.get(child_id) {
+                stack.push((child_id.clone(), live.clone(), false));
+                continue;
+            }
             if doc.nodes.len() >= crate::MAX_NODES {
                 return Err(format!("The component expansion would exceed {} layers", crate::MAX_NODES));
             }
@@ -800,19 +1276,20 @@ pub(crate) fn fill_instance(doc: &mut Document, component: &Component, live_root
                 bindings.insert(new_id.clone(), child.id().to_owned());
             }
             clone_map.insert(child.id().to_owned(), new_id.clone());
+            fresh.insert(new_id.clone());
             changed.insert(new_id.clone());
             if matches!(child, Node::Element(_)) {
                 stack.push((child.id().to_owned(), new_id, unbound));
             }
         }
     }
-    for live in clone_map.values() {
+    for live in &fresh {
         if let Some(Node::Element(element)) = doc.nodes.get_mut(live) {
             crate::interactions::remap_element(element, |target| clone_map.get(target).cloned());
         }
     }
     for nested in nested {
-        if let Some(placeholder) = clone_map.get(&nested.root_id).cloned() {
+        if let Some(placeholder) = clone_map.get(&nested.root_id).filter(|live| fresh.contains(*live)).cloned() {
             if nested.populated {
                 if doc.instances.len() >= MAX_INSTANCES {
                     return Err("the document has too many instances".into());

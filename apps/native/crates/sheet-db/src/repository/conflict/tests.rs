@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use sheet_model::{Node, Operation, Transaction, ops::NodePatch};
+use sheet_model::{Component, Node, Operation, Transaction, ops::NodePatch, relink::LayerIndex};
 
 use super::super::projects::Scope;
 use super::super::tests::{commit, fixture, frame, git, insert};
@@ -93,6 +93,62 @@ fn a_merge_keeps_both_sides_and_asks_only_about_the_rest() {
         commit(&root, "Merge try");
         assert!(db.resolve_conflict(&id, &conflict, keep).is_err(), "the merge is over");
         assert_eq!(db.design_heads(crate::Listing::Active).expect("list").len(), 1, "no copy without unsaved edits");
+    }
+}
+
+/// An outcome that does not hold together is one side as a whole, so each has to have both sides' edits.
+#[test]
+fn both_outcomes_have_the_links_and_layers_that_each_side_made() {
+    for (keep, component) in [(0, "ours"), (1, "theirs")] {
+        let (_tmp, root, db, id) = fixture();
+        let edit = |plan: &dyn Fn(&Document) -> Vec<Operation>| {
+            let (summary, doc) = db.current_design(&id).expect("design");
+            db.apply(&id, summary.revision, &Transaction::new("Edit", plan(&doc)), "test").expect("edit");
+        };
+        let link = |doc: &Document, layer: &str, to: &str| LayerIndex::new(doc).plan(doc, layer, to).expect("a link");
+        // After the first frame, which is the one that `style` edits.
+        let [card, note, row] = [("Card", 2.), ("Note", 3.), ("Row", 4.)].map(|(name, order)| {
+            let mut node = frame(name);
+            if let Node::Element(layer) = &mut node { layer.order = order; }
+            node
+        });
+        let [card_id, note_id, row_id] = [&card, &note, &row].map(|node| node.id().to_owned());
+        edit(&|_| {
+            let layers = [&card, &note, &row].map(|node| Operation::NodeInsert { node: node.clone() });
+            layers.into_iter().chain(["ours", "theirs"].map(|name| {
+                let template = frame(name);
+                let component = Component { id: name.into(), name: name.into(), template_root_ids: vec![template.id().to_owned()], stylesheet_id: None, description: None, props: Vec::new(), program: None };
+                Operation::ComponentDefine { component, template: vec![template], stylesheet: None }
+            })).collect()
+        });
+        sync(&db);
+        commit(&root, "Layers");
+        git(&root, &["switch", "-qc", "try"]);
+        style(&db, &id, "color", "red");
+        style(&db, &id, "opacity", "0.5");
+        edit(&|doc| vec![link(doc, &row_id, "theirs"), Operation::NodeMove { id: note_id.clone(), parent_id: Some(card_id.clone()), order: 1. }]);
+        sync(&db);
+        commit(&root, "Try red");
+        db.switch_branch(&root, "main").expect("switch");
+        style(&db, &id, "color", "blue");
+        style(&db, &id, "z-index", "3");
+        edit(&|doc| vec![link(doc, &row_id, "ours"), Operation::NodeDelete { id: card_id.clone() }]);
+        sync(&db);
+        commit(&root, "Go blue");
+
+        fails(&root, &["merge", "-q", "try"]);
+        sync(&db);
+        let conflict = db.conflict(&id).expect("conflict");
+        assert!(!conflict.settled);
+        db.resolve_conflict(&id, &conflict, keep).expect("resolve");
+        sync(&db);
+        assert_eq!(error_of(&db, &id), None);
+        assert_eq!((styled(&db, &id, "opacity").as_deref(), styled(&db, &id, "z-index").as_deref()), (Some("0.5"), Some("3")));
+        let doc = db.current_design(&id).expect("design").1;
+        let linked: Vec<_> = doc.instances.values().map(|link| (link.root_id.as_str(), link.component_id.as_str())).collect();
+        assert_eq!(linked, [(row_id.as_str(), component)]);
+        let frame = (keep == 1).then_some(card_id.as_str());
+        assert_eq!((doc.nodes.contains_key(&card_id), doc.nodes[&note_id].parent_id()), (keep == 1, frame));
     }
 }
 
