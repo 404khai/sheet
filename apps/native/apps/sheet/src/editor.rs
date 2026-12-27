@@ -686,6 +686,13 @@ pub struct AssetDeletion {
     pub id: String,
     pub name: String,
     pub designs: Vec<String>,
+    digest: Option<String>,
+}
+
+impl AssetDeletion {
+    fn read(db: &Db, id: &str, name: &str) -> Result<AssetDeletion, sheet_db::DbError> {
+        Ok(AssetDeletion { id: id.into(), name: name.into(), designs: db.asset_users(id)?, digest: db.asset_digest(id)? })
+    }
 }
 
 /// Where files were dropped, kept while a browser reads them.
@@ -1437,15 +1444,32 @@ impl Editor {
 
     /// Asks before deleting an image for good, naming the designs that would lose it.
     pub fn ask_delete_asset(&mut self, db: &Db, asset: &AssetItem) {
-        match db.asset_users(&asset.id) {
-            Ok(designs) => self.asset_deletion = Some(AssetDeletion { id: asset.id.clone(), name: asset.name.clone(), designs }),
+        match AssetDeletion::read(db, &asset.id, &asset.name) {
+            Ok(deletion) => self.asset_deletion = Some(deletion),
             Err(e) => self.status = Some(say(&e)),
         }
     }
 
-    /// Deletes the image the confirmation names.
+    /// Deletes the image the confirmation names, unless it or the designs using it changed since.
     pub fn delete_asset(&mut self, db: &Db) {
-        let Some(AssetDeletion { id, .. }) = self.asset_deletion.take() else { return };
+        let Some(asked) = self.asset_deletion.take() else { return };
+        let now = match AssetDeletion::read(db, &asked.id, &asked.name) {
+            Ok(now) => now,
+            Err(e) => {
+                self.status = Some(say(&e));
+                return;
+            }
+        };
+        if now.digest.is_some() && now.digest != asked.digest {
+            self.status = Some("This image was replaced while you were deciding, so it was not deleted.".into());
+            self.refresh_assets(db);
+            return;
+        }
+        if now.designs != asked.designs {
+            self.asset_deletion = Some(now);
+            return;
+        }
+        let id = asked.id;
         if let Err(e) = db.delete_asset(&id) {
             self.status = Some(say(&e));
         }

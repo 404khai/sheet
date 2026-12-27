@@ -426,7 +426,7 @@ impl Db {
             Edit::DeleteAsset { id } => {
                 none()?;
                 match self.asset_owner(id)? {
-                    Some(owner) if owner.as_deref() == Some(design) => self.delete_asset(id),
+                    Some(owner) if owner.as_deref() == Some(design) && self.designs_using(id, design)?.is_empty() => self.delete_asset(id),
                     Some(_) => Err(DbError::Invalid("This picture is shared with other designs. Delete it in Sheet on the desktop.".into())),
                     None => Ok(()),
                 }

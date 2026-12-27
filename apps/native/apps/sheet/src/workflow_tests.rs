@@ -2390,12 +2390,63 @@ fn deleting_an_image_asks_first_and_names_the_designs_that_use_it() {
     show_layers(&mut rt);
     rt.click("left-tabs/assets");
     rt.frame(0.016);
+    let loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let loaded = || loads.load(std::sync::atomic::Ordering::Relaxed);
+    let count = loads.clone();
+    rt.update(|app, _| app.with_editor(|ed, _| {
+        ed.images = sheet_render::Images::new(std::sync::Arc::new(move |_| { count.fetch_add(1, std::sync::atomic::Ordering::Relaxed); None }), false);
+        ed.relayout();
+    }));
+    rt.frame(0.016);
+    let before = loaded();
+    rt.update(|app, _| app.with_editor(|ed, _| ed.relayout()));
+    rt.frame(0.016);
+    assert!(before > 0 && loaded() == before, "a loaded image is kept");
     let drawn = rt.state.editor().expect("editor").canvas_gen;
     rt.click(&format!("asset-delete/{asset}"));
     rt.frame(0.016);
     rt.click("asset-delete/ok");
     rt.frame(0.016);
     assert!(rt.state.editor().expect("editor").canvas_gen != drawn && !stored(&rt, &asset));
+    assert!(loaded() > before, "a deleted image is looked for again");
+}
+
+#[test]
+fn deleting_an_image_asks_again_when_it_changed_since() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create_named("Poster");
+    let poster = app.editor().expect("editor").design.id.clone();
+    app.create_named("Blank");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(8, 4).write_to(&mut png, image::ImageFormat::Png).expect("png");
+    app.with_editor(|ed, db| {
+        let asset = db.create_asset(Some(&ed.design.id), "photo.png", "image/png", png.get_ref()).expect("asset");
+        ed.refresh_assets(db);
+        let item = ed.assets[0].clone();
+        let stored = || db.asset_bytes(&asset).expect("read").map(|(_, bytes)| bytes);
+
+        // Another design starts using it while the dialog is open.
+        ed.ask_delete_asset(db, &item);
+        let plan = db.live_document(&poster).expect("document").1
+            .import_html(&format!("<img src='/api/asset/{asset}'>"), sheet_model::html::Target::Append { parent: None }).expect("import");
+        db.apply(&poster, 0, &sheet_model::Transaction::new("Picture", plan.operations), "user").expect("picture");
+        ed.delete_asset(db);
+        assert_eq!(ed.asset_deletion.as_ref().expect("asked again").designs, ["Poster"]);
+        assert!(stored().is_some());
+
+        // Another image takes its place, as project sync can do.
+        let info = sheet_db::remote::AssetInfo { id: asset.clone(), name: "photo.png".into(), media_type: "image/png".into(), size: 5 };
+        db.delete_asset(&asset).expect("remove");
+        db.apply_edit(&ed.design.id, &sheet_db::remote::Edit::AddAsset { asset: info }, &[b"other".to_vec()], "user").expect("replace");
+        ed.delete_asset(db);
+        assert!(ed.asset_deletion.is_none() && ed.status.is_some());
+        assert_eq!(stored().as_deref(), Some(b"other".as_slice()));
+
+        // Nothing changed this time.
+        ed.ask_delete_asset(db, &item);
+        ed.delete_asset(db);
+        assert!(ed.asset_deletion.is_none() && stored().is_none());
+    });
 }
 
 #[test]

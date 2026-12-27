@@ -834,7 +834,8 @@ impl Db {
         Ok(self.asset_bytes(id)?.is_some_and(|(m, b)| m == mime && b == bytes))
     }
 
-    fn asset_digest(&self, id: &str) -> Result<Option<String>> {
+    /// A digest of the image stored under `id`, which changes when another takes its place.
+    pub fn asset_digest(&self, id: &str) -> Result<Option<String>> {
         let key: Option<String> = self
             .conn
             .query_row("SELECT storage_key FROM asset WHERE id = ?1 AND user_id = ?2", [id, LOCAL_USER], |r| r.get(0))
@@ -854,7 +855,7 @@ impl Db {
     }
 
     /// Every design but `except` that uses image `id`, oldest first.
-    fn designs_using(&self, id: &str, except: &str) -> Result<Vec<(DesignSummary, Arc<Document>)>> {
+    pub(crate) fn designs_using(&self, id: &str, except: &str) -> Result<Vec<(DesignSummary, Arc<Document>)>> {
         let designs: Vec<String> = self
             .conn
             .prepare("SELECT id FROM design WHERE user_id = ?1 AND id <> ?2 AND instr(canvas_document, ?3) > 0 ORDER BY created_at, id")
