@@ -18,7 +18,7 @@ Designs in a [project folder](./projects.md) are files. Agents version them [wit
   cd apps/native
   cargo run -p sheet-server --bin sheet-mcp -- --stdio
   ```
-  In packaged releases, invoke the bundled `sheet-mcp` binary directly (`sheet-mcp --stdio`).
+  In packaged releases, invoke the bundled `sheet-mcp` binary directly (`sheet-mcp --stdio`). Without `--database`, the server uses its [environment](#environment-variables) and creates the library on first use.
 
 After updating Sheet, restart standalone MCP servers with the matching build. Older servers treat a selection as closed after 30 seconds without a timestamp update. On macOS, Sheet keeps the timestamp fresh for Sheet processes that already had the same database open at launch. An older server started **after** the editor won’t get this compatibility behavior.
 
@@ -50,11 +50,11 @@ To work on demand without a login item, configure your agents for **Stdio** and 
 
 Sheet writes the absolute path to the `sheet-mcp` executable (`sheet-mcp.exe` on Windows) beside the installed app. Updates replace it in place. If you move Sheet or change the HTTP port, select the matching transport and click **Repair**. For a development build, run `cargo build -p sheet -p sheet-server` from `apps/native` to build both executables.
 
-If you open a custom library with [`SHEET_DATA_DIR` or `SHEET_SQLITE_PATH`](#environment-variables), Stdio setup appends `--database=<absolute file path>` as one argument. This takes precedence over the agent's environment and leaves its settings intact. If you move the library, open it in Sheet, click **Repair** beside the agent, and restart the agent.
+Stdio setup always passes the active library’s absolute path, including for the default library. This takes precedence over the agent’s [`SHEET_DATA_DIR` and `SHEET_SQLITE_PATH`](#environment-variables) without changing them. If the file is missing, the server stops. After moving a library, open it in Sheet, click **Repair** beside the agent, and restart the agent.
 
 ### Configuration files
 
-Sheet updates each file atomically and preserves its permissions. It refuses to overwrite unreadable files, symlinks, and custom commands. In the table, `command` means the executable path and `args` contains `"--stdio"` unless noted.
+Sheet updates each file atomically and preserves its permissions. It refuses to overwrite unreadable files, symlinks, and custom commands. In the table, `command` means the executable path and `args` contains `["--stdio", "--database=<absolute file path>"]` unless noted.
 
 | Agent | User-level config file | Entry | HTTP | Stdio |
 | --- | --- | --- | --- | --- |
@@ -63,14 +63,14 @@ Sheet updates each file atomically and preserves its permissions. It refuses to 
 | **Grok Build** (formerly Cursor) | `~/.cursor/mcp.json` | `mcpServers.sheet` | `url` | `command`, `args` |
 | **VS Code** | macOS `~/Library/Application Support/Code/User/mcp.json`<br>Windows `%APPDATA%\Code\User\mcp.json`<br>Linux `~/.config/Code/User/mcp.json` | `servers.sheet` | `type: "http"`, `url` | `type: "stdio"`, `command`, `args` |
 | **GitHub Copilot** | Same as VS Code | `servers.sheet` | `type: "http"`, `url` | `type: "stdio"`, `command`, `args` |
-| **OpenCode** | `~/.config/opencode/opencode.jsonc` if present, otherwise `opencode.json` in the same folder | `mcp.servers.sheet` | `type: "remote"`, `url` | `type: "local"`, `command: ["<path>", "--stdio"]` |
+| **OpenCode** | `~/.config/opencode/opencode.jsonc` if present, otherwise `opencode.json` in the same folder | `mcp.servers.sheet` | `type: "remote"`, `url` | `type: "local"`, `command: ["<path>", "--stdio", "--database=<absolute file path>"]` |
 | **Antigravity** | `~/.gemini/antigravity/mcp_config.json` | `mcpServers.sheet` | `serverUrl` | `command`, `args` |
 | **Pi** | `~/.pi/agent/mcp.json` | `mcpServers.sheet` | `url` | `command`, `args` |
 | **Prime Agent** | `~/.prime/agent/settings.json` | `mcpServers.sheet` | `type: "http"`, `url` | `type: "stdio"`, `command`, `args` |
 
 Sheet keeps comments in OpenCode's JSONC file. If it finds its older entry at `mcp.sheet`, it moves the entry under `mcp.servers`.
 
-Prime Agent sends a generic client name. Sheet adds `?client=prime-agent` to its HTTP address or passes `--client=prime-agent` after `--stdio` so it can claim comments assigned to Prime Agent.
+Prime Agent sends a generic client name. Sheet adds `?client=prime-agent` to its HTTP address or passes `--client=prime-agent` between `--stdio` and `--database` so it can claim comments assigned to Prime Agent.
 
 ### Installing the Sheet Design Guide skill
 

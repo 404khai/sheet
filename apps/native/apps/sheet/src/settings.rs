@@ -53,8 +53,7 @@ impl AgentTransport {
             Self::Stdio => {
                 // An agent may start outside Sheet's environment and working directory.
                 let path = db.as_ref().ok()?.database_path()?;
-                let custom = (path != sheet_db::profile_path()).then_some(path);
-                Endpoint::bundled(&std::env::current_exe().ok()?, custom)
+                Endpoint::bundled(&std::env::current_exe().ok()?, path)
             }
         }
     }

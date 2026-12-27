@@ -373,11 +373,6 @@ pub fn default_path() -> PathBuf {
     if let Some(p) = std::env::var_os("SHEET_SQLITE_PATH") {
         return PathBuf::from(p);
     }
-    profile_path()
-}
-
-/// The library a launcher for this build opens without Sheet's environment overrides.
-pub fn profile_path() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let root = if cfg!(target_os = "macos") {
         home.join("Library/Application Support")

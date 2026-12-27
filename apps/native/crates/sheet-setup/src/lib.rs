@@ -18,30 +18,25 @@ use json::Json;
 pub const SERVER_NAME: &str = "sheet";
 pub const SKILL_NAME: &str = "sheet-design-guide";
 
-/// The live HTTP address or the bundled stdio executable and an optional custom library.
+/// The live HTTP address or the absolute paths to the stdio executable and active library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Endpoint {
     Http(String),
-    Stdio { command: String, database: Option<String> },
+    Stdio { command: String, database: String },
 }
 
 impl Endpoint {
     /// Updates replace the app in place. Keep the path beside it, without resolving the
     /// launcher through a symlink, searching PATH or pinning a copy in the update cache.
-    pub fn bundled(exe: &Path, database: Option<&Path>) -> Option<Self> {
-        if !exe.is_absolute() || !background::stays(exe) { return None; }
+    pub fn bundled(exe: &Path, database: &Path) -> Option<Self> {
+        if !exe.is_absolute() || !database.is_absolute() || !background::stays(exe) { return None; }
         let path = exe.with_file_name(if cfg!(windows) { "sheet-mcp.exe" } else { "sheet-mcp" });
         let meta = std::fs::metadata(&path).ok()?;
         if !meta.is_file() { return None; }
         #[cfg(unix)]
         if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 == 0 { return None; }
         let command = path.to_str().filter(|s| !s.contains(char::is_control))?;
-        let database = match database {
-            Some(path) if path.is_absolute() => Some(path.to_str()?.to_owned()),
-            Some(_) => return None,
-            None => None,
-        };
-        Some(Self::Stdio { command: command.to_owned(), database })
+        Some(Self::Stdio { command: command.to_owned(), database: database.to_str()?.to_owned() })
     }
 
     fn change(&self, exists: bool, was_stdio: bool, mut clear_empty: impl FnMut(&str) -> bool) -> Result<Installed, String> {
@@ -155,10 +150,10 @@ impl Agent {
 
     // Arguments are separate values in every client. Keep the client's own environment
     // intact, even when it would otherwise select a different library.
-    fn stdio_args(self, database: Option<&str>) -> Vec<String> {
+    fn stdio_args(self, database: &str) -> Vec<String> {
         let mut args = vec!["--stdio".into()];
         if self == Self::PrimeAgent { args.push("--client=prime-agent".into()); }
-        if let Some(path) = database { args.push(format!("--database={path}")); }
+        args.push(format!("--database={database}"));
         args
     }
 
@@ -177,7 +172,7 @@ impl Agent {
                 _ => entry.set("url", Json::str(url)),
             },
             Endpoint::Stdio { command, database } => {
-                let args = self.stdio_args(database.as_deref());
+                let args = self.stdio_args(database);
                 entry.set("command", Json::str(command));
                 entry.set("args", Json::Array(args.into_iter().map(Json::String).collect()));
             }
@@ -414,7 +409,7 @@ fn opencode_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String
             fields.remove("enabled");
             fields.insert("type".into(), json!("local"));
             let mut argv = vec![command.clone()];
-            argv.extend(Agent::OpenCode.stdio_args(database.as_deref()));
+            argv.extend(Agent::OpenCode.stdio_args(database));
             fields.insert("command".into(), json!(argv));
         }
     }
@@ -508,7 +503,7 @@ fn codex_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String), 
         }
         Endpoint::Stdio { command, database } => {
             changed |= sheet.remove("url").is_some();
-            let args = Agent::Codex.stdio_args(database.as_deref());
+            let args = Agent::Codex.stdio_args(database);
             vec![("command", Value::from(command.as_str())), ("args", Value::Array(Array::from_iter(args)))]
         }
     };

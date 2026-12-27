@@ -249,7 +249,7 @@ mod tests {
         assert!(app.server.is_err());
         let command = "/opt/Sheet Install/bin/sheet-mcp";
         app.prefs.agent_transport = AgentTransport::Stdio;
-        let mut settings = Settings::open(Some(Endpoint::Stdio { command: command.into(), database: None }));
+        let mut settings = Settings::open(Some(Endpoint::Stdio { command: command.into(), database: "/opt/Sheet/library/sheet.db".into() }));
         settings.section = Section::Agents;
         let mut configured = [Configuration::Missing; Agent::ALL.len()];
         configured[0] = Configuration::OtherTransport;
@@ -378,7 +378,7 @@ mod tests {
         let mut app = App::init_at(":memory:".into(), true);
         app.create();
         app.prefs.agent_transport = AgentTransport::Stdio;
-        let mut settings = Settings::open(Some(Endpoint::Stdio { command: "/opt/Sheet/bin/sheet-mcp".into(), database: None }));
+        let mut settings = Settings::open(Some(Endpoint::Stdio { command: "/opt/Sheet/bin/sheet-mcp".into(), database: "/opt/Sheet/library/sheet.db".into() }));
         settings.section = Section::Agents;
         let presence = app.presence.clone();
         let ed = app.editor_mut().expect("editor");

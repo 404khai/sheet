@@ -83,7 +83,7 @@ mod tests {
     fn stdio_entries_do_not_request_an_http_server_but_mixed_setups_do() {
         let dir = tempfile::tempdir().expect("agent home");
         let http = Endpoint::Http("http://127.0.0.1:4100/mcp".into());
-        let stdio = Endpoint::Stdio { command: "/opt/Sheet/bin/sheet-mcp".into(), database: None };
+        let stdio = Endpoint::Stdio { command: "/opt/Sheet/bin/sheet-mcp".into(), database: "/opt/Sheet/library/sheet.db".into() };
         for agent in Agent::ALL {
             install_agent(agent, &stdio, dir.path()).expect("stdio setup");
         }
