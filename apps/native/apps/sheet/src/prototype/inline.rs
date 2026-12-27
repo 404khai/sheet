@@ -319,6 +319,28 @@ mod tests {
     }
 
     #[test]
+    fn maximize_stays_clear_of_the_mode_switch_and_leaves_with_the_frame() {
+        let (mut rt, [toggle, ..]) = fixture();
+        click(&mut rt, &toggle);
+        let ed = editor(&rt);
+        let [x, y, w, ..] = ed.displayed_rect(&session(&rt).current).unwrap();
+        let [vx, vy, vw, ..] = ed.viewport;
+        let dx = vw - 18. - ed.pan[0] - (x + w) * ed.zoom;
+        let dy = -50. - ed.pan[1] - y * ed.zoom;
+        rt.wheel_event(WheelEvent::new(dx, dy).at(vx + 5., vy + 120.));
+        rt.frame(0.016);
+        let ([_, top, ..], _) = rt.presented("canvas/maximize").expect("visible expand");
+        let ([_, y, _, h], _) = rt.presented("canvas/mode").expect("switch");
+        assert!(top >= y + h, "controls overlap at {top} and {}", y + h);
+        rt.wheel_event(WheelEvent::new(w + 80., 0.).at(vx + 5., vy + 120.));
+        rt.frame(0.016);
+        assert!(rt.find("canvas/maximize").is_none());
+        rt.wheel_event(WheelEvent::new(-w - 80., 0.).at(vx + 5., vy + 120.));
+        rt.frame(0.016);
+        assert!(rt.find("canvas/maximize").is_some());
+    }
+
+    #[test]
     fn sliding_the_mode_thumb_previews_the_choice_until_release() {
         let (mut rt, [toggle, ..]) = fixture();
         click(&mut rt, &toggle);

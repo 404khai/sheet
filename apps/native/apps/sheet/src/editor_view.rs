@@ -1065,6 +1065,11 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let mut center = el().key("canvas-card").grow(1.0).h_full().min_w(0.0).child(surface);
     if !playing {
         let dock = col().pin(Some(0.0), None, Some(0.0), Some(16.0)).px(8.0).items_center().gap(10.0);
+        let dock = if ed.focus_motion.is_some() {
+            dock.animated_changes().motion(rune::Spring::NONE).enter_delay(0.09)
+                .transition(rune::Transition::offset(0., 6.).combined(rune::Transition::opacity()))
+                .transition_motion(mo::ENTER, rune::Anim::INSTANT)
+        } else { dock };
         #[cfg(target_os = "macos")]
         let dock = macos::dock(dock, &layout);
         center = center
@@ -1393,6 +1398,16 @@ fn overview_title(name: &str, width: f32) -> Option<String> {
 }
 
 const MIN_TITLE_WIDTH: f32 = 44.;
+
+fn pan_changed(ed: &Editor, tx: &mut Tx) {
+    if ed.rulers || (ed.pixel_grid && ed.zoom >= PIXEL_GRID_ZOOM) || !ed.pan_is_covered() { return; }
+    // An expand button can reach a viewport edge during an otherwise live-only pan.
+    if ed.prototype.is_some() || ed.play_frame().is_some() {
+        if let Some(overlay) = ed.overlay_region.mount_token() { tx.retained_only(overlay); }
+    } else {
+        tx.live_only();
+    }
+}
 
 /// Selection and hover outlines, drawn in screen space over the canvas.
 fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
@@ -2387,9 +2402,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                 // they add. Guides need fresh geometry as the viewport crosses ticks.
                 ed.set_camera([ed.pan[0] + e.dx, ed.pan[1] + e.dy], ed.zoom);
                 let redraw = ed.agent_motion.camera_input(tx);
-                if !redraw && !ed.rulers && !(ed.pixel_grid && ed.zoom >= PIXEL_GRID_ZOOM) && ed.pan_is_covered() {
-                    tx.live_only();
-                }
+                if !redraw { pan_changed(ed, tx); }
             }
             true
         })
@@ -2663,9 +2676,7 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             Gesture::Panning { pan_at_press } => {
                 let p = *pan_at_press;
                 ed.set_camera([p[0] + d.dx, p[1] + d.dy], ed.zoom);
-                if !ed.rulers && !(ed.pixel_grid && ed.zoom >= PIXEL_GRID_ZOOM) && ed.pan_is_covered() {
-                    tx.live_only();
-                }
+                pan_changed(ed, tx);
             }
             Gesture::Moving { .. } => {
                 let (_, redraw) = ed.preview_move(d, at, tx.mods());

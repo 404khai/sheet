@@ -103,14 +103,29 @@ pub(super) fn maximize(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
     let [px, py] = ed.pan;
     let outset = ed.doc.nodes.get(id).and_then(DeviceFrame::of)
         .map_or(0., |device| device.outsets(w.into(), h.into())[1] as f32);
-    let right = (x + w + px).min(vw - 8.).max(BUTTON + 8.);
-    let top = (y + py - outset - BUTTON - 6.).min(vh - BUTTON - 8.).max(8.);
+    if vw > 0. && vh > 0. && (x + w + px <= 0. || x + px >= vw || y + h + py <= 0. || y + py >= vh) {
+        return None;
+    }
+    let left = if ed.rulers { super::RULER_SIDE } else { 0. };
+    let ruler = if ed.rulers { super::RULER } else { 0. };
+    let right = (x + w + px).min(vw - 8.).max(left + BUTTON + 8.);
+    // When the frame top is cropped, dock below the controls sharing this
+    // corner. The Mac zoom strip can push the switch onto a second row.
+    #[cfg(target_os = "macos")]
+    let (tools, bottom) = {
+        let agents = crate::agent_motion::badges_width(ed);
+        (MODE_WIDTH + 210. + agents, if vw < MODE_WIDTH + 350. + agents { 86. } else { 46. })
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (tools, bottom) = (MODE_WIDTH + 24., 54.);
+    let min_y = ruler + if right > vw - tools { bottom } else { 8. };
+    let top = (y + py - outset - BUTTON - 6.).min(vh - BUTTON - 8.).max(min_y);
     let active = ed.live_canvas;
     let button = el().key("canvas/maximize").size(BUTTON, BUTTON).center()
         .absolute(right - BUTTON - px, top - py)
         .label(tr!("Maximize frame")).help(tr!("Maximize frame"))
         .focusable(true).felt().cursor(Cursor::Pointer).hover_group_pointer()
-        .animated_changes().motion(mo::HOVER).press_scale(mo::PRESS)
+        .animated_changes().motion(mo::HOVER).frame_motion(Anim::INSTANT).press_scale(mo::PRESS)
         .transition(Transition::opacity().combined(Transition::scale(0.9)).combined(Transition::offset(0., 3.)))
         .transition_motion(mo::ENTER, rune::Anim::INSTANT);
     let base = if t.dark { Color::WHITE } else { Color::BLACK };
