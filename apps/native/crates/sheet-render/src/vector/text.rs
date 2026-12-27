@@ -328,7 +328,7 @@ impl Writer<'_> {
         if outlines.iter().any(|s| s.under) {
             out.extend(self.letters(&placed, &whole, false, &|span| Coat { fill: None, stroke: outlined(span, true), over: false }));
         }
-        if s.clips_to_text() {
+        if s.clips_to_text() && s.visible {
             out.extend(self.filled(&placed, &whole, s, owner.0, owner.1));
         }
         out.extend(self.chips(&placed));
@@ -395,6 +395,8 @@ impl Writer<'_> {
     /// The letters in `only`, filled with what a box at `rect` shows only in them.
     fn filled(&mut self, placed: &Placed, only: &Range<usize>, s: &ComputedStyle, rect: [f32; 4], padding: [f32; 4]) -> Vec<Element> {
         let Some(fx) = s.effects.as_deref() else { return Vec::new() };
+        let run = &placed.text.run;
+        let visible = |span: Option<&TextSpan>| span.map_or(run.base.visible, |s| crate::text_host::span_visible(run, s));
         if letters_mix(fx) {
             self.note(super::BLENDED);
             let Some(pixels) = effect::lettered(s, rect[2], rect[3], padding, self.images) else { return Vec::new() };
@@ -405,7 +407,11 @@ impl Writer<'_> {
         }
         let mut out = Vec::new();
         if s.background_color.is_visible() && fx.color_clip() == BackgroundClip::Text {
-            out.extend(self.letters(placed, only, false, &|_| Coat { fill: Some(Paint::Color(s.background_color)), stroke: None, over: false }));
+            out.extend(self.letters(placed, only, false, &|span| Coat {
+                fill: visible(span).then_some(Paint::Color(s.background_color)),
+                stroke: None,
+                over: false,
+            }));
         }
         let layers = Layers { placement: Placement::background(s, fx, padding), s, rect, white: false };
         let area = Area { rect, radii: [[0.0; 2]; 4], seen: rect };
@@ -417,7 +423,11 @@ impl Writer<'_> {
             // Turned letters would turn their paint as well.
             let upright = placed.turn == Affine::IDENTITY;
             if whole && upright && let Some(fill) = self.gradient(&layers, img, rect, rect) {
-                out.extend(self.letters(placed, only, false, &|_| Coat { fill: Some(fill.clone()), stroke: None, over: false }));
+                out.extend(self.letters(placed, only, false, &|span| Coat {
+                    fill: visible(span).then(|| fill.clone()),
+                    stroke: None,
+                    over: false,
+                }));
                 continue;
             }
             let drawn = self.layer(&layers, img, k, &area);
@@ -432,7 +442,12 @@ impl Writer<'_> {
 
     /// The attribute that cuts what is in `rect` off along the letters in `only`, and its value.
     fn stenciled(&mut self, placed: &Placed, only: &Range<usize>, rect: [f32; 4]) -> (&'static str, String) {
-        let letters = self.letters(placed, only, false, &|_| Coat { fill: Some(Paint::Color(Rgba::WHITE)), stroke: None, over: true });
+        let run = &placed.text.run;
+        let letters = self.letters(placed, only, false, &|span| Coat {
+            fill: span.map_or(run.base.visible, |s| crate::text_host::span_visible(run, s)).then_some(Paint::Color(Rgba::WHITE)),
+            stroke: None,
+            over: true,
+        });
         if !letters.iter().any(|e| e.is("image")) {
             let id = self.define("clip", Element::new("clipPath").children(letters));
             return ("clip-path", format!("url(#{id})"));

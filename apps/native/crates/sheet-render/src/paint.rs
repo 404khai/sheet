@@ -1896,6 +1896,8 @@ struct Shell {
     clips: bool,
     /// The whole box is blurred, and nothing may be cut off along its edge after that.
     soft: bool,
+    /// The box itself is invisible; its outline and border are not painted.
+    hidden: bool,
 }
 
 impl Shell {
@@ -1936,7 +1938,7 @@ impl Shell {
             let e = round(e, circular(&self.radii)).children(outer.iter().filter_map(|shadow| cast(shadow, &self.radii, w, h, hole)));
             return e.child(self.around(over(), s, w, h, content));
         }
-        let Self { radii, fill, border, sides, shadows, layers, clips, soft } = self;
+        let Self { radii, fill, border, sides, shadows, layers, clips, soft, hidden } = self;
         let all = [s.border.top, s.border.right, s.border.bottom, s.border.left];
         let inside @ [x, y, pw, ph] = padding_box([0.0, 0.0, w, h], s);
         let inner_radii = inner_radii(radii, border_widths(s));
@@ -1957,10 +1959,10 @@ impl Shell {
                 beyond = content;
             }
             let mut e = round(e, circular(&radii)).child(clipped(coat, &radii, w, h));
-            if line.is_none() {
+            if line.is_none() && (sides || border.is_some()) {
                 e = e.children(effect::border_layers(&all, &radii, w, h));
             }
-            return outlined(e, s, &radii, w, h).children(beyond);
+            return if hidden { e } else { outlined(e, s, &radii, w, h) }.children(beyond);
         };
         let round = |e: El| round(e, corners);
         let (inner, outer): (Vec<_>, Vec<_>) = shadows.into_iter().partition(|shadow| shadow.inset);
@@ -2014,7 +2016,9 @@ impl Shell {
             }
             e = e.children(effect::border_layers(&all, &radii, w, h));
         }
-        e = outlined(e, s, &radii, w, h);
+        if !hidden {
+            e = outlined(e, s, &radii, w, h);
+        }
         match (front, sides, clips) {
             (true, false, true) => e.child(line(round(over())).clip_corners(corners).children(content)),
             (true, false, false) => e.child(line(round(over()))).children(content),
@@ -2279,7 +2283,7 @@ impl Paint<'_> {
                 radii, fill, border: border.filter(|_| !split).map(|(widths, ink)| (widths, ink, None)), sides: split,
                 shadows: fx.filter(|_| depth == 0 && lod > 0.15).map_or(Vec::new(), |fx| record::shadows(s, fx)),
                 layers: self.layers(fx.filter(|_| has_bg_layers).map_or(Vec::new(), |fx| background_layers(s, w, h, b.padding, fx)), s, w, h, b.padding, &radii),
-                clips: clips && holds, soft: false,
+                clips: clips && holds, soft: false, hidden: false,
             };
             let effects = effect::Effects::new(s, true, effect::Keep::Never, || self.holds_pictures(i));
             let layered = holds || has_svg || has_bg_layers || shell.layered(w, h);
@@ -2359,20 +2363,22 @@ impl Paint<'_> {
             }
             Op::Group(group) => group,
         };
-        let media = id.and_then(|id| self.media_frame(id, node, w, h));
+        let media = (!group.hidden).then(|| id.and_then(|id| self.media_frame(id, node, w, h))).flatten();
         let radii = group.radii;
         let mut content = Vec::with_capacity(b.children.len() + 1);
         content.extend(media.map(|px| media_layer(px, w, h, &radii)));
-        match group.leaf.map(|leaf| *leaf) {
-            Some(Leaf::Svg(shape)) => content.push(el().absolute(0.0, 0.0).size(w, h).shape(shape)),
-            Some(Leaf::Picture(px)) => content.push(el().absolute(0.0, 0.0).size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)),
-            Some(Leaf::Field([left, top, inner, line], text)) => {
-                let Content::Field(run) = &b.content else { return None };
-                content.push(self.text(text, run, i, inner, line).absolute(left, top));
+        if !group.hidden {
+            match group.leaf.map(|leaf| *leaf) {
+                Some(Leaf::Svg(shape)) => content.push(el().absolute(0.0, 0.0).size(w, h).shape(shape)),
+                Some(Leaf::Picture(px)) => content.push(el().absolute(0.0, 0.0).size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)),
+                Some(Leaf::Field([left, top, inner, line], text)) => {
+                    let Content::Field(run) = &b.content else { return None };
+                    content.push(self.text(text, run, i, inner, line).absolute(left, top));
+                }
+                None => if let Content::Image { src } = &b.content {
+                    content.push(self.picture(src, s, w, h, b.padding));
+                },
             }
-            None => if let Content::Image { src } = &b.content {
-                content.push(self.picture(src, s, w, h, b.padding));
-            },
         }
         let mut drawn = Vec::with_capacity(b.children.len());
         if let Some(frame) = frame {
@@ -2397,7 +2403,7 @@ impl Paint<'_> {
             let layered = !b.children.is_empty() || matches!(b.content, Content::Svg) || !group.layers.is_empty();
             let mut shell = Shell {
                 radii, fill: group.fill, border: group.border, sides: group.sides, shadows: group.shadows,
-                layers: self.layers(group.layers, s, w, h, b.padding, &radii), clips: group.clips, soft: false,
+                layers: self.layers(group.layers, s, w, h, b.padding, &radii), clips: group.clips, soft: false, hidden: group.hidden,
             };
             let still = wrapper.is_none() && !b.unclipped_svg
                 && s.effects.as_deref().is_some_and(|fx| fx.filter_blur() > 0.0 && fx.backdrop_blur <= 0.0)

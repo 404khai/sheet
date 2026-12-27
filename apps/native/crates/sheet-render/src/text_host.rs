@@ -214,9 +214,10 @@ pub(crate) fn decorations(run: &TextRun, w: f32, tint: Option<Color>) -> Vec<Tex
     for range in base_visible_ranges(run) {
         add(range, run.underline, run.line_through, run.detail.as_ref(), run.base.color);
     }
+    let inherited = !run.base.visible && run.underline;
     for s in &run.spans {
         if span_visible(run, s) {
-            add(s.start..s.end, s.underline.is_some(), s.line_through, s.detail.as_ref().or(run.detail.as_ref()), s.underline.or(s.color).unwrap_or(run.base.color));
+            add(s.start..s.end, s.underline.is_some() || inherited, s.line_through, s.detail.as_ref().or(run.detail.as_ref()), s.underline.or(s.color).unwrap_or(run.base.color));
         }
     }
     out
@@ -276,6 +277,7 @@ pub fn spans(run: &TextRun) -> Vec<Span> {
         })
         .map(|s| {
             let shown = span_visible(run, s);
+            let inherited = !run.base.visible && run.underline;
             let mut out = Span::new(s.start, s.end);
             out.size = s.size;
             out.weight = s.weight;
@@ -287,7 +289,7 @@ pub fn spans(run: &TextRun) -> Vec<Span> {
                 s.color.map(color)
             };
             out.italic = s.italic;
-            out.underline = shown.then(|| s.underline.map(color)).flatten();
+            out.underline = shown.then(|| s.underline.map(color).or_else(|| inherited.then(|| color(run.base.color)))).flatten();
             out
         })
         .collect()
@@ -349,7 +351,11 @@ fn box_runs(run: &TextRun) -> Cow<'_, [InlineBox]> {
         b.end = *end;
         b.pad_left = Length::px(leading);
         b.pad_right = Length::px(*trailing);
-        b.background = active.iter().rev().find_map(|b| b.background);
+        let background = active.iter().rev().find_map(|b| b.background.map(|bg| (bg, b.visible)));
+        if let Some((_, visible)) = background {
+            b.visible = visible;
+        }
+        b.background = background.map(|(bg, _)| bg);
         // All rings in an overlapping run use their original box and padding.
         b.border = None;
         if inner.start != start {

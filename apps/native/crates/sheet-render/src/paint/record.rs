@@ -142,6 +142,8 @@ pub(super) struct Group {
     pub layers: Vec<Layer>,
     pub transform: Option<BoxTransform>,
     pub leaf: Option<Box<Leaf>>,
+    /// The box itself is invisible; only its visible descendants paint.
+    pub hidden: bool,
 }
 
 pub(super) enum Leaf {
@@ -270,12 +272,22 @@ pub(crate) fn apart_from([x, y, w, h]: [f32; 4], inside: [f32; 4]) -> f32 {
 impl Text {
     /// Opaque letters alone, for a shader to color.
     pub fn plain(run: &TextRun) -> Self {
-        let mut spans = spans(run);
-        for span in &mut spans {
-            (span.color, span.underline) = (None, None);
-        }
+        let mut spans: Vec<Span> = run
+            .spans
+            .iter()
+            .filter(|s| s.visible.is_some())
+            .map(|s| {
+                let mut span = Span::new(s.start, s.end);
+                let shown = crate::text_host::span_visible(run, s);
+                span.color = Some(if shown { Color::BLACK } else { color(sheet_css::Rgba::TRANSPARENT) });
+                span
+            })
+            .collect();
+        spans.sort_by_key(|span| span.start);
         Self {
-            font: style(run), ink: Color::BLACK, spans, styles: crate::text_host::span_styles(run), boxes: span_boxes(run, false),
+            font: style(run),
+            ink: if run.base.visible { Color::BLACK } else { color(sheet_css::Rgba::TRANSPARENT) },
+            spans, styles: crate::text_host::span_styles(run), boxes: span_boxes(run, false),
             rings: Vec::new(), lines: Vec::new(), apart: Apart::default(), filled: false, cut: None,
         }
     }
@@ -294,6 +306,9 @@ impl Text {
             for span in &mut text.spans {
                 let (start, end) = (span.start as usize, span.end as usize);
                 if start < range.start || end > range.end {
+                    continue;
+                }
+                if span.color.is_some_and(|c| c.a <= 0.0) {
                     continue;
                 }
                 span.color = Some(Color::BLACK);
@@ -409,7 +424,11 @@ fn has_visible_descendant(styled: &StyledTree, layout: &Layout, i: usize) -> boo
     layout.boxes[i].children.iter().any(|&child| {
         let b = &layout.boxes[child];
         styled.nodes[b.styled].style.visible
-            || matches!(&b.content, Content::Text(run) if run.spans.iter().any(|s| s.visible == Some(true)))
+            || match &b.content {
+                Content::Text(run) => run.spans.iter().any(|s| s.visible == Some(true)) || run.boxes.iter().any(|b| b.visible),
+                Content::Field(run) => run.spans.iter().any(|s| s.visible == Some(true)) || run.boxes.iter().any(|b| b.visible),
+                _ => false,
+            }
             || has_visible_descendant(styled, layout, child)
     })
 }
@@ -426,7 +445,7 @@ impl Op {
                 (shadow.x, shadow.y, shadow.blur, Text::new(run, styled, [w, h], Some(ink)))
             }).collect();
             let mut text = Text::new(run, styled, [w, h], None);
-            text.filled = s.clips_to_text();
+            text.filled = s.clips_to_text() && s.visible;
             return Self::Text(text, shadows);
         }
         if !b.anonymous && s.opacity <= 0.001 {
@@ -448,6 +467,7 @@ impl Op {
                 layers: Vec::new(),
                 transform: (!s.transforms().is_empty()).then(|| BoxTransform::new(b.rect, s)),
                 leaf: None,
+                hidden: true,
             });
         }
         let sides = [s.border.top, s.border.right, s.border.bottom, s.border.left];
@@ -483,6 +503,7 @@ impl Op {
         Self::Group(Group {
             radii, clips, fill: own_fill(s, b.padding).map(color),
             border, sides: split, shadows, layers, transform: (!s.transforms().is_empty()).then(|| BoxTransform::new(b.rect, s)), leaf,
+            hidden: false,
         })
     }
 }
