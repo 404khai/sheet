@@ -59,6 +59,8 @@ pub enum Pseudo {
     FocusWithin,
     Checked,
     Never,
+    /// `::before` and the like: a box the document has no node for, so it matches none.
+    Element,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -87,6 +89,10 @@ pub struct Selector {
 }
 
 impl Selector {
+    fn draws_pseudo_element(&self) -> bool {
+        self.parts[0].0.pseudos.contains(&Pseudo::Element)
+    }
+
     /// Whether matching can change when a sibling outside the subtree is omitted.
     pub(crate) fn uses_siblings(&self) -> bool {
         self.parts.iter().any(|(compound, link)| {
@@ -143,7 +149,20 @@ pub trait Element: Copy {
     }
 }
 
+/// Every selector in a list, or `None` when one is invalid or draws a pseudo-element.
 pub fn parse_list(s: &str) -> Option<Vec<Selector>> {
+    parse_arms(s).filter(|list| !list.iter().any(Selector::draws_pseudo_element))
+}
+
+/// The selectors in a list that can match a layer. `*, ::before` keeps `*`, as browsers do; an
+/// invalid selector still drops the whole list. `None` when nothing is left.
+pub fn parse_element_list(s: &str) -> Option<Vec<Selector>> {
+    let mut list = parse_arms(s)?;
+    list.retain(|selector| !selector.draws_pseudo_element());
+    if list.is_empty() { None } else { Some(list) }
+}
+
+fn parse_arms(s: &str) -> Option<Vec<Selector>> {
     let mut out = Vec::new();
     for part in crate::tokens::split_top(s, ',') {
         out.push(parse_complex(part)?);
@@ -230,6 +249,10 @@ fn parse_complex(s: &str) -> Option<Selector> {
         }
         c.skip_ws();
     }
+    // Only the subject can be a pseudo-element.
+    if parts.iter().rev().skip(1).any(|(compound, _)| compound.pseudos.contains(&Pseudo::Element)) {
+        return None;
+    }
     // Store right to left: each compound carries the combinator linking it to the one on its left.
     let mut rtl = Vec::with_capacity(parts.len());
     let n = parts.len();
@@ -278,6 +301,8 @@ fn parse_compound(c: &mut Cursor<'_>) -> Option<Compound> {
     }
     loop {
         match c.peek() {
+            // Only states such as `:hover` may follow a pseudo-element.
+            Some(b'#' | b'.' | b'[') if out.pseudos.contains(&Pseudo::Element) => return None,
             Some(b'#') => {
                 c.i += 1;
                 out.id = Some(c.ident()?);
@@ -292,9 +317,9 @@ fn parse_compound(c: &mut Cursor<'_>) -> Option<Compound> {
             }
             Some(b':') => {
                 c.i += 1;
-                if c.peek() == Some(b':') {
-                    // Pseudo-elements draw boxes the document has no node for.
-                    return None;
+                let double = c.peek() == Some(b':');
+                if double {
+                    c.i += 1;
                 }
                 let name = c.ident()?.to_ascii_lowercase();
                 let arg = if c.peek() == Some(b'(') {
@@ -303,12 +328,30 @@ fn parse_compound(c: &mut Cursor<'_>) -> Option<Compound> {
                 } else {
                     None
                 };
-                out.pseudos.push(parse_pseudo(&name, arg)?);
+                out.pseudos.push(if double || LEGACY_PSEUDO_ELEMENTS.contains(&name.as_str()) {
+                    if !is_pseudo_element(&name) { return None; }
+                    Pseudo::Element
+                } else {
+                    parse_pseudo(&name, arg)?
+                });
             }
             _ => break,
         }
     }
     if c.i == start { None } else { Some(out) }
+}
+
+/// Pseudo-elements that may be written with one colon.
+const LEGACY_PSEUDO_ELEMENTS: [&str; 4] = ["before", "after", "first-line", "first-letter"];
+
+/// Whether browsers know `::name`. One they don't know makes the whole list invalid, except that
+/// any `-webkit-` name is accepted.
+fn is_pseudo_element(name: &str) -> bool {
+    LEGACY_PSEUDO_ELEMENTS.contains(&name) || name.starts_with("-webkit-") || matches!(
+        name,
+        "backdrop" | "cue" | "details-content" | "file-selector-button" | "grammar-error" | "highlight" | "marker"
+            | "part" | "placeholder" | "selection" | "slotted" | "spelling-error" | "target-text"
+    )
 }
 
 fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp, bool)> {
@@ -542,7 +585,7 @@ fn pseudo_matches<E: Element>(p: &Pseudo, e: E, budget: &mut usize) -> bool {
         Pseudo::FocusVisible => e.focus_visible(),
         Pseudo::FocusWithin => e.focus_within(),
         Pseudo::Checked => e.checked(),
-        Pseudo::Never => false,
+        Pseudo::Never | Pseudo::Element => false,
     }
 }
 

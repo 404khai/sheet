@@ -133,7 +133,7 @@ fn separate_ranks(doc: &mut Document) {
         let mut split = HashMap::new();
         for rule in sheet.rules.values_mut() {
             if !rule.declarations.contains_key(PROPERTY) || !rule.selector.contains(',') { continue; }
-            let Some(list) = sheet_css::selector::parse_list(&rule.selector) else { continue };
+            let Some(list) = sheet_css::selector::parse_element_list(&rule.selector) else { continue };
             if !list.windows(2).any(|s| s[0].specificity != s[1].specificity) { continue; }
             let original = std::mem::take(&mut rule.selector);
             let mut arms = sheet_css::tokens::split_top(&original, ',').into_iter();
@@ -164,7 +164,7 @@ fn alternatives(doc: &Document, tree: &StyledTree) -> HashMap<String, Vec<Candid
         rule.declarations.get(PROPERTY)?;
         let contextual = rule.declarations[PROPERTY].contains("var(") || [TINT, "background", FILTER, WEBKIT].iter()
             .any(|&key| rule.declarations.contains_key(key));
-        let selectors = sheet_css::selector::parse_list(&rule.selector)?;
+        let selectors = sheet_css::selector::parse_element_list(&rule.selector)?;
         Some(((sheet.id.clone(), rule.id.clone()), order, selectors, contextual))
     }).collect::<Vec<_>>();
     let mut result = HashMap::<String, Vec<Candidate>>::new();

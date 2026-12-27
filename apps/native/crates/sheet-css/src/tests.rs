@@ -716,6 +716,28 @@ fn tile_size(css: &str) -> crate::paint::TileSize {
     crate::paint::TileSize::parse(css, &UNITS).expect(css)
 }
 
+#[test]
+fn a_pseudo_element_in_a_selector_list_leaves_the_other_selectors_working() {
+    let applies = |selector: &str| style_of(&format!("<style>{selector} {{ box-sizing:border-box }}</style><nav class='card'></nav>")).box_sizing_border;
+    for selector in [
+        "*, *::before, *::after", "*, ::before, ::after", "*, :before, :AFTER", "::selection, .card",
+        ".card, .card::before:hover", "nav, input::placeholder, input::-webkit-search-cancel-button",
+        ".card, x-tab::part(label active), ::slotted(img)",
+    ] {
+        assert!(applies(selector), "{selector}");
+    }
+    // A pseudo-element's own styles never reach the layer, and an invalid selector drops its list.
+    for selector in [
+        ".card::before", "::after", ".card, .card::sparkle", ".card, ::-moz-focus-inner", ".card, ::before .icon",
+        ".card, ::before.icon", ".card, .card::", ".card, .card:sparkle",
+    ] {
+        assert!(!applies(selector), "{selector}");
+    }
+    // Exports read "not fully understood" as a reason to keep a rule and its images.
+    assert!(crate::selector::parse_list("*, *::before").is_none());
+    assert!(!crate::cascade::supports_matches("selector(::before)"));
+}
+
 fn style_of(html: &str) -> crate::style::ComputedStyle {
     let mut d = Document::empty("d", "D", 0.0);
     let import = d.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
