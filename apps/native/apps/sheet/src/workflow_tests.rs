@@ -1,6 +1,30 @@
 //! Exercise the same laid-out controls and pointer targets as the native editor.
 use crate::{App, editor::Tool};
 
+#[test]
+fn navigation_does_not_leave_a_poll_timer_for_each_input_frame() {
+    const POLL_INTERVAL: f64 = 0.4;
+
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.headless = false;
+    let mut rt = rune::Runtime::new(app, |_, _| rune::el(), (800., 600.), rune::Env::default());
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    let due = rt.wake_deadline().expect("store timer");
+    assert_eq!(due, rt.clock() + POLL_INTERVAL);
+    for _ in 0..19 {
+        rt.frame(0.02);
+        assert_eq!(rt.wake_deadline(), Some(due), "input must not postpone the check");
+    }
+
+    // Rune can poll partway through a headless frame. End this frame exactly at the wake.
+    rt.frame(due - rt.clock());
+    let next = rt.clock() + POLL_INTERVAL;
+    assert_eq!(rt.state.store_poll_at, next, "the due store poll must run");
+    assert_eq!(rt.wake_deadline(), Some(next), "an input frame left a trailing timer");
+}
+
 /// Reach the file and layer controls through the same Mac corner as the user.
 pub(crate) fn show_layers(rt: &mut rune::Runtime<App>) {
     if cfg!(target_os = "macos") && rt.find("left-island").is_none() {

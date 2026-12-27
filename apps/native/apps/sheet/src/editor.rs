@@ -145,6 +145,17 @@ pub struct PropField {
     original: String,
 }
 
+// Bound inactive pages by their estimated layout size as well as their count.
+// Count a style per node even when shared. Strings, text runs, images and GPU
+// resources have separate allocations, so this is not a process memory limit.
+const PAGE_CACHE_BYTES: usize = 20 * 1024 * 1024;
+
+fn layout_bytes(styled: &StyledTree, layout: &Layout) -> usize {
+    let node = size_of::<sheet_css::Styled>() + size_of::<sheet_css::ComputedStyle>();
+    let entry = size_of::<usize>() + size_of::<(NodeId, usize)>();
+    styled.nodes.len() * (node + entry) + layout.boxes.len() * (size_of::<sheet_layout::LaidBox>() + entry)
+}
+
 /// Cached layout + memo epoch for a page of the current document.
 struct CachedPageLayout {
     doc: std::sync::Weak<Document>,
@@ -191,17 +202,24 @@ pub struct Editor {
     /// A single tile of overscan covers even unbounded live-only pans.
     #[cfg(target_os = "macos")]
     pub dot_offset: Live<[f32; 2]>,
+    #[cfg(target_os = "macos")]
+    pub dot_scale: Live<f32>,
     pub live_zoom: Live<f32>,
+    pub zoom_label: rune::LiveText,
+    /// Largest width of a frame that could have a screen-space title.
+    pub widest_frame: std::cell::Cell<f32>,
     pub gesture: Gesture,
     /// The dragged box's offset in page points, and the same in screen points for its outline.
     pub drag_live: Live<[f32; 2]>,
     pub drag_screen: Live<[f32; 2]>,
     pub resize_region: rune::RetainedRegion,
+    pub overlay_region: rune::RetainedRegion,
     pub viewport: [f32; 4],
     #[cfg(target_os = "macos")]
     pub viewport_had_inspector: bool,
     /// Page-space edges covered by the retained canvas, or None if it includes every root.
     pub paint_bounds: std::cell::Cell<Option<[f32; 4]>>,
+    frame_bounds: std::cell::RefCell<navigation::FrameBounds>,
     pub fitted: bool,
     /// The page point an opened comment centred, kept for the next viewport resize.
     pub comment_reveal: Option<[f32; 2]>,
@@ -750,15 +768,8 @@ impl Editor {
         let page = None;
         // Read before laying out: an image finishing during layout still counts as news.
         let images_seen = images.generation();
-        let record_lists = doc.visible_roots(&page).len() <= 32;
-        let ((styled, layout, lists), layout_awaits) = sheet_render::Images::awaiting(|| {
-            if record_lists {
-                sheet_render::lay_out_recorded(&doc, &page, &images)
-            } else {
-                let (styled, layout) = sheet_render::lay_out(&doc, &page, &images);
-                (styled, layout, sheet_render::DisplayLists::default())
-            }
-        });
+        let external::PageLayout { styled, layout, lists, awaits: layout_awaits, .. } =
+            external::PageLayout::full(&doc, &page, &images, None);
         let stage_edit = TextEdit::new(doc.stage_color(&page).unwrap_or(""));
         let layout = Arc::new(layout);
         let mut ed = Editor {
@@ -784,15 +795,21 @@ impl Editor {
             live_pan: Live::new([0.0, 0.0]),
             #[cfg(target_os = "macos")]
             dot_offset: Live::new([0.0, 0.0]),
+            #[cfg(target_os = "macos")]
+            dot_scale: Live::new(1.0),
             live_zoom: Live::new(1.0),
+            zoom_label: rune::LiveText::new("100%"),
+            widest_frame: std::cell::Cell::new(f32::INFINITY),
             gesture: Gesture::Idle,
             drag_live: Live::new([0.0, 0.0]),
             drag_screen: Live::new([0.0, 0.0]),
             resize_region: rune::RetainedRegion::new(),
+            overlay_region: Default::default(),
             viewport: [0.0, 0.0, 0.0, 0.0],
             #[cfg(target_os = "macos")]
             viewport_had_inspector: false,
             paint_bounds: std::cell::Cell::new(None),
+            frame_bounds: Default::default(),
             fitted: false,
             comment_reveal: None,
             collapsed,
@@ -1611,6 +1628,9 @@ impl Editor {
     }
 
     fn install_layout(&mut self, page: external::PageLayout) {
+        // An edit makes the cached trees unusable. Release them now, even if
+        // the next page switch is a long way off.
+        self.page_layouts.retain(|(_, c)| c.doc.as_ptr() == Arc::as_ptr(&self.doc) && c.images_gen == self.images_seen);
         self.display_lists.set(page.lists);
         self.styled = Arc::new(page.styled);
         self.layout = Arc::new(page.layout);
@@ -1801,16 +1821,23 @@ impl Editor {
         self.set_stage_rgba(db, c.with_alpha(if shown { 0.0 } else { 1.0 }), if shown { "Hide page colour" } else { "Show page colour" });
     }
 
-    fn cache_current_page_layout(&mut self) {
+    fn cache_current_page_layout(&mut self, budget: usize) {
         if self.layout_awaits || self.playing.is_some() || self.motion_frame.is_some() {
             return;
         }
         if !self.laid.as_ref().is_some_and(|(d, l)| Arc::ptr_eq(d, &self.doc) && Arc::ptr_eq(l, &self.layout)) {
             return;
         }
-        self.page_layouts.retain(|(p, c)| p != &self.page && c.doc.as_ptr() == Arc::as_ptr(&self.doc));
-        if self.page_layouts.len() >= 16 {
-            self.page_layouts.remove(0);
+        let Some(mut remaining) = budget.checked_sub(layout_bytes(&self.styled, &self.layout)) else { return };
+        // Keep the most recent layouts that fit alongside this one.
+        for (i, (_, c)) in self.page_layouts.iter().enumerate().rev() {
+            if self.page_layouts.len() - i >= 16
+                || layout_bytes(&c.styled, &c.layout) > remaining
+            {
+                self.page_layouts.drain(..=i);
+                break;
+            }
+            remaining -= layout_bytes(&c.styled, &c.layout);
         }
         self.page_layouts.push((
             self.page.clone(),
@@ -1825,13 +1852,22 @@ impl Editor {
         ));
     }
 
-    fn restore_cached_page_layout(&mut self, page: &PageId) -> bool {
-        let Some(pos) = self.page_layouts.iter().position(|(p, c)| {
-            p == page && c.doc.as_ptr() == Arc::as_ptr(&self.doc) && c.images_gen == self.images_seen
-        }) else {
-            return false;
-        };
-        let (_, cached) = self.page_layouts.remove(pos);
+    fn swap_page_layout(&mut self, page: &PageId) -> Option<CachedPageLayout> {
+        self.page_layouts.retain(|(p, c)| {
+            p != &self.page && c.doc.as_ptr() == Arc::as_ptr(&self.doc) && c.images_gen == self.images_seen
+        });
+        // Take the destination first so making room cannot evict it.
+        let next = self.page_layouts.iter().position(|(p, _)| p == page)
+            .map(|pos| self.page_layouts.remove(pos).1);
+        self.cache_current_page_layout(PAGE_CACHE_BYTES);
+        next
+    }
+
+    fn restore_page_layout(&mut self, cached: Option<CachedPageLayout>) {
+        // Release the outgoing page's raster jobs and textures even when
+        // the destination has never been opened.
+        self.frame_cache.clear();
+        let Some(cached) = cached else { return self.relayout() };
         self.display_lists.take();
         self.styled = cached.styled;
         self.layout = cached.layout;
@@ -1840,10 +1876,9 @@ impl Editor {
         self.paint_awaits.set(false);
         self.canvas_gen = cached.canvas_gen;
         self.frame_gens = cached.frame_gens;
-        // Going back to an earlier generation lets the next layout repeat one already rastered.
-        self.frame_cache.clear();
-        self.laid_out(false);
-        true
+        // The document index, instance bindings and variables are unchanged.
+        self.rebuild_layer_rows();
+        self.laid_out(true);
     }
 
     /// Sidebar and keyboard navigation can keep the same viewport, so a layout
@@ -1862,26 +1897,22 @@ impl Editor {
         if self.fitted {
             self.page_cameras.insert(self.page.clone(), (self.pan, self.zoom));
         }
-        self.cache_current_page_layout();
+        let cached = self.swap_page_layout(&page);
         self.reset_page(page);
         if let Some(&(pan, zoom)) = self.page_cameras.get(&self.page) {
             self.set_camera(pan, zoom);
             self.fitted = true;
         }
-        if !self.restore_cached_page_layout(&self.page.clone()) {
-            self.relayout();
-        }
+        self.restore_page_layout(cached);
         if self.fitted {
             self.limit_restored_zoom();
         }
     }
 
     pub(crate) fn set_play_page(&mut self, page: PageId) {
-        self.cache_current_page_layout();
+        let cached = self.swap_page_layout(&page);
         self.reset_page(page);
-        if !self.restore_cached_page_layout(&self.page.clone()) {
-            self.relayout();
-        }
+        self.restore_page_layout(cached);
     }
 
     fn reset_page(&mut self, page: PageId) {
@@ -1918,11 +1949,17 @@ impl Editor {
     pub fn set_camera(&mut self, pan: [f32; 2], zoom: f32) {
         self.agent_motion.cancel_insert();
         self.pan = pan;
+        let previous = (self.zoom * 100.).round();
         self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let percent = (self.zoom * 100.).round();
+        if percent != previous {
+            self.zoom_label.set(format!("{}%", percent as i32));
+        }
         self.live_pan.set(self.pan);
         #[cfg(target_os = "macos")]
         {
             let pitch = self.dot_pitch();
+            self.dot_scale.set(pitch / 24.);
             self.dot_offset.set(pan.map(|v| v.rem_euclid(pitch)));
         }
         self.live_zoom.set(self.zoom);
@@ -1963,9 +2000,15 @@ impl Editor {
         let page = self.page.as_ref().and_then(|id| self.layout.by_node.get(id)).copied().unwrap_or(0);
         let Some(root) = self.layout.boxes.get(page) else { return MAX_ZOOM };
         let point = unproject_hit_point(&self.layout, &self.styled, page, point).unwrap_or(point);
+        let near = self.zoom_candidates(page, point);
+        self.nearest_zoom_limit(point, near.as_deref().unwrap_or(&root.children)).1
+    }
+
+    fn nearest_zoom_limit(&self, point: [f32; 2], frames: &[usize]) -> (f32, f32) {
+        let [_, _, vw, vh] = self.viewport;
         let mut nearest = f32::INFINITY;
         let mut limit = MAX_ZOOM;
-        for &i in sheet_render::paint::in_paint_order(&self.layout, &self.styled, &root.children).iter().rev() {
+        for &i in sheet_render::paint::in_paint_order(&self.layout, &self.styled, frames).iter().rev() {
             let b = &self.layout.boxes[i];
             let [x, y, w, h] = b.rect;
             let style = &self.styled.nodes[b.styled].style;
@@ -1980,7 +2023,7 @@ impl Editor {
                 if distance == 0. { break; }
             }
         }
-        limit
+        (nearest, limit)
     }
 
     /// A camera saved in a larger window can exceed the current frame's limit.
@@ -2061,7 +2104,7 @@ impl Editor {
     pub fn hit(&self, p: [f32; 2]) -> Option<NodeId> {
         let preview = self.motion_frame.as_ref();
         let (styled, layout) = preview.map_or((&self.styled, &self.layout), |(_, styled, layout)| (styled, layout));
-        let mut hit = Self::hit_layout(styled, layout, 0, p, preview.is_some())?;
+        let mut hit = self.hit_layout(styled, layout, 0, p, preview.is_some())?;
         while let Some(owner) = self.doc.locked_by(&hit) {
             hit = self.doc.nodes.get(owner)?.parent_id()?.to_owned();
             if self.page.as_ref() == Some(&hit) { return None; }
@@ -2069,13 +2112,14 @@ impl Editor {
         Some(hit)
     }
 
-    pub(crate) fn hit_layout(styled: &StyledTree, layout: &Layout, root: usize, p: [f32; 2], preview: bool) -> Option<NodeId> {
-        fn walk(l: &Layout, st: &StyledTree, i: usize, p: [f32; 2], preview: bool) -> Option<usize> {
+    pub(crate) fn hit_layout(&self, styled: &StyledTree, layout: &Layout, root: usize, p: [f32; 2], preview: bool) -> Option<NodeId> {
+        fn contains(l: &Layout, i: usize, [x, y]: [f32; 2]) -> bool {
+            let [x0, y0, x1, y1] = l.boxes[i].hit_bounds;
+            x >= x0 - 0.5 && x <= x1 + 0.5 && y >= y0 - 0.5 && y <= y1 + 0.5
+        }
+        fn walk(ed: &Editor, l: &Layout, st: &StyledTree, i: usize, p: [f32; 2], preview: bool) -> Option<usize> {
+            if !contains(l, i, p) { return None; }
             let b = &l.boxes[i];
-            let [bx0, by0, bx1, by1] = b.hit_bounds;
-            if p[0] < bx0 - 0.5 || p[0] > bx1 + 0.5 || p[1] < by0 - 0.5 || p[1] > by1 + 0.5 {
-                return None;
-            }
             let [x, y, w, h] = b.rect;
             let s = &st.nodes[b.styled].style;
             if preview && i != 0 && !b.anonymous && (!s.visible || s.opacity <= 0.001) {
@@ -2088,11 +2132,22 @@ impl Editor {
             if clips && !inside {
                 return None;
             }
-            sheet_render::paint::in_paint_order(l, st, &b.children).iter().rev().copied()
-                .find_map(|child| walk(l, st, child, p, preview))
+            // Avoid sorting or even fetching the styles of thousands of
+            // unrelated siblings on every pointer event.
+            let candidates: Vec<usize>;
+            let children = if b.children.len() > 64 {
+                let [px, py] = p;
+                let near = if preview { None } else { ed.frame_candidates(i, [px - 0.5, py - 0.5, px + 0.5, py + 0.5]) };
+                candidates = near.as_deref().unwrap_or(&b.children).iter().copied().filter(|&c| contains(l, c, p)).collect();
+                &candidates
+            } else {
+                &b.children
+            };
+            sheet_render::paint::in_paint_order(l, st, children).iter().rev().copied()
+                .find_map(|child| walk(ed, l, st, child, p, preview))
                 .or_else(|| (inside && !b.anonymous && i != 0).then_some(i))
         }
-        let b = &layout.boxes[walk(layout, styled, root, p, preview)?];
+        let b = &layout.boxes[walk(self, layout, styled, root, p, preview)?];
         styled.nodes[b.styled].node_id().map(str::to_owned)
     }
 
@@ -3931,11 +3986,18 @@ impl Editor {
     /// The top-level frame of `layout` that `id` is drawn in (itself, or its nearest ancestor
     /// that is a child of the page box).
     pub fn top_root(&self, layout: &Layout, id: &str) -> Option<NodeId> {
-        let tops = &layout.boxes.first()?.children;
+        self.root_in(layout, 0, id).map(|(_, id)| id.to_owned())
+    }
+
+    /// The painted child of a container that owns this layer. A page may
+    /// contain display:contents wrappers that have no box of their own.
+    pub(crate) fn root_in<'a>(&'a self, layout: &Layout, container: usize, id: &'a str) -> Option<(usize, &'a str)> {
+        let tops = &layout.boxes.get(container)?.children;
         let mut at = id;
         loop {
-            if layout.by_node.get(at).is_some_and(|b| tops.contains(b)) {
-                return Some(at.to_owned());
+            // Layout assigns box indices in preorder, before any paint sorting.
+            if let Some(&i) = layout.by_node.get(at) && tops.binary_search(&i).is_ok() {
+                return Some((i, at));
             }
             at = self.doc.nodes.get(at)?.parent_id()?;
         }
@@ -6180,6 +6242,35 @@ mod tests {
     }
 
     #[test]
+    fn large_page_queries_keep_stacking_nearest_frames_and_new_layouts() {
+        let (db, mut ed) = editor();
+        ed.add_page(&db);
+        ed.viewport = [0., 0., 800., 600.];
+        ed.set_camera([0., 0.], 1.);
+        let mut html: String = (0..1100).map(|i| format!(
+            "<main style='position:absolute;left:{}px;top:50px;width:200px;height:120px'></main>", i * 320
+        )).collect();
+        html.push_str("<main style='position:absolute;left:40px;top:60px;width:80px;height:80px;z-index:2'></main>");
+        let plan = ed.doc.import_html(&html, sheet_model::html::Target::Append { parent: ed.page.as_deref() }).expect("frames");
+        let roots = plan.roots;
+        ed.transact(&db, Transaction::new("Screens", plan.operations));
+        let page = ed.layout.by_node[ed.page.as_deref().expect("page")];
+        let near = ed.frame_candidates(page, [0., 0., 800., 600.]).expect("skipped blocks");
+        assert!(near.len() < 200);
+        assert_eq!(ed.hit([80., 80.]).as_ref(), roots.last());
+        for point in [[80., 80.], [260., 80.], [80_000., 100.], [500_000., 300.]] {
+            let all = &ed.layout.boxes[page].children;
+            assert_eq!(ed.zoom_limit_at(point), ed.nearest_zoom_limit(point, all).1);
+        }
+        // A previously omitted block must reappear after an edit.
+        ed.patch_styles(&db, &roots[800], [
+            ("left".into(), Some("50px".into())), ("z-index".into(), Some("3".into())),
+        ].into(), "Move screen");
+        assert_eq!(ed.hit([80., 80.]).as_ref(), Some(&roots[800]));
+        assert_eq!(ed.zoom_limit_at([80., 80.]), 5.);
+    }
+
+    #[test]
     fn zoom_stops_at_the_frame_under_the_pointer_and_keeps_the_anchor() {
         let (db, mut ed) = editor();
         ed.viewport = [276., 8., 1000., 900.];
@@ -6235,6 +6326,23 @@ mod tests {
     }
 
     #[test]
+    fn page_cache_evicts_by_size_and_skips_oversized_layouts() {
+        let (db, mut ed) = editor();
+        ed.add_frame(&db, 200., 200., "First");
+        ed.add_page(&db);
+        ed.add_frame(&db, 300., 200., "Second");
+        ed.set_page(None);
+        assert_eq!(ed.page_layouts.len(), 1);
+        let bytes = layout_bytes(&ed.styled, &ed.layout);
+        ed.cache_current_page_layout(bytes - 1);
+        assert_eq!(ed.page_layouts.len(), 1, "an oversized page should not evict other pages");
+        assert!(ed.page_layouts[0].0.is_some());
+        ed.cache_current_page_layout(bytes);
+        assert_eq!(ed.page_layouts.len(), 1);
+        assert!(ed.page_layouts[0].0.is_none(), "evict the older layout to fit the newer one");
+    }
+
+    #[test]
     fn page_switching_reuses_cached_layouts_and_zoom_reaches_zero_percent() {
         let (db, mut ed) = editor();
         ed.add_frame(&db, 400.0, 300.0, "Home");
@@ -6244,7 +6352,9 @@ mod tests {
         let page2_layout = ed.layout.clone();
         let page2_gen = ed.canvas_gen;
 
+        let rasters = ed.frame_cache.generation();
         ed.set_page(None);
+        assert!(ed.frame_cache.generation() > rasters, "a cold page switch releases the old frame cache");
         let page1_layout = ed.layout.clone();
         let page1_gen = ed.canvas_gen;
         let rasters = ed.frame_cache.generation();
@@ -6257,6 +6367,7 @@ mod tests {
         assert_eq!(ed.canvas_gen, page1_gen);
 
         ed.add_frame(&db, 200.0, 200.0, "Edited");
+        assert!(ed.page_layouts.is_empty(), "drop stale layouts on edit");
         ed.set_page(page2);
         assert!(!Arc::ptr_eq(&ed.layout, &page2_layout), "document edits invalidate cached page layouts");
 

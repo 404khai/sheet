@@ -591,6 +591,8 @@ fn placed(doc: &Document, id: &str) -> bool {
 /// Below this zoom the canvas paints an overview.
 pub const DETAIL_ZOOM: f32 = 0.45;
 
+const OVERVIEW_ZOOM: f32 = 1. / 128.;
+
 /// Quantize camera zoom into coarse LOD tiers so `memo` keys only invalidate when
 /// crossing a detail threshold, never on every continuous pinch/wheel tick.
 pub fn canvas_lod(zoom: f32, visible_roots: usize) -> Option<f32> {
@@ -598,10 +600,16 @@ pub fn canvas_lod(zoom: f32, visible_roots: usize) -> Option<f32> {
         None
     } else if zoom >= 0.22 {
         Some(0.25)
-    } else if zoom >= 0.09 {
+    } else if zoom >= 0.11 {
         Some(0.12)
-    } else {
+    } else if zoom >= 0.08 {
+        // A 14 px heading at this scale is under the 1.5 pt text-hint
+        // threshold. Keep large headings and controls, skip those tiny bars.
+        Some(0.09)
+    } else if zoom >= 0.01 {
         Some(0.06)
+    } else {
+        Some(OVERVIEW_ZOOM)
     }
 }
 

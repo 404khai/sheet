@@ -718,8 +718,33 @@ fn corner_resize() {
 }
 
 #[test]
-#[ignore = "500-frame zoomed-out macOS responsiveness benchmark"]
+#[ignore = "pan and zoom 500 frames on Page 1"]
 fn zoomed_out_500_frames() {
+    navigation_500_frames(NavigationPage::First);
+}
+
+#[test]
+#[ignore = "pan and zoom the same 500 frames inside an added page"]
+fn added_page_500_frames() {
+    navigation_500_frames(NavigationPage::Added);
+}
+
+#[test]
+#[ignore = "pan and zoom 500 screens inside one section"]
+fn grouped_500_frames() {
+    navigation_500_frames(NavigationPage::Grouped);
+}
+
+#[test]
+#[ignore = "pan and zoom 3,000 translucent panels on an added page"]
+fn material_page_500_frames() {
+    navigation_500_frames(NavigationPage::Materials);
+}
+
+enum NavigationPage { First, Added, Grouped, Materials }
+
+fn navigation_500_frames(case: NavigationPage) {
+    let added_page = !matches!(case, NavigationPage::First);
     let dir = tempfile::tempdir().expect("benchmark database");
     let mut app = App::init_at(dir.path().join("sheet.db"), true);
     let db = app.db.as_ref().expect("database");
@@ -727,6 +752,34 @@ fn zoomed_out_500_frames() {
     let frames = 500usize;
     let mut rev = 0i64;
     let mut document = std::sync::Arc::new(db.get(&design.id).expect("read design").document);
+    let page = added_page.then(|| {
+        let node = sheet_model::frames::page_node(sheet_model::frames::PageSpec {
+            name: "Screens", order: 1., width: 1440., height: 900., background: None, open: true,
+        });
+        let id = node.id().to_owned();
+        let tx = Transaction::new("Add page", vec![Operation::NodeInsert { node }]);
+        let Applied::Applied { document: next, revision, .. } = db.apply(&design.id, rev, &tx, "fixture").expect("page") else {
+            panic!("page was not saved");
+        };
+        document = next;
+        rev = revision;
+        id
+    });
+    let parent = if matches!(case, NavigationPage::Grouped) {
+        let plan = document.import_html(
+            "<section style='position:absolute;left:40px;top:80px;width:11000px;height:7200px'></section>",
+            Target::Append { parent: page.as_deref() },
+        ).expect("section");
+        let tx = Transaction::new("Section", plan.operations);
+        let Applied::Applied { document: next, revision, .. } = db.apply(&design.id, rev, &tx, "fixture").expect("section") else {
+            panic!("section was not saved");
+        };
+        document = next;
+        rev = revision;
+        plan.roots.into_iter().next()
+    } else {
+        page.clone()
+    };
     for batch in 0..5 {
         let mut html = String::new();
         if batch == 0 {
@@ -743,14 +796,25 @@ fn zoomed_out_500_frames() {
                 "<main style='position:absolute;left:{x}px;top:{y}px;width:400px;height:320px'>"
             ).expect("frame");
             for card in 0..6 {
-                write!(
-                    html,
-                    "<article><h2>Card {frame}-{card}</h2><p>Metric {card}</p></article>"
-                ).expect("card");
+                if matches!(case, NavigationPage::Materials) {
+                    // Include both preset blurs and a sharp lens with no blur.
+                    let style = [
+                        "-sheet-material:liquid-glass",
+                        "-sheet-material:vibrancy-sidebar dark",
+                        "-sheet-material:liquid-glass-clear;backdrop-filter:blur(0px)",
+                        "-sheet-material:vibrancy;backdrop-filter:blur(12px)",
+                        "-sheet-material:liquid-glass dark;backdrop-filter:blur(4px)",
+                        "-sheet-material:vibrancy-popover;backdrop-filter:blur(8px)",
+                    ][card];
+                    write!(html, "<article style='background:#ffffff55;{style}'>").expect("panel");
+                } else {
+                    html.push_str("<article>");
+                }
+                write!(html, "<h2>Card {frame}-{card}</h2><p>Metric {card}</p></article>").expect("card");
             }
             html.push_str("</main>");
         }
-        let plan = document.import_html(&html, Target::Append { parent: None }).expect("import");
+        let plan = document.import_html(&html, Target::Append { parent: parent.as_deref() }).expect("import");
         let tx = Transaction::new("500 Frames", plan.operations);
         let Applied::Applied { document: next, revision, .. } = db.apply(&design.id, rev, &tx, "fixture").expect("seed") else {
             panic!("not saved");
@@ -765,6 +829,7 @@ fn zoomed_out_500_frames() {
     let open_us = t0.elapsed().as_micros();
 
     let mut rt = rune::Runtime::new(app, crate::view, (1440.0, 900.0), rune::Env::default());
+    rt.check_live_only(false);
     rt.headless_chrome(rune::Chrome::DEFAULT, Some(rune::Titlebar::new(48.)), false);
     let t0 = Instant::now();
     rt.frame(0.0);
@@ -772,6 +837,18 @@ fn zoomed_out_500_frames() {
     let t0 = Instant::now();
     rt.frame(1.0 / 60.0);
     let second_frame_us = t0.elapsed().as_micros();
+    if added_page {
+        let start = Instant::now();
+        rt.update(|a, _| a.with_editor(|e, _| e.switch_page(page.clone())));
+        rt.frame(1.0 / 60.0);
+        println!("switch_page_us={}", start.elapsed().as_micros());
+    }
+    if matches!(case, NavigationPage::Materials) {
+        let ed = rt.state.editor().expect("editor");
+        let blurs = ed.styled.nodes.iter().filter(|n| n.style.backdrop_blur() > 0.).count();
+        assert!(blurs >= 3 * frames, "expected authored backdrop filters on every screen");
+        println!("backdrop_blurs={blurs}");
+    }
 
     // Ensure zoomed out (fit all 500 frames)
     rt.update(|a, _| a.with_editor(|e, _| e.fit()));
@@ -787,14 +864,20 @@ fn zoomed_out_500_frames() {
         pan_out_us.push(t0.elapsed().as_micros());
     }
 
-    // 2. Zoomed-out magnify (pinch zoom)
+    // 2. Pinch around fit, crossing zoom percentages with the pointer over artwork.
+    rt.pointer_move(720., 450.);
+    rt.frame(1. / 60.);
     let mut zoom_out_us = Vec::new();
-    for k in 0..20 {
+    let before = rt.stats.rebuilds;
+    for k in 0..samples() + 8 {
         let t0 = Instant::now();
-        rt.update(|a, _| a.with_editor(|e, _| e.zoom_about([720.0, 450.0], if k % 2 == 0 { 1.02 } else { 0.98 })));
+        let delta = if k % 2 == 0 { 0.04 } else { 1. / 1.04 - 1. };
+        rt.magnify_event(rune::MagnifyEvent::new(delta).at(720., 450.));
         rt.frame(1.0 / 60.0);
-        zoom_out_us.push(t0.elapsed().as_micros());
+        if k == 0 { assert!(rt.state.editor().expect("editor").zoom > fit_zoom); }
+        if k >= 8 { zoom_out_us.push(t0.elapsed().as_micros()); }
     }
+    println!("overview_rebuilds={}", rt.stats.rebuilds - before);
 
     // 3. Zoomed-out pointer move across canvas
     let mut hover_canvas_us = Vec::new();
@@ -831,7 +914,7 @@ fn zoomed_out_500_frames() {
 
     // 6. Zoomed-out sidebar toggle (Comments/Inspector open)
     let t0 = Instant::now();
-    rt.click("panel/right");
+    rt.click(if cfg!(target_os = "macos") { "panel/right" } else { "titlebar/page" });
     rt.frame(1.0 / 60.0);
     let inspector_open_first_us = t0.elapsed().as_micros();
     let mut inspector_anim_us = Vec::new();
@@ -852,13 +935,36 @@ fn zoomed_out_500_frames() {
         pan_in_us.push(t0.elapsed().as_micros());
     }
 
+    // Cross viewport boundaries, including the frames that must mount new artwork.
+    let mut pan_across = Vec::new();
+    let mut zoom_in = Vec::new();
+    for i in 0..samples() + 8 {
+        let start = Instant::now();
+        let dy = if (i / 80) % 2 == 0 { -64. } else { 64. };
+        rt.wheel_event(rune::WheelEvent::new(0., dy).at(720., 450.));
+        rt.frame(1. / 60.);
+        if i == 0 { assert!(rt.state.editor().expect("editor").pan[1] < 0.); }
+        if i >= 8 { pan_across.push(start.elapsed().as_micros()); }
+    }
+    for i in 0..samples() + 8 {
+        let start = Instant::now();
+        let delta = if (i / 12) % 2 == 0 { -0.04 } else { 1. / 0.96 - 1. };
+        rt.magnify_event(rune::MagnifyEvent::new(delta).at(720., 450.));
+        rt.frame(1. / 60.);
+        if i == 0 { assert!(rt.state.editor().expect("editor").zoom < 1.); }
+        if i >= 8 { zoom_in.push(start.elapsed().as_micros()); }
+    }
+    for (name, times) in [("pan_across", pan_across), ("zoom_in", zoom_in), ("zoom_out", zoom_out_us)] {
+        report_navigation(name, times);
+    }
+    println!("retained={:?}", rt.retained_stats());
+
     let med = |mut v: Vec<u128>| { v.sort_unstable(); v[v.len() / 2] };
     println!("nodes={nodes} frames={frames} fit_zoom={fit_zoom:.4}");
     println!("open_us={open_us}");
     println!("first_frame_us={first_frame_us}");
     println!("second_frame_us={second_frame_us}");
     println!("pan_out_med_us={}", med(pan_out_us));
-    println!("zoom_out_med_us={}", med(zoom_out_us));
     println!("hover_canvas_med_us={}", med(hover_canvas_us));
     println!("corner_hover_first_us={corner_hover_first_us}");
     println!("corner_anim_med_us={}", med(corner_anim_us));
@@ -867,4 +973,102 @@ fn zoomed_out_500_frames() {
     println!("inspector_open_first_us={inspector_open_first_us}");
     println!("inspector_anim_med_us={}", med(inspector_anim_us));
     println!("pan_in_med_us={}", med(pan_in_us));
+}
+
+fn report_navigation(name: &str, mut times: Vec<u128>) {
+    times.sort_unstable();
+    println!("{name}_med_us={} {name}_p95_us={}", times[times.len() / 2], times[(times.len() * 95).div_ceil(100) - 1]);
+}
+
+#[test]
+#[ignore = "navigation above the old file limit on a single flat page"]
+fn flat_page_navigation() {
+    use sheet_model::frames::{PageSpec, page_node};
+
+    // Put all 250,001 layers directly on one page.
+    let mut app = App::init_at(":memory:".into(), true);
+    let db = app.db.as_ref().expect("db");
+    let design = db.create("Flat page").expect("design");
+    let mut doc = db.get(&design.id).expect("document").document;
+    let page = page_node(PageSpec { name: "Flat", order: 1., width: 1440., height: 900., background: None, open: true });
+    let parent = page.id().to_owned();
+    doc.roots.push(parent.clone());
+    doc.nodes.insert(parent.clone(), page);
+    for i in 0..250_001 {
+        let id = format!("f{i}");
+        let styles = [
+            ("position".into(), "absolute".into()), ("background".into(), "#dd2020".into()),
+            ("width".into(), "240px".into()), ("height".into(), "180px".into()),
+            ("top".into(), format!("{}px", i / 100 * 210)), ("left".into(), format!("{}px", i % 100 * 260)),
+        ].into();
+        doc.nodes.insert(id.clone(), Node::Element(sheet_model::ElementNode {
+            id, parent_id: Some(parent.clone()), namespace: sheet_model::Namespace::Html,
+            tag: "main".into(), order: i as f64, attributes: Default::default(), styles,
+        }));
+    }
+    db.save(&design.id, &doc, 0).expect("save");
+    drop(doc);
+    app.open(&design.id);
+    app.with_editor(|ed, _| {
+        ed.viewport = [0., 0., 1440., 900.];
+        ed.set_page(Some(parent));
+        ed.set_camera([0., 0.], 1.);
+        ed.fitted = true;
+    });
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.check_live_only(false);
+    rt.frame(0.);
+    rt.frame(1. / 60.);
+    assert!(rt.state.editor().expect("editor").paint_bounds.get().is_some());
+    let mut times = [Vec::new(), Vec::new(), Vec::new()];
+    for i in 0..samples() + 8 {
+        for (gesture, elapsed) in times.iter_mut().enumerate() {
+            let start = Instant::now();
+            match gesture {
+                0 => { rt.pointer_move(400. + (i % 3) as f32 * 260., 270.); }
+                1 => { rt.wheel_event(rune::WheelEvent::new(0., -80.).at(720., 450.)); }
+                _ => {
+                    let delta = if i % 2 == 0 { 0.04 } else { 1. / 1.04 - 1. };
+                    rt.magnify_event(rune::MagnifyEvent::new(delta).at(720., 450.));
+                }
+            }
+            rt.frame(1. / 60.);
+            if i >= 8 { elapsed.push(start.elapsed().as_micros()); }
+        }
+        if i == 0 {
+            let ed = rt.state.editor().expect("editor");
+            assert!(ed.pan[1] < 0. && ed.zoom > 1.);
+        }
+    }
+    for (name, times) in ["hover", "pan", "zoom"].into_iter().zip(times) {
+        report_navigation(name, times);
+    }
+    rt.update(|app, _| app.with_editor(|ed, _| ed.select(Some("f250000".into()))));
+    rt.frame(1. / 60.);
+    let mut selected = Vec::new();
+    for i in 0..samples() + 8 {
+        let start = Instant::now();
+        rt.wheel_event(rune::WheelEvent::new(0., -80.).at(720., 450.));
+        rt.frame(1. / 60.);
+        if i >= 8 { selected.push(start.elapsed().as_micros()); }
+    }
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("root/f250000")));
+    report_navigation("pan_with_selection", selected);
+
+    let start = Instant::now();
+    rt.update(|app, _| app.with_editor(|ed, _| {
+        ed.select(None);
+        ed.fit();
+    }));
+    rt.frame(1. / 60.);
+    println!("flat_fit_us={} instances={}", start.elapsed().as_micros(), rt.instances().len());
+    let mut overview = Vec::new();
+    for i in 0..samples() + 8 {
+        let start = Instant::now();
+        let delta = if i % 2 == 0 { 0.04 } else { 1. / 1.04 - 1. };
+        rt.magnify_event(rune::MagnifyEvent::new(delta).at(720., 450.));
+        rt.frame(1. / 60.);
+        if i >= 8 { overview.push(start.elapsed().as_micros()); }
+    }
+    report_navigation("overview", overview);
 }

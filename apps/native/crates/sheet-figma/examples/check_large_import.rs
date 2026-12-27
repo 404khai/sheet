@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let applied = doc.apply(&Transaction::new("Large import check", plan.operations))?;
         let doc = applied.document;
         eprintln!("applied {} nodes in {:?}", doc.nodes.len(), started.elapsed());
-        let reopened = Document::parse(&doc.to_json())?;
+        let reopened = Document::parse(doc.to_json())?;
         assert_eq!(reopened, doc);
         eprintln!(
             "PASS: {} nodes, {} components, {} instances; applied and JSON round-tripped in {:?}",

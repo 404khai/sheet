@@ -91,7 +91,7 @@ fn imports_penpot_library_sample_as_editable_layers() {
         .expect("apply");
     let doc = applied.document;
     assert_eq!(
-        Document::parse(&doc.to_json()).expect("reopen imported document"),
+        Document::parse(doc.to_json()).expect("reopen imported document"),
         doc
     );
 

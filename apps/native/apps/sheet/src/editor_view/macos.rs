@@ -49,13 +49,11 @@ pub(super) fn dots(t: &Theme, ed: &Editor) -> Option<El> {
     if ed.prototype.is_some() || ed.stage_rgba().is_some() || (ed.pixel_grid && ed.zoom >= super::PIXEL_GRID_ZOOM) {
         return None;
     }
-    // The first dot is centred one pitch before the origin, so the live
-    // offset can travel a whole pitch in either axis without exposing an edge.
-    let pitch = ed.dot_pitch();
-    let start = Some(-1.5 * pitch);
-    Some(DOT.with(|dot| el().key("canvas/dots").pin(start, start, Some(0.), Some(0.))
-        .pixels_tile(dot, [pitch; 2]).pixels_tint(t.dot).live_offset(&ed.dot_offset)
-        .inert().a11y_hidden()))
+    // The scale stays between 1/√2 and √2. A tile and a half before the
+    // origin and 1.5 viewports after it cover the live offset at every zoom.
+    Some(DOT.with(|dot| el().key("canvas/dots").absolute(0., 0.).w_frac(1.5).h_frac(1.5)
+        .live_offset(&ed.dot_offset).live_scale(&ed.dot_scale).origin(0., 0.).inert().a11y_hidden()
+        .child(el().pin(Some(-36.), Some(-36.), Some(0.), Some(0.)).pixels_tile(dot, [24.; 2]).pixels_tint(t.dot))))
 }
 
 // Keep the whole sheet at its final width while the canvas edge uncovers it.

@@ -81,7 +81,7 @@ impl DisplayLists {
             return paint.boxed_with(root, parent, live, wrap);
         };
         let mut frame = Frame { root, commands: recorded.commands.into_iter() };
-        let result = paint.draw(root, parent, live, wrap, Some(&mut frame));
+        let result = paint.draw(root, parent, live, wrap, Children::Recorded(&mut frame));
         debug_assert!(frame.commands.len() == 0);
         result
     }

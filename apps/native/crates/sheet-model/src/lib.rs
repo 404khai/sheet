@@ -50,8 +50,9 @@ pub use pages::{Page, PageId};
 pub use key::{Key, Props};
 
 pub const SCHEMA_VERSION: u32 = 3;
-/// Shared safety ceiling for imports, edits, parsing and repository snapshots.
-pub const MAX_NODES: usize = 250_000;
+/// Per design, across all pages, component templates and expanded instances.
+/// Imports, edits, parsing and repository snapshots share this ceiling.
+pub const MAX_NODES: usize = 1_000_000;
 pub const MAX_ELEMENT_DEPTH: usize = 128;
 pub const PAGE_ATTRIBUTE: &str = "data-sheet-page";
 pub const NAME_ATTRIBUTE: &str = "data-name";
@@ -296,14 +297,17 @@ impl Index {
 }
 
 impl Document {
-    pub fn parse(json: &str) -> Result<Document, ParseError> {
+    pub fn parse(json: impl AsRef<str>) -> Result<Document, ParseError> {
         let doc = Self::parse_for_inspection(json)?;
         doc.check_depth()?;
         Ok(doc)
     }
 
-    pub fn parse_for_inspection(json: &str) -> Result<Document, ParseError> {
-        let doc: Document = serde_json::from_str(json).map_err(ParseError::Json)?;
+    pub fn parse_for_inspection(json: impl AsRef<str>) -> Result<Document, ParseError> {
+        let doc: Document = serde_json::from_str(json.as_ref()).map_err(ParseError::Json)?;
+        // Release an owned database row before validation builds the ordered
+        // child index. Both can take hundreds of megabytes on a large design.
+        drop(json);
         doc.validate_structure()?;
         Ok(doc)
     }

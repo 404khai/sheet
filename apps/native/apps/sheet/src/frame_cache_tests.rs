@@ -1,6 +1,18 @@
 use super::*;
 use sheet_model::{Transaction, html::Target};
 
+#[test]
+fn cached_frames_do_not_isolate_backdrop_filters_or_sharp_lenses() {
+    use rune::el;
+
+    let cached = |e| cache_if_independent(e).vis_flags.cache();
+    assert!(cached(el().child(el().blur(4.))));
+    assert!(cached(el().child(el().effect(1))));
+    assert!(!cached(el().backdrop_blur(12.)));
+    assert!(!cached(el().child(el().child(el().backdrop_blur(4.)))));
+    assert!(!cached(el().child(el().effect(1).effect_backdrop(true))));
+}
+
 fn frame(root_style: &str, content: &str) -> (Document, StyledTree, Layout) {
     let html = format!("<main style='width:360px;height:230px;overflow:hidden;{root_style}'>{content}</main>");
     let empty = Document::empty("frame-cache", "Frame Cache", 0.0);
