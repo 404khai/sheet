@@ -186,7 +186,7 @@ pub(super) fn inspector(t: &Theme, ed: &Editor, width: f32, content: El) -> El {
     panel(t, Sidebar::Inspector, width, col().child(header).child(content))
 }
 
-fn layers(t: &Theme, s: &App, ed: &Editor, width: f32, layout: &Layout) -> El {
+fn layers(t: &Theme, s: &App, ed: &Editor, width: f32, layout: &Layout, blur_allowed: bool) -> El {
     // Leave the leading part of the header to the native window controls.
     let header = row().w_full().h(HEADER).pr(8.).gap(4.).items_center().window_drag()
         .child(el().grow(1.))
@@ -195,7 +195,7 @@ fn layers(t: &Theme, s: &App, ed: &Editor, width: f32, layout: &Layout) -> El {
         .unwrap_or_else(|| el().size(28., 28.).center().child(crate::icons::icon("file", 14., t.muted_fg)));
     let body = col()
         .child(header)
-        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, &s.kits, &s.prefs.shortcuts, width, Some(page))));
+        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, s, ed, width, Some(page), blur_allowed)));
     panel(t, Sidebar::Layers, width, body)
 }
 
@@ -293,7 +293,7 @@ pub(super) fn workspace(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layou
     let center = window_material::raised(t, pane, center.frame_motion(SLIDE));
     let mut panels = row().key("editor-panels").w_full().h_full().padding(GUTTER);
     if let Some(width) = layout.layers {
-        panels = panels.child(layers(t, s, ed, width, layout))
+        panels = panels.child(layers(t, s, ed, width, layout, super::blur_allowed(cx)))
             .child(Sidebar::Layers.divider(t, width, layout.canvas));
     }
     panels = panels.child(center);

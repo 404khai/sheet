@@ -1124,7 +1124,8 @@ fn on_modifiers(s: &mut App, mods: rune::Mods, _: &mut Tx) {
 }
 
 fn with_window_input(app: rune::App<App>) -> rune::App<App> {
-    app.on_open_url(App::open_design_link)
+    app.compositor(sheet_render::glass::GlassCompositor::default())
+        .on_open_url(App::open_design_link)
         .on_key_capture(on_key_capture)
         .on_key_up_capture(|s, ev, tx| {
             if s.pan_key.is_some_and(|key| shortcuts::shortcut(ev, tx).is_some_and(|k| k.physical_key() == key)) {
@@ -1706,12 +1707,6 @@ pub fn main() {
         .max_native_materials(12);
     #[cfg(target_os = "linux")]
     let app = app.app_id(if cfg!(debug_assertions) { "design.sheet.dev" } else { "design.sheet" });
-    // On macOS, chrome over Sheet's own content is liquid glass drawn in the window.
-    let app = if lens::ON && settings::LIQUID_GLASS_SETTING {
-        app.compositor(lens::GlassCompositor::default())
-    } else {
-        app
-    };
     #[cfg(target_os = "macos")]
     let app = menu::install_file_menu(app);
     #[cfg(target_os = "macos")]

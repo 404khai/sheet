@@ -6065,6 +6065,62 @@ mod tests {
     }
 
     #[test]
+    fn design_material_blur_slider_edits_valid_filter_lists() {
+        for (decl, expected) in [
+            ("initial", "blur(20px)"), ("unset", "blur(20px)"), ("revert", "blur(20px)"),
+            ("none", "blur(20px)"), ("inherit", "blur(20px) saturate(1.65)"),
+            ("brightness(2) blur(4px) contrast(.8) blur(3px)", "brightness(2) blur(20px) contrast(.8) blur(3px)"),
+        ] {
+            let (db, mut ed) = editor();
+            assert!(ed.paste_html(&db, &format!("<style>.bar{{-sheet-material:liquid-glass;backdrop-filter:{decl}}}</style>\
+                <main style='-sheet-material:vibrancy'><nav class='bar' style='width:180px;height:48px'>Library</nav></main>")));
+            let bar = ed.doc.nodes.values().filter_map(Node::as_element).find(|e| e.tag == "nav").expect("bar");
+            ed.select(Some(bar.id.clone()));
+            let (value, amount) = ed.backdrop_input();
+            assert_eq!(amount, match decl { "inherit" => 28., d if d.starts_with("brightness") => 4., _ => 6. });
+            let next = crate::props::with_filter(&value, "blur", Some("20px"));
+            assert_eq!(next.as_deref(), Some(expected), "{decl}");
+            ed.set_style(&db, "backdrop-filter", next);
+            assert_eq!(ed.target_style().expect("bar").backdrop_blur(), 20., "{decl}");
+        }
+    }
+
+    #[test]
+    fn design_material_blur_slider_reads_the_first_of_adjacent_blurs() {
+        for (property, first, px) in [("backdrop-filter", "4px", 4.), ("-webkit-backdrop-filter", ".5em", 10.), ("backdrop-filter", "0px", 0.)] {
+            let (db, mut ed) = editor();
+            assert!(ed.paste_html(&db, &format!("<nav style='font-size:20px;-sheet-material:liquid-glass;{property}:blur({first}) blur(30px)'>Library</nav>")));
+            let (value, amount) = ed.backdrop_input();
+            assert_eq!(amount, px);
+            ed.set_style(&db, property, crate::props::with_filter(&value, "blur", Some("20px")));
+            assert_eq!(ed.backdrop_input(), ("blur(20px) blur(30px)".to_owned(), 20.));
+            assert_eq!(ed.target_style().expect("bar").backdrop_blur(), 20f32.hypot(30.));
+        }
+    }
+
+    #[test]
+    fn design_material_edits_override_rules_undo_and_reset_without_changing_the_fill() {
+        use sheet_model::material::PROPERTY;
+        let (db, mut ed) = editor();
+        assert!(ed.paste_html(&db, "<style>.bar{-sheet-material:vibrancy-sidebar dark!important}</style>\
+            <nav class='bar' style='width:180px;height:48px;background-color:white'>Library</nav>"));
+        let original = ed.style_target().expect("selected box");
+        let before = ed.doc.element(&original).expect("box").styles.clone();
+        assert_eq!(ed.effective(PROPERTY), Some("vibrancy-sidebar dark"));
+        ed.set_style(&db, PROPERTY, Some("liquid-glass".into()));
+        assert_eq!(ed.effective(PROPERTY), Some("liquid-glass"));
+        assert!(ed.has_local(PROPERTY));
+        ed.set_style(&db, PROPERTY, Some("none".into()));
+        assert_eq!(ed.target_style().expect("box").material(), None);
+        assert_eq!(ed.style("background-color"), Some("white"));
+        ed.undo(&db);
+        assert_eq!(ed.effective(PROPERTY), Some("liquid-glass"));
+        ed.reset_local(&db, PROPERTY);
+        assert_eq!(ed.effective(PROPERTY), Some("vibrancy-sidebar dark"));
+        assert_eq!(ed.doc.element(&original).expect("box").styles, before);
+    }
+
+    #[test]
     fn resetting_one_instance_style_preserves_placement_and_other_overrides() {
         let (db, mut ed) = editor();
         let frame = flow_frame(&db, &mut ed);

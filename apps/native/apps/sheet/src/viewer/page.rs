@@ -110,7 +110,7 @@ impl PageView {
     /// The page at actual size, from what shows in `bounds`. The flag says whether an image is
     /// still on its way, and the bounds come back when something outside them was left out.
     pub fn paint(&self, doc: &Document, images: &Images, shaders: &Shaders, zoom: f32, scale: f32, bounds: Option<[f32; 4]>) -> (El, bool, Option<[f32; 4]>) {
-        let paint = Paint { layout: &self.layout, styled: &self.styled, doc, media: shaders, images, skip: None, scale };
+        let paint = Paint { blur_allowed: true, layout: &self.layout, styled: &self.styled, doc, media: shaders, images, skip: None, scale };
         let id_of = |r: usize| self.styled.nodes[self.layout.boxes[r].styled].node_id();
         let all = paint.roots();
         let visible: Vec<(usize, usize)> = all.iter().copied().enumerate().filter(|&(_, r)| {

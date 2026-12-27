@@ -391,9 +391,17 @@ pub(super) fn plain_label(doc: &Document, id: &str, s: &ComputedStyle, clips: bo
 
 /// The box shadows of an element. CSS puts the first on top, Rune the last.
 pub(super) fn shadows(s: &ComputedStyle, fx: &EffectsStyle) -> Vec<Shadow> {
-    fx.shadows.iter().rev().map(|sh| Shadow {
+    let mut out = Vec::new();
+    // A soft contact edge and reflected light keep glass visible on a flat
+    // stage, including when a device can only draw the frosted fallback.
+    if let Some(material) = fx.material.filter(|m| m.kind.glass()) {
+        out.push(Shadow { x: 0., y: -1., blur: 3., spread: 0., color: Color::BLACK.alpha(0.13), inset: true });
+        out.push(Shadow { x: 0., y: 1., blur: 0., spread: 0., color: Color::WHITE.alpha(if material.dark { 0.32 } else { 0.68 }), inset: true });
+    }
+    out.extend(fx.shadows.iter().rev().map(|sh| Shadow {
         x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread, color: color(sh.color.resolve(s.color)), inset: sh.inset,
-    }).collect()
+    }));
+    out
 }
 
 impl Op {

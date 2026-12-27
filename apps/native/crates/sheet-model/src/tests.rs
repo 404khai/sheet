@@ -21,6 +21,44 @@ pub(crate) fn seeded() -> Option<u64> {
 }
 
 #[test]
+fn react_keeps_static_checked_controls_interactive() {
+    let doc = Document::empty("d", "Controls", 0.);
+    let plan = doc.import_html("<div><input type='checkbox' checked><input type='radio' checked><input type='checkbox'></div>",
+        html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&Transaction::new("Controls", plan.operations)).expect("apply").document;
+    for lang in [code::Lang::Jsx, code::Lang::Tsx] {
+        let out = doc.to_react(None, code::Styling::Inline, lang).expect("React");
+        assert_eq!(out.matches(" defaultChecked").count(), 2, "{out}");
+        assert!(!out.contains(" checked"));
+    }
+    assert_eq!(doc.to_html().matches(" checked").count(), 2);
+    let plan = doc.import_component(&jsx::Import {
+        symbol: "Toggle".into(), code: "function Toggle() { return <input type='checkbox' defaultChecked />; }".into(),
+        ..Default::default()
+    }).expect("import React initial state");
+    let doc = doc.apply(&Transaction::new("Toggle", plan.operations)).expect("component").document;
+    let template = &doc.components[&plan.component_id].template_root_ids[0];
+    assert!(doc.element(template).expect("input").attributes.contains_key("checked"));
+}
+
+#[test]
+fn design_materials_round_trip_and_default_to_light() {
+    use crate::material::{Kind, Material};
+    for kind in Kind::ALL {
+        let light = Material { kind, dark: false };
+        let dark = Material { kind, dark: true };
+        assert_eq!(Material::parse(kind.name()), Some(light));
+        assert_eq!(Material::parse(&format!("  {}  LIGHT ", kind.name().to_ascii_uppercase())), Some(light));
+        assert_eq!(light.css(), kind.name());
+        assert_eq!(Material::parse(&dark.css()), Some(dark));
+        assert_ne!(light.tint(), dark.tint());
+    }
+    for invalid in ["", "none", "glass", "liquid-glass black", "vibrancy light dark", "none dark"] {
+        assert!(Material::parse(invalid).is_none());
+    }
+}
+
+#[test]
 fn operation_progress_counts_successes_without_exposing_partial_failures() {
     let doc = sample();
     let patch = |id: &str| Operation::NodePatch { id: id.into(), patch: NodePatch::Text { text: "changed".into() } };

@@ -144,11 +144,17 @@ impl StyledTree {
 struct CompiledRule {
     sheet: String,
     rule_id: String,
+    order: usize,
     selector: String,
     selectors: Vec<Selector>,
     declarations: Vec<(String, String, bool)>,
     /// `@container` conditions; each must hold against the nearest container that answers it.
     containers: Vec<ContainerQuery>,
+}
+
+/// Stable author order, including rules inactive at the current viewport.
+pub fn author_rules(doc: &Document) -> impl Iterator<Item = (&sheet_model::StyleSheet, &sheet_model::StyleRule)> {
+    doc.ordered_stylesheets().into_iter().flat_map(|sheet| sheet.ordered_rules().into_iter().map(move |rule| (sheet, rule)))
 }
 
 /// Stylesheets parsed once per document revision.
@@ -383,35 +389,33 @@ impl Sheets {
 
     pub fn compile(doc: &Document, viewport: (f32, f32)) -> Sheets {
         let mut rules = Vec::new();
-        for sheet in doc.ordered_stylesheets() {
-            for rule in sheet.ordered_rules() {
-                let applies = rule.conditions.iter().all(|c| match c {
-                    Condition::Media { query } => media_matches(query, viewport, false),
-                    // Container conditions are tested per element, against its container.
-                    Condition::Supports { query } => supports_matches(query),
-                    Condition::Container { .. } => true,
-                    // Keyframe blocks style no element; motion previews read them.
-                    Condition::Keyframes { .. } => false,
-                });
-                if !applies {
-                    continue;
-                }
-                let containers = rule.conditions.iter().filter_map(|c| match c {
-                    Condition::Container { query } => Some(ContainerQuery::parse(query)),
-                    _ => None,
-                }).collect();
-                let Some(selectors) = parse_list(&rule.selector) else { continue };
-                let mut declarations: Vec<_> = rule
-                    .declarations
-                    .iter()
-                    .map(|(k, v)| {
-                        let (v, imp) = split_important(v);
-                        (k.trim().to_ascii_lowercase_keep_custom(), v, imp)
-                    })
-                    .collect();
-                declarations.sort_by(|a, b| declaration_order(&a.0).cmp(&declaration_order(&b.0)));
-                rules.push(CompiledRule { sheet: sheet.id.clone(), rule_id: rule.id.clone(), selector: rule.selector.clone(), selectors, declarations, containers });
+        for (order, (sheet, rule)) in author_rules(doc).enumerate() {
+            let applies = rule.conditions.iter().all(|c| match c {
+                Condition::Media { query } => media_matches(query, viewport, false),
+                // Container conditions are tested per element, against its container.
+                Condition::Supports { query } => supports_matches(query),
+                Condition::Container { .. } => true,
+                // Keyframe blocks style no element; motion previews read them.
+                Condition::Keyframes { .. } => false,
+            });
+            if !applies {
+                continue;
             }
+            let containers = rule.conditions.iter().filter_map(|c| match c {
+                Condition::Container { query } => Some(ContainerQuery::parse(query)),
+                _ => None,
+            }).collect();
+            let Some(selectors) = parse_list(&rule.selector) else { continue };
+            let mut declarations: Vec<_> = rule
+                .declarations
+                .iter()
+                .map(|(k, v)| {
+                    let (v, imp) = split_important(v);
+                    (k.trim().to_ascii_lowercase_keep_custom(), v, imp)
+                })
+                .collect();
+            declarations.sort_by(|a, b| declaration_order(&a.0).cmp(&declaration_order(&b.0)));
+            rules.push(CompiledRule { order, sheet: sheet.id.clone(), rule_id: rule.id.clone(), selector: rule.selector.clone(), selectors, declarations, containers });
         }
         let index = RuleIndex::build(&rules);
         Sheets { rules, index }
@@ -470,6 +474,9 @@ fn substitute_traced<'a>(value: &'a str, vars: &HashMap<String, Rc<str>>, depth:
         };
         let start = trace.as_ref().map_or(0, |t| t.len());
         let resolved = vars.get(name).and_then(|v| {
+            // An unregistered custom property's initial value is guaranteed
+            // invalid. Resetting it exposes the fallback in var(--x, ...).
+            if v.trim().eq_ignore_ascii_case("initial") { return None; }
             if let Some(t) = trace.as_deref_mut() && !t.iter().any(|n| n == name) { t.push(name.to_owned()); }
             substitute_traced(v, vars, depth + 1, trace.as_deref_mut())
         }).or_else(|| {
@@ -598,16 +605,21 @@ pub struct LiveStyles {
     pub inputs: LiveInputs,
 }
 
+/// Custom properties in scope at each inspected element. Siblings with no
+/// local declarations share their parent's map.
+pub type VariableScopes = HashMap<NodeId, Rc<HashMap<String, Rc<str>>>>;
+
 struct Capture<'a> {
     root: &'a str,
     ids: &'a HashSet<NodeId>,
     snapshots: &'a mut HashMap<NodeId, BTreeMap<String, String>>,
     trace: Option<&'a mut Trace>,
+    scopes: Option<&'a mut VariableScopes>,
 }
 
 impl<'a> Capture<'a> {
     fn new(ids: &'a HashSet<NodeId>, snapshots: &'a mut HashMap<NodeId, BTreeMap<String, String>>) -> Self {
-        Self { root: "", ids, snapshots, trace: None }
+        Self { root: "", ids, snapshots, trace: None, scopes: None }
     }
 }
 
@@ -1007,15 +1019,18 @@ impl StyledTree {
                         _ => None,
                     };
                     let mut trace = capture.as_mut().and_then(|c| c.trace.as_deref_mut());
-                    for ((important, inline, ..), k, raw, rule) in &decls {
+                    for ((important, inline, specificity, _), k, raw, rule) in &decls {
                         let k = k.as_ref();
-                        let source = || Declaration::new(doc, node, k, raw, *important, *inline == 1, *rule);
+                        let source = || Declaration::new(doc, node, k, raw, *important, *inline == 1, rule.map(|r| (r, *specificity)));
                         if k.starts_with("--") {
                             if let Some(t) = &mut trace { t.insert(i, k, source(), Vec::new()); }
                             continue;
                         }
                         let mut bindings = Vec::new();
-                        let Some(v) = substitute_traced(raw, &own_vars, 0, trace.is_some().then_some(&mut bindings)) else { continue };
+                        // Failed substitution is invalid at computed-value time.
+                        // The winning declaration still replaces earlier values.
+                        let v = substitute_traced(raw, &own_vars, 0, trace.is_some().then_some(&mut bindings))
+                            .unwrap_or(Cow::Borrowed("unset"));
                         // An SVG attribute may leave out the unit CSS asks for.
                         let attribute = svg && *inline == 0 && rule.is_none();
                         let v = if attribute && matches!(k, "font-size" | "letter-spacing") && v.trim().parse::<f32>().is_ok_and(f32::is_finite) {
@@ -1072,6 +1087,9 @@ impl StyledTree {
                                 if e.id == c.root {
                                     capture_inherited_text(&style, &mut values);
                                 }
+                                if let Some(scopes) = &mut c.scopes {
+                                    scopes.insert(e.id.clone(), own_vars.clone());
+                                }
                                 c.snapshots.insert(e.id.clone(), values);
                             }
                             let mut attributes = e.attributes.clone();
@@ -1112,12 +1130,12 @@ impl StyledTree {
 }
 
 /// Whether `name: value` is invalid, so that the declaration before it still applies. Ask before
-/// expanding a shorthand: none of its longhands count then. Only the properties whose whole value
-/// is checked, backgrounds with their sizes and corner radii, are ever dropped here.
+/// expanding a shorthand: none of its longhands count then. Only drop properties
+/// whose entire value we can validate.
 pub fn drops_declaration(name: &str, value: &str) -> bool {
     match name {
         "background" => !valid_background(value),
-        "object-position" | "background-size" | "mask-size" | "-webkit-mask-size" => !supports_declaration(name, value),
+        sheet_model::material::PROPERTY | "object-position" | "background-size" | "mask-size" | "-webkit-mask-size" => !supports_declaration(name, value),
         _ if name.starts_with("border-") && name.ends_with("-radius") => !supports_declaration(name, value),
         _ => false,
     }

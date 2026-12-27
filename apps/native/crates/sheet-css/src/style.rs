@@ -4,6 +4,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+use sheet_model::material::{self, Material};
+
 use crate::color::{ColorValue, Rgba, parse_color};
 use crate::length::{Length, Units, parse_length};
 use crate::paint::{BackgroundClip, Blend, BoxArea, ClipShape, ColorFilter, FilterOp, Image, Shadow, TileSize, Transform, is_position, parse_blend, parse_clip, parse_filter, parse_image_layers, parse_position, parse_shadows, parse_transforms};
@@ -587,7 +589,10 @@ pub struct EffectsStyle {
     pub text_shadows: Vec<Shadow>,
     pub transforms: Vec<Transform>,
     pub transform_origin: [Length; 2],
-    pub backdrop_blur: f32,
+    /// Computed list, including any material defaults. A color step between two
+    /// blurs is significant because its output can clamp before the next blur.
+    pub backdrop_filter: Vec<FilterOp>,
+    pub material: Option<Material>,
 }
 
 impl Default for EffectsStyle {
@@ -617,12 +622,68 @@ impl Default for EffectsStyle {
             text_shadows: Vec::new(),
             transforms: Vec::new(),
             transform_origin: [Length::pct(50.0), Length::pct(50.0)],
-            backdrop_blur: 0.0,
+            backdrop_filter: Vec::new(),
+            material: None,
         }
     }
 }
 
 impl EffectsStyle {
+    /// Fill in missing preset steps only after both declarations have cascaded.
+    /// An explicit blur(0px) asks for sharp glass.
+    fn apply_material(&mut self, material: Material) {
+        let steps = &mut self.backdrop_filter;
+        let at = steps.iter().position(|op| matches!(op, FilterOp::Blur(_))).unwrap_or_else(|| {
+            steps.insert(0, FilterOp::Blur(material.kind.blur()));
+            0
+        });
+        if !steps.iter().any(|op| matches!(op, FilterOp::Color(ColorFilter::Saturate(_)))) {
+            steps.insert(at + 1, FilterOp::Color(ColorFilter::Saturate(material.kind.saturation())));
+        }
+    }
+
+    /// Include every blur when sizing the backdrop or checking a cache boundary.
+    pub fn backdrop_blurs(&self) -> impl Iterator<Item = f32> + '_ {
+        self.backdrop_filter.iter().filter_map(|op| match op {
+            FilterOp::Blur(v) => Some(*v),
+            _ => None,
+        })
+    }
+
+    /// The inspector edits the first blur in a chain.
+    pub fn backdrop_blur(&self) -> f32 {
+        self.backdrop_blurs().next().unwrap_or(0.)
+    }
+
+    /// The effective filter list for inspection, inheritance and browser output.
+    pub fn backdrop_css(&self) -> String {
+        let mut filter = String::new();
+        for &op in &self.backdrop_filter {
+            if !filter.is_empty() { filter.push(' '); }
+            let step = match op {
+                FilterOp::Blur(v) => {
+                    filter.push_str(&format!("blur({v}px)"));
+                    continue;
+                }
+                FilterOp::Color(step) => step,
+                FilterOp::DropShadow(_) => continue,
+            };
+            let (name, value) = match step {
+                ColorFilter::Brightness(v) => ("brightness", v),
+                ColorFilter::Contrast(v) => ("contrast", v),
+                ColorFilter::Saturate(v) => ("saturate", v),
+                ColorFilter::Grayscale(v) => ("grayscale", v),
+                ColorFilter::Sepia(v) => ("sepia", v),
+                ColorFilter::Invert(v) => ("invert", v),
+                ColorFilter::Opacity(v) => ("opacity", v),
+                ColorFilter::HueRotate(v) => ("hue-rotate", v),
+            };
+            let unit = if matches!(step, ColorFilter::HueRotate(_)) { "rad" } else { "" };
+            filter.push_str(&format!("{name}({value}{unit})"));
+        }
+        if filter.is_empty() { "none".into() } else { filter }
+    }
+
     /// The CSS layer the painted image at `index` is.
     pub fn background_layer(&self, index: usize) -> usize {
         self.background_layers.get(index).copied().unwrap_or(index)
@@ -900,7 +961,17 @@ impl ComputedStyle {
 
     #[inline]
     pub fn backdrop_blur(&self) -> f32 {
-        self.effects.as_deref().map_or(0.0, |e| e.backdrop_blur)
+        self.effects.as_deref().map_or(0.0, EffectsStyle::backdrop_blur)
+    }
+
+    #[inline]
+    pub fn has_backdrop(&self) -> bool {
+        self.effects.as_deref().is_some_and(|fx| !fx.backdrop_filter.is_empty())
+    }
+
+    #[inline]
+    pub fn material(&self) -> Option<Material> {
+        self.effects.as_deref()?.material
     }
 
     /// Whether part of the background shows only in the letters.
@@ -917,7 +988,16 @@ impl ComputedStyle {
 
     /// The background color behind the letters, which is not one that only fills them.
     pub fn box_color(&self) -> Option<Rgba> {
-        (self.background_color.is_visible() && self.color_clip() != BackgroundClip::Text).then_some(self.background_color)
+        if self.color_clip() == BackgroundClip::Text { return None; }
+        let fill = self.background_color;
+        let Some(material) = self.material() else { return fill.is_visible().then_some(fill) };
+        // A rectangle or frame often starts with an opaque fill. Use it as a tint
+        // over the material and leave the authored fill intact for removal/undo.
+        let [r, g, b, a] = material.tint();
+        let base = Rgba::rgb8(r, g, b);
+        let tint = fill.a.min(if material.dark { 0.18 } else { 0.32 });
+        let alpha = tint + (1.0 - tint) * f32::from(a) / 255.0;
+        Some(base.mix(fill.with_alpha(1.0), tint / alpha, false).with_alpha(alpha))
     }
 
     fn set_text(&mut self, change: impl FnOnce(&mut TextDetail)) {
@@ -1527,10 +1607,23 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     s.effects_mut().filter = filter;
                 }
             }
+            material::PROPERTY => {
+                let material = Material::parse(v);
+                if material.is_some() || s.effects.is_some() {
+                    s.effects_mut().material = material;
+                }
+            }
             "backdrop-filter" | "-webkit-backdrop-filter" => {
-                let blur = parse_filter(v, &u).into_iter().find_map(|op| if let FilterOp::Blur(v) = op { Some(v) } else { None }).unwrap_or(0.0);
-                if blur != 0.0 || s.effects.is_some() {
-                    s.effects_mut().backdrop_blur = blur;
+                let mut steps = Vec::new();
+                for op in parse_filter(v, &u) {
+                    match (steps.last_mut(), op) {
+                        (Some(FilterOp::Blur(prev)), FilterOp::Blur(v)) => *prev = prev.hypot(v),
+                        (_, FilterOp::DropShadow(_)) => {}
+                        _ => steps.push(op),
+                    }
+                }
+                if !steps.is_empty() || s.effects.is_some() {
+                    s.effects_mut().backdrop_filter = steps;
                 }
             }
             "object-position" if is_position(v, &u) => s.object_position = parse_position(v, &u),
@@ -1677,6 +1770,9 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             s.effects_mut().transforms = combined;
         }
     }
+    if let Some(material) = s.material() {
+        s.effects_mut().apply_material(material);
+    }
     // The usual way to write a line limit. Browsers lay its text out as in a block.
     let is = |name: &str, value: &str| get(name).is_some_and(|v| v.trim().eq_ignore_ascii_case(value));
     if s.line_clamp.is_some_and(|n| n > 0) && is("display", "-webkit-box") && is("-webkit-box-orient", "vertical") {
@@ -1707,6 +1803,14 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
 
 fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
     match name {
+        material::PROPERTY => s.effects_mut().material = p.material(),
+        "backdrop-filter" | "-webkit-backdrop-filter" => {
+            if let Some(from) = p.effects.as_deref() {
+                s.effects_mut().backdrop_filter.clone_from(&from.backdrop_filter);
+            } else if s.effects.is_some() {
+                s.effects_mut().backdrop_filter.clear();
+            }
+        }
         "background-color" => s.background_color = p.background_color,
         "object-fit" => s.object_fit = p.object_fit,
         "object-position" => s.object_position.clone_from(&p.object_position),

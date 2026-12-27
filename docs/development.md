@@ -27,7 +27,7 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 | `apps/native/crates/sheet-updates` | In-app updates on macOS, Windows and Linux: signed feeds, install checks, and the `package-updates` release packager |
 | `apps/native/crates/sheet-appkit` | Minimal `unsafe` macOS AppKit integrations isolated behind safe Rust functions |
 | `apps/native/vendor/grafta-figfile` | Vendored patched Figma `.fig` decoder (pinned via `[patch.crates-io]`) |
-| `apps/native/vendor/rune-fx` | Vendored patched Rune GPU effects crate (pinned via `[patch."https://github.com/anomalyco/rune"]`) |
+| `apps/native/crates/sheet-render/src/glass.rs` | In-canvas Liquid Glass using Rune's GPU effects. The editor and captures sample the rendered design. Window vibrancy in the design uses Rune's backdrop blur and saturation. |
 
 ### UI kits
 
@@ -129,7 +129,7 @@ cargo run -p sheet-server --example web -- /path/to/copy/sheet.db
 
 - `crates/sheet-render/src/paint.rs` translates every laid-out box into Rune elements with fills, per-side borders, border radii, shadows, linear/radial/conic gradients (tiled when `background-size` requests it), opacity layers, clipping, transforms, blur, inline SVG vector shapes, rich text with horizontally padded inline boxes (inline boxes use text line-height and omit top/bottom padding), and live shader frames.
 - `@container` rules resolve after a first layout pass measures each query container; resized query containers and combined CSS states restyle in Play without redundant hover layout passes.
-- **Compositor:** `LIQUID_GLASS_SETTING` is currently `false` on `main`, so `apps/sheet/src/lib.rs` skips installing the inactive glass compositor at startup. Vibrancy (macOS per-view materials, Windows Mica, Linux Blur) is controlled independently via the **Vibrancy** switch in **Settings → General**.
+- `sheet-render::glass::GlassCompositor` draws backdrop filters and lenses below a layer's fill and children. Frames without backdrop effects use Rune's default UI path. When automatic blur is off and the GPU lacks the storage buffers for Rune's lens renderer, a uniform-buffer shader samples the backdrop for frost. Refraction requires the lens renderer. The design's [materials](workflows.md#liquid-glass-and-vibrancy) are independent of **Settings → General → Vibrancy**, which controls the host window.
 
 ## Common commands
 

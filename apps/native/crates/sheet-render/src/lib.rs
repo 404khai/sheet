@@ -9,6 +9,7 @@ mod comparison;
 pub mod css_geom;
 pub mod device;
 pub mod fonts;
+pub mod glass;
 mod image_issues;
 pub mod images;
 pub mod outline;

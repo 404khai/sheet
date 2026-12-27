@@ -591,6 +591,7 @@ fn scale_10k() {
     let culled_roots = rt.state.editor().map(|ed| {
         let view = ed.padded_view().expect("view");
         let paint = sheet_render::Paint {
+            blur_allowed: true,
             layout: &ed.layout,
             styled: &ed.styled,
             doc: &ed.doc,

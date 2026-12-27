@@ -11,6 +11,7 @@ use sheet_model::{
 };
 
 mod fonts;
+pub(crate) mod materials;
 mod projection;
 #[cfg(test)]
 mod tests;
@@ -113,6 +114,9 @@ pub(crate) fn export_with_images(
     let mut warnings = Vec::new();
     if !options.full_css && projection::compact(&mut out, styling, component_code) {
         warnings.push("Kept CSS with uncertain selectors or dynamic dependencies. Use fullCss for all authored rules.");
+    }
+    if materials::project(&mut out, images, component_code) {
+        warnings.push("Browser CSS approximates native materials with tint and backdrop filters. Export a PNG to retain glass refraction.");
     }
     if root.and_then(|id| doc.nodes.get(id)).and_then(Node::parent_id).is_some() {
         warnings.push(FRAGMENT_CONTEXT);
