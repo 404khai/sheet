@@ -1,4 +1,4 @@
-use crate::{Length, color::parse_color, length::{Units, parse_length}, paint, selector::{Pseudo, Selector}, style, tokens};
+use crate::{color::parse_color, length::{Units, parse_length}, paint, selector::{Pseudo, Selector}, style, tokens};
 
 pub fn supports_matches(query: &str) -> bool {
     fn condition(s: &str, depth: u8) -> Option<bool> {
@@ -72,7 +72,7 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
     if name.starts_with("--") { return name.len() > 2 && !name.contains(char::is_whitespace); }
     let units = Units { em: 16., rem: 16., vw: 1280., vh: 720. };
     let numeric = |s: &str| s.parse::<f32>().ok().filter(|n| n.is_finite());
-    let size = |s: &str| matches!(parse_length(s, &units), Some(Length::Calc { px, pct }) if px.is_finite() && pct.is_finite());
+    let size = |s: &str| parse_length(s, &units).and_then(|l| l.resolve(100.)).is_some_and(f32::is_finite);
     let wide = matches!(v, "initial" | "inherit" | "unset" | "revert")
         || v.contains("var(") && v.match_indices("var(").all(|(at, _)| {
             v[at + 4..].trim_start().starts_with("--") && !v[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -82,8 +82,9 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "position" => matches!(v, "absolute" | "fixed" | "sticky" | "relative" | "static" | "-webkit-sticky"),
         "color" | "background-color" | "-webkit-text-fill-color" | "fill" | "stroke" => parse_color(v).is_some(),
         "background" | "background-image" | "mask-image" | "-webkit-mask-image" => name == "background" && parse_color(v).is_some()
-            || tokens::split_top(v, ',').iter().all(|s| *s == "none" || paint::parse_image(s).is_some()),
+            || tokens::split_top(v, ',').iter().all(|s| *s == "none" || paint::parse_image(s, &units).is_some()),
         "background-position" | "mask-position" | "-webkit-mask-position" => tokens::split_top(v, ',').into_iter().all(|s| paint::is_position(s, &units)),
+        "background-size" | "mask-size" | "-webkit-mask-size" => tokens::split_top(v, ',').into_iter().all(|s| paint::TileSize::parse(s, &units).is_some()),
         "background-origin" => tokens::split_top(v, ',').into_iter().all(|s| paint::BoxArea::parse(s).is_some()),
         "background-clip" | "-webkit-background-clip" => tokens::split_top(v, ',').into_iter().all(|s| paint::BackgroundClip::parse(s).is_some()),
         "filter" => v == "none" || tokens::split_ws(v).into_iter().all(|f| paint::filter_op(f, &units).is_some()),

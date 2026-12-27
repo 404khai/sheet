@@ -2853,13 +2853,9 @@ impl Editor {
         }
         // A layer pinned right, bottom, centre or by scale has no px offset to read; take it
         // from where it is laid out in its frame.
-        let laid = || {
-            let frame = self.containing_box(id)?;
-            let r = self.layout.boxes[*self.layout.by_node.get(id)?].rect;
-            Some(((r[0] - frame[0]).round(), (r[1] - frame[1]).round()))
-        };
-        let left = px(e.styles.get("left")).or_else(|| computed.inset.left.fixed()).or_else(|| laid().map(|l| l.0)).unwrap_or(0.0);
-        let top = px(e.styles.get("top")).or_else(|| computed.inset.top.fixed()).or_else(|| laid().map(|l| l.1)).unwrap_or(0.0);
+        let laid = || self.spans(id).map(|spans| spans.map(|span| span.at));
+        let left = px(e.styles.get("left")).or_else(|| computed.inset.left.fixed()).or_else(|| laid().map(|at| at[0])).unwrap_or(0.0);
+        let top = px(e.styles.get("top")).or_else(|| computed.inset.top.fixed()).or_else(|| laid().map(|at| at[1])).unwrap_or(0.0);
         Some((left, top))
     }
 
@@ -3765,25 +3761,11 @@ impl Editor {
         if !self.can_move(id) {
             return None;
         }
-        let &b = self.layout.by_node.get(id)?;
-        let [x, y, ..] = self.layout.boxes[b].rect;
-        let mut origin = [0.0, 0.0];
-        let mut cur = self.doc.nodes.get(id).and_then(Node::parent_id).map(str::to_owned);
-        while let Some(c) = cur {
-            let positioned = self.styled.by_id.get(&c).is_some_and(|&i| self.styled.nodes[i].style.position != sheet_css::style::Position::Static);
-            if positioned && self.page.as_deref() != Some(c.as_str()) {
-                if let Some(&cb) = self.layout.by_node.get(&c) {
-                    let r = self.layout.boxes[cb].rect;
-                    origin = [r[0], r[1]];
-                }
-                break;
-            }
-            cur = self.doc.nodes.get(&c).and_then(Node::parent_id).map(str::to_owned);
-        }
+        let [x, y] = self.spans(id)?;
         let mut styles = BTreeMap::new();
         styles.insert("position".into(), Some("absolute".to_owned()));
-        styles.insert("left".into(), Some(fmt_px((x + moved[0] - origin[0]).round())));
-        styles.insert("top".into(), Some(fmt_px((y + moved[1] - origin[1]).round())));
+        styles.insert("left".into(), Some(fmt_px(x.at + moved[0].round())));
+        styles.insert("top".into(), Some(fmt_px(y.at + moved[1].round())));
         Some(styles)
     }
 
@@ -4207,7 +4189,7 @@ impl Editor {
             "height" => r(h),
             "border-width" => r(self.styled.nodes[self.layout.boxes[i].styled].style.border.top.used_width()),
             "border-radius" => {
-                let [rx, ry] = self.styled.nodes[self.layout.boxes[i].styled].style.radius[0];
+                let [rx, ry] = &self.styled.nodes[self.layout.boxes[i].styled].style.radius[0];
                 r(rx.resolve(w).unwrap_or(0.0).min(ry.resolve(h).unwrap_or(0.0)))
             }
             _ => return None,
@@ -5288,6 +5270,152 @@ mod tests {
         assert_eq!(style(&ed, "b", "left"), Some(fmt_px((b[0] + 30.0 - f[0]).round())));
         assert_eq!(style(&ed, "b", "top"), Some(fmt_px((b[1] + 40.0 - f[1]).round())));
         assert!(ed.movable("b").is_some(), "now it drags freely");
+        // Its margins and the frame's border stay out of its place, as CSS adds them to it.
+        ed.select(Some(frame.clone()));
+        ed.set_style(&db, "border", Some("6px solid #000".into()));
+        ed.select(Some("c".into()));
+        ed.set_style(&db, "margin", Some("7px 11px 13px 17px".into()));
+        let before = ed.layout.boxes[ed.layout.by_node["c"]].rect;
+        ed.commit_free_drop(&db, "c", [30.0, 40.0]);
+        assert_eq!(ed.layout.boxes[ed.layout.by_node["c"]].rect, [before[0] + 30.0, before[1] + 40.0, before[2], before[3]]);
+    }
+
+    /// A frame on the page has no layer around it, so its place is read from the page.
+    #[test]
+    fn a_frame_placed_by_percentages_or_math_drags_from_where_it_is() {
+        let (db, mut ed) = editor();
+        ed.add_frame(&db, 200.0, 120.0, "Card");
+        let id = ed.selected.clone().expect("frame");
+        for (left, top) in [("min(10%, 90px)", "max(5%, 30px)"), ("10%", "calc(5% + 12px)"), ("40px", "30px")] {
+            ed.set_style(&db, "left", Some(left.into()));
+            ed.set_style(&db, "top", Some(top.into()));
+            let [x, y, ..] = ed.layout.boxes[ed.layout.by_node[&id]].rect;
+            assert!(x > 0.0 && y > 0.0, "{left} {top}: {x},{y}");
+            assert_eq!(ed.movable(&id), Some((x.round(), y.round())), "{left} {top}");
+        }
+    }
+
+    /// Layout puts a margin beside the inset, so an inset read from where a layer is laid out
+    /// must not have it in it as well.
+    #[test]
+    fn a_nudge_moves_a_layer_with_margins_by_one_point() {
+        let (db, mut ed) = editor();
+        ed.add_frame(&db, 200.0, 120.0, "Card");
+        let card = ed.selected.clone().expect("frame");
+        let at = |ed: &Editor, id: &str| ed.layout.boxes[ed.layout.by_node[id]].rect;
+        let restyle = |ed: &mut Editor, id: &str, styles: &str| {
+            let old: Vec<_> = ed.doc.element(id).expect("layer").styles.keys().map(|key| (key.to_string(), None)).collect();
+            let new = styles.split(';').filter_map(|s| s.split_once(':')).map(|(key, value)| (key.to_owned(), Some(value.to_owned())));
+            ed.patch_styles(&db, id, old.into_iter().chain(new).collect(), "Styles");
+        };
+        let nudged = |ed: &mut Editor, id: &str, styles: &str| {
+            restyle(ed, id, styles);
+            ed.select(Some(id.to_owned()));
+            let before = at(ed, id);
+            ed.nudge(&db, 1.0, 0.0);
+            ed.nudge(&db, 0.0, 1.0);
+            (before, at(ed, id))
+        };
+        let moved = |[x, y, w, h]: [f32; 4]| [x + 1.0, y + 1.0, w, h];
+
+        let on_page = "position:absolute;width:200px;height:120px";
+        let (before, after) = nudged(&mut ed, &card, &format!("{on_page};left:min(100%, 40px);margin-left:10px;top:max(1px, 30px - 0%);margin-top:-7px"));
+        assert_eq!((before, after), ([50.0, 23.0, 200.0, 120.0], [51.0, 24.0, 200.0, 120.0]));
+        for styles in [
+            "left:min(100%, 40px);top:min(100%, 40px);margin:min(2%, 90px)",
+            "left:min(100%, 40.4px);top:min(100%, 40.4px);margin:10.4px",
+            "left:5%;top:5%;margin:calc(3px + 1%)",
+            "left:40px;top:30px;margin:10px",
+        ] {
+            let (before, after) = nudged(&mut ed, &card, &format!("{on_page};{styles}"));
+            assert_eq!(after, moved(before), "{styles}");
+        }
+
+        // In a frame the other sides count too, and all of them start inside its border.
+        for border in ["", ";border:6px solid #000", ";border-width:3px 9px 1px 5px;border-style:solid"] {
+            restyle(&mut ed, &card, &format!("position:absolute;left:40px;top:40px;width:300px;height:200px{border}"));
+            if !ed.doc.nodes.contains_key("pinned") {
+                let kid = sheet_model::ElementNode {
+                    id: "pinned".into(), parent_id: Some(card.clone()), order: 1.0, namespace: sheet_model::Namespace::Html, tag: "div".into(),
+                    attributes: BTreeMap::new(), styles: Default::default(),
+                };
+                ed.transact(&db, Transaction::new("Kid", vec![Operation::NodeInsert { node: Node::Element(kid) }]));
+            }
+            for styles in [
+                "width:50px;height:40px;right:20px;bottom:10px",
+                "width:50px;height:40px;right:20px;bottom:10px;margin:7px 11px 13px 17px",
+                "width:50px;height:40px;right:min(20px, 90%);bottom:min(10px, 90%);margin:4%",
+                "left:20px;right:30px;top:10px;bottom:12px;margin:7px 11px 13px 17px",
+                "width:50px;height:40px;left:calc(50% + 3px);top:calc(50% - 9px);margin:7px 11px",
+                "width:20%;height:20%;left:10%;top:10%;margin:6px",
+                "width:50px;height:40px;left:min(20%, 90px);top:min(20%, 90px);margin:6px",
+                "width:50px;height:40px;margin:7px 11px",
+            ] {
+                let (before, after) = nudged(&mut ed, "pinned", &format!("position:absolute;{styles}"));
+                assert_eq!(after, moved(before), "{styles}{border}");
+            }
+        }
+    }
+
+    #[test]
+    fn pinning_a_layer_with_margins_leaves_it_where_it_is() {
+        use crate::constraints::{Axis, Pin};
+        let (db, mut ed) = editor();
+        assert!(ed.paste_html(&db, "<main style='position:absolute;left:60px;top:40px;width:400px;height:300px;box-sizing:border-box;border:5px solid #000'><div style='position:absolute;left:30px;top:20px;width:50px;height:40px;margin:7px 11px 13px 17px'></div></main>"));
+        let kid = ed.index.children(ed.selected.as_deref().expect("frame"))[0].clone();
+        ed.select(Some(kid.clone()));
+        let at = |ed: &Editor| ed.layout.boxes[ed.layout.by_node[&kid]].rect;
+        let before = at(&ed);
+        assert_eq!(before, [112.0, 72.0, 50.0, 40.0]);
+        for pin in Pin::ALL.into_iter().chain([Pin::Start]) {
+            for axis in [Axis::X, Axis::Y] {
+                ed.set_constraint(&db, axis, pin);
+                assert_eq!(ed.constraint(axis), Some(pin));
+                assert_eq!(at(&ed), before, "{pin:?} {axis:?}: {:?}", ed.doc.element(&kid).map(|e| &e.styles));
+            }
+        }
+    }
+
+    #[test]
+    fn nudge_fractional_margin_and_free_drop_basis_shift_stay_exact() {
+        let (db, mut ed) = editor();
+        // S4a: 250px frame with left:min(100%,40px);margin-left:5% (52.5 -> rounded 53).
+        // A one-point nudge must land at 54, not 55.
+        assert!(ed.paste_html(&db, "<main style='position:absolute;left:0;top:0;width:250px;height:200px'><div style='position:absolute;left:min(100%,40px);top:0;width:50px;height:40px;margin-left:5%'></div></main>"));
+        let kid = ed.index.children(ed.selected.as_deref().expect("frame"))[0].clone();
+        ed.select(Some(kid.clone()));
+        assert_eq!(ed.layout.boxes[ed.layout.by_node[&kid]].rect[0], 53.0);
+        ed.nudge(&db, 1.0, 0.0);
+        assert_eq!(ed.layout.boxes[ed.layout.by_node[&kid]].rect[0], 54.0);
+
+        // S4b: Alt-drag of a flow child in a 200px content-box flex frame with 20px padding
+        // shifts margin-left:min(10%,30px) from 20px (flow) to 24px (absolute padding box).
+        // Dragging 30px from x=40 must land at 70, not 74.
+        let (db, mut ed) = editor();
+        assert!(ed.paste_html(&db, "<main style='position:absolute;left:0;top:0;display:flex;width:200px;height:200px;padding:20px;box-sizing:content-box'><div style='width:50px;height:40px;margin-left:min(10%,30px)'></div></main>"));
+        let kid = ed.index.children(ed.selected.as_deref().expect("frame"))[0].clone();
+        assert_eq!(ed.layout.boxes[ed.layout.by_node[&kid]].rect[0], 40.0);
+        ed.commit_free_drop(&db, &kid, [30.0, 0.0]);
+        assert_eq!(ed.layout.boxes[ed.layout.by_node[&kid]].rect[0], 70.0);
+
+        // S4c: End-pinned fractional inset + fractional margin (244px frame, 51px child,
+        // right:min(10%,30px);margin-left:min(10%,30px)). One-point nudge must land at 170, not 169.
+        let (db, mut ed) = editor();
+        assert!(ed.paste_html(&db, "<main style='position:absolute;left:0;top:0;width:244px;height:200px'><div style='position:absolute;right:min(10%,30px);top:0;width:51px;height:40px;margin-left:min(10%,30px)'></div></main>"));
+        let kid = ed.index.children(ed.selected.as_deref().expect("frame"))[0].clone();
+        ed.select(Some(kid.clone()));
+        assert_eq!(ed.layout.boxes[ed.layout.by_node[&kid]].rect[0], 169.0);
+        ed.nudge(&db, 1.0, 0.0);
+        assert_eq!(ed.layout.boxes[ed.layout.by_node[&kid]].rect[0], 170.0);
+
+        // S4d: Centered flex child with fractional margin-left:min(10%,30px) in 244px frame
+        // (108.7 -> 109). Alt-dragging 30px must land at 139, not 138.
+        let (db, mut ed) = editor();
+        assert!(ed.paste_html(&db, "<main style='position:absolute;left:0;top:0;display:flex;justify-content:center;width:244px;height:200px'><div style='width:51px;height:40px;margin-left:min(10%,30px)'></div></main>"));
+        let kid = ed.index.children(ed.selected.as_deref().expect("frame"))[0].clone();
+        assert_eq!(ed.layout.boxes[ed.layout.by_node[&kid]].rect[0], 109.0);
+        ed.commit_free_drop(&db, &kid, [30.0, 0.0]);
+        assert_eq!(ed.layout.boxes[ed.layout.by_node[&kid]].rect[0], 139.0);
     }
 
     #[test]

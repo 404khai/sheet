@@ -161,6 +161,110 @@ fn scrubbing_relative_spacing_starts_at_used_pixels_and_can_return_to_its_source
 }
 
 #[test]
+fn math_spacing_shows_the_room_layout_gave_it() {
+    let mut app = scene("<div style='width:400px;height:300px'><div style='display:flex;box-sizing:border-box;width:300px;height:200px;padding:calc(10px + 5%) max(4px, 2%) min(1%, 90px);column-gap:min(50%, 24px);row-gap:calc(10% + 2px)'><div style='width:20px'></div><div style='width:20px'></div></div></div>");
+    app.with_editor(|ed, db| {
+        let child = ed.index.children(ed.selected.as_deref().expect("parent"))[0].clone();
+        ed.select(Some(child));
+        let shown = ed.spacing_values().expect("flex");
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        // Padding is of the 400px around the box, the gap of the room inside it.
+        assert!(shown.pads.iter().zip([30., 8., 4., 8.]).all(|(&a, b)| near(a, b)) && shown.gap == 24., "{shown:?}");
+        assert!(ed.spacing_scrub_start("row-gap").is_some_and(|gap| near(gap, 18.6)));
+        // A drag goes on from there.
+        ed.begin_scrub("padding-top");
+        ed.scrub_to(9.0);
+        assert_eq!(ed.style("padding-top").map(|v| sheet_css::cascade::split_important(v).0), Some("39px".into()));
+        ed.end_scrub(db, true);
+    });
+}
+
+#[test]
+fn spacing_that_ends_between_points_keeps_its_handles() {
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let pads = [("padding", "calc(1px + 0.75%) calc(2% + 3px)"), ("column-gap", "calc(10px + 5%)")];
+    for (frame, style, gap, dragged) in [
+        // Boxes are drawn on whole points, 27 apart here.
+        ("width:333px;height:100px", "column-gap:calc(10px + 5%)", 26.65, "36.65px"),
+        ("width:333.4px;height:100px", "column-gap:min(50%, 9000px)", 166.7, "176.7px"),
+        ("width:100px;height:333px", "flex-direction:column;row-gap:calc(10px + 5%)", 26.65, "36.65px"),
+        ("width:333px;height:100px", "flex-direction:row-reverse;column-gap:calc(10px + 5%)", 26.65, "16.65px"),
+        ("width:333px;height:100px", "flex-wrap:wrap;column-gap:calc(10px + 5%)", 26.65, "36.65px"),
+        ("width:333px;height:100px;border:1.5px solid #000;padding-left:2.2%;box-sizing:border-box", "column-gap:calc(10px + 5%)", 25.95, "35.95px"),
+    ] {
+        let kid = "<div style='width:20.3px;height:20.3px'></div>";
+        let mut app = scene(&format!("<div style='width:500px;height:400px'><div style='display:flex;{frame};{style}'>{kid}{kid}{kid}</div></div>"));
+        app.with_editor(|ed, db| {
+            let child = ed.index.children(ed.selected.as_deref().expect("parent"))[0].clone();
+            ed.select(Some(child));
+            let gaps: Vec<_> = handles(ed).into_iter().filter(|h| h.kind == Spacing::Gap).collect();
+            assert!(!gaps.is_empty() && gaps.iter().all(|h| near(h.value, gap)), "{frame};{style}: {gaps:?}, not {gap}");
+            let property = ed.main_gap();
+            assert!(ed.spacing_scrub_start(property).is_some_and(|start| near(start, gap)), "{frame};{style}");
+            // A drag goes on from the gap there is, not from the one between the drawn edges.
+            ed.begin_spacing();
+            ed.drag_spacing(Spacing::Gap, 10.0, false);
+            assert_eq!(ed.style(property), Some(dragged), "{frame};{style}");
+            ed.end_spacing(db, true);
+        });
+    }
+
+    // The sides of a frame say what they are, on whole points or not.
+    let mut app = scene(&format!("<div style='width:333px;height:200px'><div style='display:flex;width:200px;height:100px;{}'></div></div>", pads.map(|(name, value)| format!("{name}:{value}")).join(";")));
+    app.with_editor(|ed, _| {
+        let child = ed.index.children(ed.selected.as_deref().expect("parent"))[0].clone();
+        ed.select(Some(child));
+        let sides: Vec<_> = handles(ed).into_iter().filter_map(|h| if let Spacing::Pad(side) = h.kind { Some((side, h.value)) } else { None }).collect();
+        assert_eq!(sides.len(), 4, "{sides:?}");
+        assert!(sides.iter().all(|&(side, value)| near(value, if side % 2 == 0 { 3.4975 } else { 9.66 })), "{sides:?}");
+    });
+}
+
+#[test]
+fn padding_handles_follow_the_grid_track_around_the_frame() {
+    let mut app = scene("<div style='display:grid;grid-template-columns:200px 200px;column-gap:20px;width:420px;height:100px'><div data-name='Cell' style='display:flex;padding-left:max(4px, 10%);padding-top:10%'></div></div>");
+    app.with_editor(|ed, _| {
+        let cell = ed.doc.nodes.keys().find(|id| ed.doc.layer_name(id) == "Cell").cloned().expect("cell");
+        ed.select(Some(cell));
+        // 10% of the 200px track, not of the 420px grid.
+        assert_eq!(ed.spacing_values().expect("flex").pads, [20., 0., 0., 20.]);
+        assert_eq!(ed.spacing_scrub_start("padding-left"), Some(20.));
+    });
+}
+
+#[test]
+fn auto_height_flex_row_gap_uses_layout_zero_basis_not_final_height() {
+    // Wrapping flex row with auto height and row-gap:calc(10px + 5%): cross-axis gap resolves
+    // against 0 (10px), not the final 50px height (12.5px).
+    let mut app = scene("<div style='width:200px;height:200px'><div style='display:flex;flex-wrap:wrap;width:100px;row-gap:calc(10px + 5%)'><div style='width:80px;height:20px'></div><div style='width:80px;height:20px'></div></div></div>");
+    app.with_editor(|ed, _| {
+        let child = ed.index.children(ed.selected.as_deref().expect("parent"))[0].clone();
+        ed.select(Some(child.clone()));
+        let box_i = ed.layout.by_node[&child];
+        let kids = &ed.layout.boxes[box_i].children;
+        let actual_gap = ed.layout.boxes[kids[1]].unrounded[1] - (ed.layout.boxes[kids[0]].unrounded[1] + ed.layout.boxes[kids[0]].unrounded[3]);
+        assert!((actual_gap - 10.0).abs() < 0.01, "actual laid-out row gap = {actual_gap}");
+        assert_eq!(ed.spacing_scrub_start("row-gap"), Some(10.0));
+    });
+
+    // Auto-height flex column with row-gap:calc(10px + 5%): main-axis gap re-resolves against
+    // the determined 50px inner height (12.5px), so both scrub start and gap handle report 12.5px.
+    let mut app = scene("<div style='width:200px;height:200px'><div style='display:flex;flex-direction:column;width:100px;row-gap:calc(10px + 5%)'><div style='width:80px;height:20px'></div><div style='width:80px;height:20px'></div></div></div>");
+    app.with_editor(|ed, _| {
+        let child = ed.index.children(ed.selected.as_deref().expect("parent"))[0].clone();
+        ed.select(Some(child.clone()));
+        let box_i = ed.layout.by_node[&child];
+        let kids = &ed.layout.boxes[box_i].children;
+        let actual_gap = ed.layout.boxes[kids[1]].unrounded[1] - (ed.layout.boxes[kids[0]].unrounded[1] + ed.layout.boxes[kids[0]].unrounded[3]);
+        assert!((actual_gap - 12.5).abs() < 0.01, "actual laid-out column main gap = {actual_gap}");
+        let gaps: Vec<_> = handles(ed).into_iter().filter(|h| h.kind == Spacing::Gap).collect();
+        assert_eq!(gaps.len(), 1, "auto-height column gap handle must be shown: {gaps:?}");
+        assert!((gaps[0].value - 12.5).abs() < 0.01, "{gaps:?}");
+        assert_eq!(ed.spacing_scrub_start("row-gap"), Some(12.5));
+    });
+}
+
+#[test]
 fn distributed_gaps_have_previewable_conversion_not_a_fixed_handle() {
     let mut app = scene("<div style='display:flex;justify-content:space-between;align-items:center;width:576px;height:144px;gap:8px 18px'><div style='width:298px;height:96px'></div><div style='width:144px;height:144px'></div></div>");
     app.with_editor(|ed, db| {

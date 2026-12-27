@@ -328,7 +328,7 @@ impl Writer<'_> {
             self.note("Images that were still loading or broken were left out.");
             return vec![painted(shape(frame, inner), Some(&Paint::Color(Rgba { a: 0.06, ..Rgba::BLACK })))];
         };
-        let [x, y, w, h] = object_fit_rect(s.object_fit, s.object_position, natural, frame[2], frame[3]);
+        let [x, y, w, h] = object_fit_rect(s.object_fit, &s.object_position, natural, frame[2], frame[3]);
         let to = [frame[0] + x, frame[1] + y, w, h];
         let Some(e) = self.picture(src, to) else { return Vec::new() };
         let inside = overlap(to, frame).iter().zip(to).all(|(a, b)| (a - b).abs() < 1e-3);

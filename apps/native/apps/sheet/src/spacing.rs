@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use sheet_css::style::{Align, FlexDirection, Position};
 use sheet_css::{ComputedStyle, Length};
 use sheet_db::Db;
+use sheet_layout::LaidBox;
 
 use crate::editor::{Editor, fmt_px};
 
@@ -21,9 +22,9 @@ pub fn is_field(name: &str) -> bool {
     PADS.contains(&name) || matches!(name, "row-gap" | "column-gap")
 }
 
-fn padding(style: &ComputedStyle) -> [Length; 4] {
-    let p = style.padding;
-    [p.top, p.right, p.bottom, p.left]
+fn padding(style: &ComputedStyle) -> [&Length; 4] {
+    let p = &style.padding;
+    [&p.top, &p.right, &p.bottom, &p.left]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +42,7 @@ pub struct Handle {
     pub value: f32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Values {
     pads: [f32; 4],
     gap: f32,
@@ -49,11 +50,9 @@ pub struct Values {
     reverse: bool,
 }
 
-fn used(length: Length, reference: f32) -> f32 {
-    match length {
-        Length::Calc { px, .. } if px != 0.0 => px,
-        _ => length.resolve(reference).unwrap_or(0.0),
-    }.max(0.0)
+/// The points the gap between columns, or else between rows, came to in `b` during layout.
+fn used_gap(b: &LaidBox, columns: bool) -> f32 {
+    b.gap[usize::from(!columns)]
 }
 
 fn overlaps([x, y, w, h]: [f32; 4], [a, b, c, d]: [f32; 4]) -> bool {
@@ -72,18 +71,16 @@ impl Editor {
         if let Some(side) = PADS.iter().position(|&key| name == key) {
             return Some(self.spacing_values()?.pads[side]);
         }
-        let s = self.target_style()?;
         let frame = &self.layout.boxes[*self.layout.by_node.get(self.selected.as_ref()?)?];
         match name {
-            "row-gap" => Some(used(s.row_gap, frame.content_size.1)),
-            "column-gap" => Some(used(s.column_gap, frame.content_size.0)),
+            "row-gap" | "column-gap" => Some(used_gap(frame, name == "column-gap")),
             _ => None,
         }
     }
 
     fn spacing_values(&self) -> Option<Values> {
         let id = self.selected.as_deref()?;
-        let element = self.doc.element(id)?;
+        self.doc.element(id)?;
         let s = self.target_style()?;
         if !(s.display.is_flex() || s.display.is_grid()) || !self.can_move(id) || self.in_instance.contains(id)
             || !s.transforms().is_empty() || !s.visible || !self.additional_selection.is_empty()
@@ -91,18 +88,10 @@ impl Editor {
             return None;
         }
         let b = &self.layout.boxes[*self.layout.by_node.get(id)?];
-        let parent = element.parent_id.as_ref().and_then(|p| self.layout.by_node.get(p)).copied().unwrap_or(0);
-        let parent = &self.layout.boxes[parent];
-        let reference = if matches!(s.position, Position::Absolute | Position::Fixed) {
-            let border = self.styled.nodes[parent.styled].style.border;
-            parent.rect[2] - border.left.used_width() - border.right.used_width()
-        } else {
-            parent.content_size.0
-        };
         let row = matches!(s.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
         Some(Values {
-            pads: padding(s).map(|length| used(length, reference)),
-            gap: if row { used(s.column_gap, b.content_size.0) } else { used(s.row_gap, b.content_size.1) },
+            pads: b.padding,
+            gap: used_gap(b, row),
             property: self.main_gap(),
             reverse: matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse),
         })
@@ -152,18 +141,21 @@ impl Editor {
             let row = v.property == "column-gap";
             let axis = usize::from(!row);
             let cross = 1 - axis;
-            let mut kids: Vec<_> = b.children.iter().filter_map(|&i| {
+            // Each as it is drawn, and where it starts and ends along the gaps: drawn edges are on
+            // whole points, up to one further apart or closer than the gap.
+            let mut kids: Vec<([f32; 4], [f32; 2])> = b.children.iter().filter_map(|&i| {
                 let child = &self.layout.boxes[i];
                 let style = &self.styled.nodes[child.styled].style;
                 (child.anonymous || (!matches!(style.position, Position::Absolute | Position::Fixed)
-                    && style.transforms().is_empty() && style.visible)).then_some(child.rect)
+                    && style.transforms().is_empty() && style.visible))
+                    .then(|| (child.rect, [child.unrounded[axis], child.unrounded[axis] + child.unrounded[axis + 2]]))
             }).collect();
-            kids.sort_by(|a, b| a[cross].total_cmp(&b[cross]).then_with(|| a[axis].total_cmp(&b[axis])));
-            let mut lines: Vec<&mut [[f32; 4]]> = Vec::new();
+            kids.sort_by(|(a, _), (b, _)| a[cross].total_cmp(&b[cross]).then_with(|| a[axis].total_cmp(&b[axis])));
+            let mut lines: Vec<&mut [([f32; 4], [f32; 2])]> = Vec::new();
             let mut start = 0;
             let mut line_end = f32::NEG_INFINITY;
             let mut cuts = Vec::new();
-            for (idx, rect) in kids.iter().enumerate() {
+            for (idx, (rect, _)) in kids.iter().enumerate() {
                 if idx > start && rect[cross] >= line_end {
                     cuts.push(idx);
                     start = idx;
@@ -186,21 +178,20 @@ impl Editor {
             };
             let mut key_seq = 0usize;
             for line in lines {
-                line.sort_by(|a, b| a[axis].total_cmp(&b[axis]));
-                for (k, &a) in line.iter().enumerate() {
-                    let end = a[axis] + a[axis + 2];
+                line.sort_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]));
+                for (k, &(a, [_, end])) in line.iter().enumerate() {
                     let mut next = None;
-                    for &c in &line[k + 1..] {
-                        if c[axis] - end > v.gap + 0.1 { break; }
+                    for &(c, [start, _]) in &line[k + 1..] {
+                        if start - end > v.gap + 0.1 { break; }
                         let (lo, hi) = shared(a, c);
                         if hi > lo {
-                            next = Some((c, lo, hi));
+                            next = Some((c, start - end, lo, hi));
                             break;
                         }
                     }
-                    let Some((c, lo, hi)) = next else { key_seq += 1; continue };
-                    if (c[axis] - end - v.gap).abs() > 0.1 { key_seq += 1; continue; }
-                    let main = (end + c[axis]) * z / 2.0;
+                    let Some((c, between, lo, hi)) = next else { key_seq += 1; continue };
+                    if (between - v.gap).abs() > 0.1 { key_seq += 1; continue; }
+                    let main = (a[axis] + a[axis + 2] + c[axis]) * z / 2.0;
                     let mid = (lo + hi) * z / 2.0;
                     let rect = if row { hit(main, mid, true) } else { hit(mid, main, false) };
                     try_push(Handle { key: 4 + key_seq, kind: Spacing::Gap, hit: rect, along_x: row, value: v.gap });

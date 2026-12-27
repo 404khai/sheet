@@ -5,15 +5,15 @@ use std::borrow::Cow;
 use rune::{Color, El, LineCap, Path, Shadow, Shape, StrokeStyle, el, rich};
 use sheet_css::cascade::{Styled, StyledTree};
 use sheet_css::color::{ColorValue, parse_color};
-use sheet_css::length::{Length, Units, parse_length};
-use sheet_css::paint::{BackgroundClip, Blend, BoxArea, Image, Mix, Stops, Transform};
+use sheet_css::length::Length;
+use sheet_css::paint::{BackgroundClip, Blend, BoxArea, Image, Mix, Stops, TileSize, Transform};
 use sheet_css::style::{BackgroundRepeat, Border, BorderStyle, ComputedStyle, EffectsStyle, Position, TextAlign, Writing};
 use sheet_layout::{Content, LaidBox, Layout, TextRun};
 use sheet_model::Document;
 
 use crate::css_geom::{
     Radii, Ramp, area_box, area_insets, area_shape, border_widths, box_shadow_sigma, chrome_dash_pattern, circular, content_insets, corners_elliptical,
-    cut_stops, dash_lengths, drop_shadow_sigma, filter_blur_sigma, fit_radii, fixed_padding, gradient_stops_exact, inner_radii, inset,
+    cut_stops, dash_lengths, drop_shadow_sigma, filter_blur_sigma, fit_radii, gradient_stops_exact, inner_radii, inset,
     line_around_stops, linear_gradient_angle, linear_gradient_line, object_fit_rect, padding_box, plain_corners, resolve_radii,
     rounded_rect_path, shadow_spread_radii, stops_within_line, text_shadow_sigma,
 };
@@ -58,7 +58,7 @@ impl BoxTransform {
         let resolved = [origin[0].resolve(w).unwrap_or(w * 0.5), origin[1].resolve(h).unwrap_or(h * 0.5)];
         let matrix = transforms.iter().fold(Self::IDENTITY, |m, transform| {
             let next = match *transform {
-                Transform::Translate(tx, ty) => [1.0, 0.0, 0.0, 1.0, tx.resolve(w).unwrap_or(0.0), ty.resolve(h).unwrap_or(0.0)],
+                Transform::Translate(ref tx, ref ty) => [1.0, 0.0, 0.0, 1.0, tx.resolve(w).unwrap_or(0.0), ty.resolve(h).unwrap_or(0.0)],
                 Transform::Scale(sx, sy) => [sx, 0.0, 0.0, sy, 0.0, 0.0],
                 Transform::Rotate(r) => {
                     let (sin, cos) = r.sin_cos();
@@ -215,24 +215,14 @@ fn radial_stops(stops: &Stops, current: sheet_css::Rgba, r: f32) -> (f32, Vec<(f
     (reach, paints(ramp))
 }
 
-/// One tile of a layer under `background-size`, or `None` when it names no size the painter
-/// resolves. Percentages are of the box. An `auto` side keeps an image's proportions; a gradient
-/// has none, so it takes the box's side.
-pub(crate) fn tile_size(size: &str, w: f32, h: f32, natural: Option<(f32, f32)>) -> Option<(f32, f32)> {
-    let side = |v: &str, full: f32| -> Option<Option<f32>> {
-        if v.eq_ignore_ascii_case("auto") {
-            return Some(None);
-        }
-        let px = parse_length(v, &Units { em: 16.0, rem: 16.0, vw: 0.0, vh: 0.0 })?.resolve(full)?;
-        (px.is_finite() && px >= 0.0).then_some(Some(px))
-    };
-    let mut parts = size.split_whitespace();
-    let (x, y) = (parts.next()?, parts.next().unwrap_or("auto"));
-    if parts.next().is_some() {
-        return None;
-    }
+/// One tile of a layer under `background-size`, or `None` when neither side is given. An `auto`
+/// side keeps an image's proportions; a gradient has none, so it takes the box's side.
+pub(crate) fn tile_size(size: &TileSize, w: f32, h: f32, natural: Option<(f32, f32)>) -> Option<(f32, f32)> {
+    let TileSize::Sides([x, y]) = size else { return None };
+    // Math that comes out below zero leaves the tile no room.
+    let side = |side: &Option<Length>, full: f32| side.as_ref()?.resolve(full).filter(|px| px.is_finite()).map(|px| px.max(0.0));
     let ratio = natural.filter(|(nw, nh)| *nw > 0.0 && *nh > 0.0).map(|(nw, nh)| nw / nh);
-    match (side(x, w)?, side(y, h)?) {
+    match (side(x, w), side(y, h)) {
         (Some(tw), Some(th)) => Some((tw, th)),
         (Some(tw), None) => Some((tw, ratio.map_or(h, |r| tw / r))),
         (None, Some(th)) => Some((ratio.map_or(w, |r| th * r), th)),
@@ -489,6 +479,10 @@ pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, p
     // that hides that lets one gradient run on beneath it, which leaves no seam along its edge.
     let small = origin != [0.0, 0.0, w, h] && !(origin == padding_box([0.0, 0.0, w, h], s) && border_hides(s));
     let tile = fx.background_size_for(index).and_then(|size| tile_size(size, ow, oh, None)).or_else(|| (moved || small).then_some((ow, oh)));
+    if tile.is_some_and(|(tw, th)| tw <= 0.0 || th <= 0.0) {
+        // CSS shows nothing of a picture that has no width or no height.
+        return Vec::new();
+    }
     let spot = ([x, y], repeat);
     // Only an axis that tiles needs a tile wide enough to repeat: a `no-repeat` rule can be 1px.
     let (across, down) = repeat.tiles();
@@ -1826,7 +1820,7 @@ impl Paint<'_> {
         let frame = el().absolute(x, y).size(cw, ch);
         let frame = match self.images.get(src) {
             Some((px, natural)) => {
-                let [x, y, dw, dh] = object_fit_rect(s.object_fit, s.object_position, natural, cw, ch);
+                let [x, y, dw, dh] = object_fit_rect(s.object_fit, &s.object_position, natural, cw, ch);
                 frame.child(el().absolute(x, y).size(dw, dh).pixels(&px))
             }
             // Loading, or broken: a quiet box the image's size, as a browser leaves.

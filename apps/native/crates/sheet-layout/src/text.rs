@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use sheet_css::color::Rgba;
+use sheet_css::length::Length;
 use sheet_css::style::{ComputedStyle, Direction, EffectsStyle, LineHeight, TextAlign, TextDetail, TextTransform, UnicodeBidi, WhiteSpace, WordBreak};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,13 +67,15 @@ pub struct TextSpan {
 pub struct InlineBox {
     pub start: usize,
     pub end: usize,
-    pub pad_left: f32,
-    pub pad_right: f32,
+    /// Percentages are of [`TextRun::block_width`], which resolves them: [`TextRun::pads`].
+    pub pad_left: Length,
+    pub pad_right: Length,
     pub background: Option<Rgba>,
     /// The left border's colour and width, drawn on every side.
     pub border: Option<(Rgba, f32)>,
     /// Corner radii: top-left, top-right, bottom-right, bottom-left as `[rx, ry]` pairs.
-    pub radius: [[f32; 2]; 4],
+    /// Percentages are of the box each part of the element draws.
+    pub radius: [[Length; 2]; 4],
     pub node: Option<String>,
 }
 
@@ -80,15 +83,24 @@ impl InlineBox {
     /// The box an inline element's style draws, or `None` when it draws none (no padding, border,
     /// rounded background or background image), so plain `<b>` and `<em>` stay plain spans.
     pub fn from_style(s: &ComputedStyle) -> Option<InlineBox> {
-        let px = |l: &sheet_css::Length| l.fixed().unwrap_or(0.0).max(0.0);
-        let (pad_left, pad_right) = (px(&s.padding.left), px(&s.padding.right));
+        // A percentage may come to something once there is a box for it to be of.
+        let some = |l: &Length| l.is_size() && l.fixed().is_none_or(|px| px > 0.0);
+        let padded = some(&s.padding.left) || some(&s.padding.right);
         let border = (s.border.left.width > 0.0 && s.border.left.style != sheet_css::style::BorderStyle::None && s.border.left.color.is_visible()).then_some((s.border.left.color, s.border.left.width));
-        let radius = s.radius.map(|[x, y]| [px(&x), px(&y)]);
         let background = s.box_color();
-        let rounded = background.is_some() && radius.iter().any(|&[x, y]| x > 0.0 && y > 0.0);
+        let rounded = background.is_some() && s.radius.iter().any(|[x, y]| some(x) && some(y));
         let pictured = s.effects.as_deref().is_some_and(EffectsStyle::has_box_image);
         let split_text = background.is_some() && s.effects.as_deref().is_some_and(|fx| fx.lowest_text_layer().is_some());
-        (pad_left > 0.0 || pad_right > 0.0 || border.is_some() || rounded || pictured || split_text).then_some(InlineBox { start: 0, end: 0, pad_left, pad_right, background, border, radius, node: None })
+        (padded || border.is_some() || rounded || pictured || split_text).then(|| InlineBox {
+            start: 0,
+            end: 0,
+            pad_left: s.padding.left.clone(),
+            pad_right: s.padding.right.clone(),
+            background,
+            border,
+            radius: s.radius.clone(),
+            node: None,
+        })
     }
 }
 
@@ -99,6 +111,9 @@ pub struct TextRun {
     pub spans: Vec<TextSpan>,
     /// Boxed inline elements, by byte range. Nested elements may overlap until shaping.
     pub boxes: Vec<InlineBox>,
+    /// How much room the block around the text has along its lines: what the percentages in the
+    /// padding of inline elements are of. 0 while that depends on the text, as CSS counts them then.
+    pub block_width: f32,
     pub align: TextAlign,
     /// The paragraph's base direction (bidi level), from the container's `direction`.
     pub direction: Direction,
@@ -113,6 +128,11 @@ pub struct TextRun {
 impl TextRun {
     pub fn is_vertical(&self) -> bool {
         self.detail.as_deref().is_some_and(TextDetail::is_vertical)
+    }
+
+    /// How much padding `b` has before and after its text.
+    pub fn pads(&self, b: &InlineBox) -> [f32; 2] {
+        [&b.pad_left, &b.pad_right].map(|side| side.resolve(self.block_width).unwrap_or(0.0).max(0.0))
     }
 
     pub fn breaks(&self) -> WordBreak {
@@ -210,6 +230,7 @@ impl RunBuilder {
                 base: TextBase::from_style(container),
                 spans: Vec::new(),
                 boxes: Vec::new(),
+                block_width: 0.0,
                 align: container.text_align,
                 direction: container.direction,
                 wrap: !matches!(container.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre),

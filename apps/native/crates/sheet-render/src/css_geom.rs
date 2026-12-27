@@ -19,7 +19,7 @@ const HALF_STEP: f32 = 0.5 / 255.0;
 
 /// Corner radii in a `w`×`h` box, which percentages are of.
 pub fn resolve_radii(radius: &[[Length; 2]; 4], w: f32, h: f32) -> Radii {
-    let radii = radius.map(|[x, y]| {
+    let radii = radius.each_ref().map(|[x, y]| {
         let [x, y] = [x.resolve(w), y.resolve(h)].map(|r| r.unwrap_or(0.0).max(0.0));
         // A corner with one flat side is square.
         if x > 0.0 && y > 0.0 { [x, y] } else { [0.0; 2] }
@@ -97,9 +97,9 @@ pub fn padding_box(rect: [f32; 4], s: &ComputedStyle) -> [f32; 4] {
     inset(rect, border_widths(s))
 }
 
-/// The padding of inline text, which is laid out without a box of its own to resolve percentages.
-pub fn fixed_padding(s: &ComputedStyle) -> [f32; 4] {
-    [s.padding.top, s.padding.right, s.padding.bottom, s.padding.left].map(|side| side.fixed().unwrap_or(0.0).max(0.0))
+/// The padding of an inline element, whose percentages are of the `width` of the block around it.
+pub fn inline_padding(s: &ComputedStyle, width: f32) -> [f32; 4] {
+    [&s.padding.top, &s.padding.right, &s.padding.bottom, &s.padding.left].map(|side| side.resolve(width).unwrap_or(0.0).max(0.0))
 }
 
 /// How far the content is from the outer edge on each side of a box with `padding`.
@@ -151,7 +151,7 @@ fn place(v: f32) -> f32 {
 
 /// Where a picture of `natural` size lands in a `w`×`h` box: sized by `object-fit`, then placed by
 /// `object-position`, whose percentages are of the space left over.
-pub fn object_fit_rect(fit: ObjectFit, pos: [Length; 2], natural: (f32, f32), w: f32, h: f32) -> [f32; 4] {
+pub fn object_fit_rect(fit: ObjectFit, pos: &[Length; 2], natural: (f32, f32), w: f32, h: f32) -> [f32; 4] {
     let (nw, nh) = (natural.0.max(1.0), natural.1.max(1.0));
     let scaled = |k: f32| (nw * k, nh * k);
     let (dw, dh) = match fit {
@@ -299,7 +299,7 @@ fn lerp(a: Rgba, b: Rgba, t: f32) -> Rgba {
 /// evenly between their neighbors, and none comes before the one ahead of it.
 fn stop_positions(stops: &Stops, line: f32) -> Vec<f32> {
     let n = stops.list.len();
-    let mut at: Vec<Option<f32>> = stops.list.iter().map(|s| s.at.map(|at| at.resolve(line))).collect();
+    let mut at: Vec<Option<f32>> = stops.list.iter().map(|s| s.at.as_ref().map(|at| at.resolve(line))).collect();
     if let Some(first) = at.first_mut() {
         first.get_or_insert(0.0);
     }
@@ -340,7 +340,7 @@ pub fn gradient_stops_exact(stops: &Stops, current: Rgba, line: f32, premult_sub
     }
     let segments: Vec<Segment> = at.windows(2).zip(colors.windows(2)).zip(&stops.list).map(|((at, colors), stop)| {
         let span = (at[1] - at[0]).max(f32::EPSILON);
-        let half = stop.hint.map(|hint| ((hint.resolve(line) - at[0]) / span).clamp(0.0, 1.0));
+        let half = stop.hint.as_ref().map(|hint| ((hint.resolve(line) - at[0]) / span).clamp(0.0, 1.0));
         Segment { start: at[0], end: at[1], from: colors[0], to: colors[1], space: stops.space, half }
     }).collect();
     let ramp = |extra: Option<usize>| {

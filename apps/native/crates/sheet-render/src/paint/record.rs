@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use super::*;
-use crate::text_host::Fragment;
+use crate::css_geom::inline_padding;
+use crate::text_host::{Fragment, fixed_radii};
 use rune::text::{Span, SpanBox, SpanStyle, TextDecoration};
 use sheet_css::style::Edges;
 
@@ -233,7 +234,7 @@ impl Apart {
         // one whose background fills its letters has to lie below those. Then the others are drawn
         // apart as well, since they can hold that box or be in it.
         let boxes = !run.boxes.is_empty() && (filled().next().is_some()
-            || run.boxes.iter().any(|b| b.radius.iter().any(|&[x, y]| (x - y).abs() > 0.01))
+            || run.boxes.iter().any(|b| fixed_radii(b).is_none_or(|radii| radii.iter().any(|&[x, y]| (x - y).abs() > 0.01)))
             || run.boxes.iter().filter_map(|b| style_of(&b.node)?.effects.as_deref()).any(EffectsStyle::has_box_image));
         let parts = if boxes { crate::text_host::box_fragments(run, size) } else { Vec::new() };
         let parts: Vec<_> = parts.iter().filter_map(|part| Some((part, Chip::new(part, style_of(&part.inline.node)?)))).collect();
@@ -252,7 +253,7 @@ impl Apart {
             }).collect();
             match style_of(&s.node) {
                 Some(style) if boxed.is_empty() => letters(s.start..s.end)
-                    .map(|(range, rect)| Fill { range, rect, chip: Chip { rect, padding: fixed_padding(style), style: style.clone() } }).collect(),
+                    .map(|(range, rect)| Fill { range, rect, chip: Chip { rect, padding: inline_padding(style, run.block_width), style: style.clone() } }).collect(),
                 _ => boxed,
             }
         }).collect();

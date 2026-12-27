@@ -14,8 +14,8 @@ pub(super) fn placement(t: &Theme, ed: &Editor, target: &str) -> Option<El> {
         _ if parent.is_some_and(|p| p.display.is_flex()) => tr!("X/Y in flex flow"),
         _ => tr!("X/Y in normal flow"),
     };
-    let fit = |v| matches!(v, Length::FitContent | Length::MaxContent);
-    let axes = match (fit(s.width), fit(s.height)) {
+    let fit = |v: &Length| matches!(v, Length::FitContent | Length::MaxContent);
+    let axes = match (fit(&s.width), fit(&s.height)) {
         (true, true) => tr!(" · Fit width and height"),
         (true, false) => tr!(" · Fit width"),
         (false, true) => tr!(" · Fit height"),

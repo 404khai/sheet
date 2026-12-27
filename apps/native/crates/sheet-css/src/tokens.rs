@@ -54,14 +54,15 @@ pub fn split_ws(s: &str) -> Vec<&str> {
 }
 
 /// One to four values for the four sides or corners, filled in as `margin` fills them.
-pub(crate) fn four<T: Copy>(v: &[T]) -> Option<[T; 4]> {
-    Some(match *v {
-        [a] => [a; 4],
-        [a, b] => [a, b, a, b],
-        [a, b, c] => [a, b, c, b],
-        [a, b, c, d] => [a, b, c, d],
+pub(crate) fn four<T: Clone>(v: &[T]) -> Option<[T; 4]> {
+    let at = match v.len() {
+        1 => [0, 0, 0, 0],
+        2 => [0, 1, 0, 1],
+        3 => [0, 1, 2, 1],
+        4 => [0, 1, 2, 3],
         _ => return None,
-    })
+    };
+    Some(at.map(|i| v[i].clone()))
 }
 
 /// The horizontal and vertical radius of each corner in `10px 20px / 5px`, from the top left

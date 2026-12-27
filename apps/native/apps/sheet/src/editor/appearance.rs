@@ -60,8 +60,8 @@ impl Editor {
     pub(super) fn padding_value(&self) -> String {
         let Some(s) = self.target_style() else { return String::new() };
         let p = &s.padding;
-        let values = [p.top, p.right, p.bottom, p.left];
-        if values.iter().all(|v| *v == p.top) && let Some(px) = p.top.fixed() { return px.to_string(); }
+        let values = [&p.top, &p.right, &p.bottom, &p.left];
+        if values.iter().all(|v| **v == p.top) && let Some(px) = p.top.fixed() { return px.to_string(); }
         let sides: Vec<_> = ["padding-top", "padding-right", "padding-bottom", "padding-left"].into_iter()
             .map(|name| self.inspection.declared.get(name).map_or_else(|| "0px".into(), |s| split_important(s).0)).collect();
         if sides.iter().all(|s| s == &sides[0]) { sides[0].clone() } else { sides.join(" ") }

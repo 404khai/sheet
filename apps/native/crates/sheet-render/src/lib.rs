@@ -296,15 +296,10 @@ fn style_and_lay_out_in(doc: &Document, roots: &[String], size: (f32, f32), view
 /// discard its static position, which can depend on preceding siblings.
 pub fn anchored_root(s: &sheet_css::ComputedStyle) -> bool {
     use sheet_css::style::Position;
-    let set = |v| matches!(v, sheet_css::Length::Calc { .. });
+    let set = sheet_css::Length::is_size;
     matches!(s.position, Position::Absolute | Position::Fixed)
-        && (set(s.inset.left) || set(s.inset.right))
-        && (set(s.inset.top) || set(s.inset.bottom))
-}
-
-fn mixed_vertical_calc(s: &sheet_css::ComputedStyle) -> bool {
-    let mixed = |l: sheet_css::Length| matches!(l, sheet_css::Length::Calc { px, pct } if px != 0.0 && pct != 0.0);
-    mixed(s.inset.top) || mixed(s.inset.bottom) || mixed(s.height) || mixed(s.min_height) || mixed(s.max_height)
+        && (set(&s.inset.left) || set(&s.inset.right))
+        && (set(&s.inset.top) || set(&s.inset.bottom))
 }
 
 /// Lays out again only the top-level box `root` and splices it into `styled`/`layout`, which
@@ -344,17 +339,12 @@ pub fn relayout_root_mut(
     }
     let size = layout.size;
     let viewport = page_box(doc, page);
-    if size != viewport && mixed_vertical_calc(&styled.nodes[old_styled].style) {
-        return false;
-    }
     let natural = |src: &str| images.get(src).map(|(_, s)| s);
     let mut host = RuneHost { images: &natural };
     let (mut one_styled, mut one) = style_and_lay_out_in(doc, &[root.to_owned()], size, viewport, &mut host, Default::default());
     let Some(&new_box) = one.by_node.get(root) else { return false };
     let Some(&new_styled) = one_styled.by_id.get(root) else { return false };
-    if !anchored_root(&one_styled.nodes[new_styled].style)
-        || (size != viewport && mixed_vertical_calc(&one_styled.nodes[new_styled].style))
-    {
+    if !anchored_root(&one_styled.nodes[new_styled].style) {
         return false;
     }
     let same_span = |siblings: &[usize], start: usize, len: usize, fresh_len: usize| {
@@ -415,19 +405,13 @@ pub fn relayout_root_live(doc: &Document, _page: &PageId, images: &Images, style
     // Use the existing containing block size so an anchored absolute root still
     // splices cleanly even when in-flow siblings expanded the page height.
     let size = layout.size;
-    let page_size = page_box(doc, _page);
-    if size != page_size && mixed_vertical_calc(&styled.nodes[old_styled].style) {
-        return None;
-    }
     let natural = |src: &str| images.get(src).map(|(_, s)| s);
     let mut host = RuneHost { images: &natural };
     let (mut one_styled, mut one) = style_and_lay_out_in(doc, &[root.to_owned()], size, viewport, &mut host, state);
     let new_box = *one.by_node.get(root)?;
     let new_styled = *one_styled.by_id.get(root)?;
     // An edit can remove an inset or put the root back into normal flow.
-    if !anchored_root(&one_styled.nodes[new_styled].style)
-        || (size != page_size && mixed_vertical_calc(&one_styled.nodes[new_styled].style))
-    {
+    if !anchored_root(&one_styled.nodes[new_styled].style) {
         return None;
     }
 

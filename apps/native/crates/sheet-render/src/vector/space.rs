@@ -44,11 +44,12 @@ impl Affine {
         let [x, y, w, h] = rect;
         let origin = s.transform_origin();
         // Worked out here, as the pivot of a large box takes more digits than an `f32` has.
-        let pivot = |start: f32, side: f32, at: Length| f64::from(start) + match at {
-            Length::Calc { px, pct } => f64::from(px) + f64::from(pct) / 100.0 * f64::from(side),
+        let pivot = |start: f32, side: f32, at: &Length| f64::from(start) + match at {
+            Length::Calc { px, pct } => f64::from(*px) + f64::from(*pct) / 100.0 * f64::from(side),
+            Length::Math(math) => f64::from(math.resolve(side)),
             _ => f64::from(side) * 0.5,
         };
-        Self::about(BoxTransform::new(rect, s).matrix.map(f64::from), [pivot(x, w, origin[0]), pivot(y, h, origin[1])])
+        Self::about(BoxTransform::new(rect, s).matrix.map(f64::from), [pivot(x, w, &origin[0]), pivot(y, h, &origin[1])])
     }
 
     pub fn point(self, [x, y]: [f64; 2]) -> [f64; 2] {

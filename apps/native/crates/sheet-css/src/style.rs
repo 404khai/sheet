@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::color::{ColorValue, Rgba, parse_color};
 use crate::length::{Length, Units, parse_length};
-use crate::paint::{BackgroundClip, Blend, BoxArea, ClipShape, ColorFilter, FilterOp, Image, Shadow, Transform, is_position, parse_blend, parse_clip, parse_filter, parse_image_layers, parse_position, parse_shadows, parse_transforms};
+use crate::paint::{BackgroundClip, Blend, BoxArea, ClipShape, ColorFilter, FilterOp, Image, Shadow, TileSize, Transform, is_position, parse_blend, parse_clip, parse_filter, parse_image_layers, parse_position, parse_shadows, parse_transforms};
 use crate::tokens::split_ws;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -233,11 +233,10 @@ const SHAPER_DEFAULT_FEATURES: [&str; 16] = [
 ];
 
 /// Text properties few designs set, inherited together and shared until one changes.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TextDetail {
-    pub indent: f32,
-    /// The part of `text-indent` in percent of the width the text wraps in.
-    pub indent_percent: f32,
+    /// `text-indent`; percentages are of the width the text wraps in.
+    pub indent: Length,
     pub word_spacing: f32,
     /// `-webkit-text-stroke`: its width, and its color unless that is the text's own.
     pub stroke_width: f32,
@@ -254,6 +253,23 @@ pub struct TextDetail {
     pub line: DecorationLine,
 }
 
+impl Default for TextDetail {
+    fn default() -> Self {
+        Self {
+            indent: Length::ZERO,
+            word_spacing: 0.0,
+            stroke_width: 0.0,
+            stroke_color: None,
+            stroke_under: false,
+            balance: false,
+            breaks: WordBreak::default(),
+            break_words: false,
+            writing: Writing::default(),
+            line: DecorationLine::default(),
+        }
+    }
+}
+
 impl TextDetail {
     pub fn is_vertical(&self) -> bool {
         self.writing != Writing::Horizontal
@@ -266,12 +282,12 @@ impl TextDetail {
 
     /// The indent of the first line of text that wraps at `width`.
     pub fn indent_in(&self, width: f32) -> f32 {
-        self.indent + self.indent_percent / 100.0 * width
+        self.indent.resolve(width).unwrap_or(0.0)
     }
 
     /// Whether the shaper must know about any of this to measure the text.
     pub fn shapes(&self) -> bool {
-        self.indent != 0.0 || self.indent_percent != 0.0 || self.word_spacing != 0.0
+        self.indent != Length::ZERO || self.word_spacing != 0.0
     }
 }
 
@@ -543,8 +559,8 @@ pub struct EffectsStyle {
     pub background_layers: Vec<usize>,
     /// How many layers `background-image` names, each `none` included.
     pub background_layer_count: usize,
-    /// `background-size` per layer, raw (the paint pass resolves it against the box).
-    pub background_size: Vec<String>,
+    /// `background-size` per layer.
+    pub background_size: Vec<TileSize>,
     /// `background-position` per layer.
     pub background_position: Vec<[Length; 2]>,
     /// `background-repeat` per layer.
@@ -564,7 +580,7 @@ pub struct EffectsStyle {
     pub mask_images: Vec<Image>,
     /// Which CSS layer each mask picture is, where a `none` still counts as one.
     pub mask_layers: Vec<usize>,
-    pub mask_size: Vec<String>,
+    pub mask_size: Vec<TileSize>,
     pub mask_position: Vec<[Length; 2]>,
     pub mask_repeat: Vec<BackgroundRepeat>,
     pub shadows: Vec<Shadow>,
@@ -600,7 +616,7 @@ impl Default for EffectsStyle {
             shadows: Vec::new(),
             text_shadows: Vec::new(),
             transforms: Vec::new(),
-            transform_origin: [Length::pct(50.0); 2],
+            transform_origin: [Length::pct(50.0), Length::pct(50.0)],
             backdrop_blur: 0.0,
         }
     }
@@ -614,7 +630,7 @@ impl EffectsStyle {
 
     /// The `background-size` of the painted image at `index`: CSS repeats the list for any layers
     /// past its end, so one size covers every layer.
-    pub fn background_size_for(&self, index: usize) -> Option<&String> {
+    pub fn background_size_for(&self, index: usize) -> Option<&TileSize> {
         if self.background_size.is_empty() { None } else { self.background_size.get(self.background_layer(index) % self.background_size.len()) }
     }
 
@@ -783,7 +799,7 @@ impl ComputedStyle {
             margin: Edges { top: Length::ZERO, right: Length::ZERO, bottom: Length::ZERO, left: Length::ZERO },
             padding: Edges { top: Length::ZERO, right: Length::ZERO, bottom: Length::ZERO, left: Length::ZERO },
             border: Edges::default(),
-            radius: [[Length::ZERO; 2]; 4],
+            radius: [const { [Length::ZERO, Length::ZERO] }; 4],
             box_sizing_border: false,
             flex_direction: FlexDirection::Row,
             flex_wrap: Wrap::NoWrap,
@@ -809,7 +825,7 @@ impl ComputedStyle {
             background_color: Rgba::TRANSPARENT,
             effects: None,
             object_fit: ObjectFit::Fill,
-            object_position: [Length::pct(50.0); 2],
+            object_position: [Length::pct(50.0), Length::pct(50.0)],
             color: Rgba::BLACK,
             font_size: 16.0,
             font_weight: 400.0,
@@ -849,7 +865,7 @@ impl ComputedStyle {
 
     #[inline]
     pub fn transform_origin(&self) -> [Length; 2] {
-        self.effects.as_deref().map_or([Length::pct(50.0); 2], |e| e.transform_origin)
+        self.effects.as_deref().map_or([Length::pct(50.0), Length::pct(50.0)], |e| e.transform_origin.clone())
     }
 
     #[inline]
@@ -1307,10 +1323,10 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     "border-bottom-right-radius" => 2,
                     _ => 3,
                 };
-                let radii = split_ws(v).into_iter().map(|w| len(w).filter(|l| matches!(l, Length::Calc { .. }) && !crate::length::negative_literal(w))).collect::<Option<Vec<_>>>();
+                let radii = split_ws(v).into_iter().map(|w| len(w).filter(|l| l.is_size() && !crate::length::negative_literal(w))).collect::<Option<Vec<_>>>();
                 match radii.as_deref() {
-                    Some(&[r]) => s.radius[i] = [r; 2],
-                    Some(&[x, y]) => s.radius[i] = [x, y],
+                    Some([r]) => s.radius[i] = [r.clone(), r.clone()],
+                    Some([x, y]) => s.radius[i] = [x.clone(), y.clone()],
                     _ => {}
                 }
             }
@@ -1380,7 +1396,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             "visibility" => s.visible = lower == "visible",
             "background-color" => s.background_color = color(v).unwrap_or(s.background_color),
             "background-image" => {
-                let (layers, imgs): (Vec<_>, Vec<_>) = parse_image_layers(v).into_iter().unzip();
+                let (layers, imgs): (Vec<_>, Vec<_>) = parse_image_layers(v, &u).into_iter().unzip();
                 let count = crate::tokens::split_top(v, ',').len().max(1);
                 if !imgs.is_empty() || count > 1 || s.effects.is_some() {
                     let effects = s.effects_mut();
@@ -1389,14 +1405,12 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     effects.background_layer_count = count;
                 }
             }
-            "background-size" => {
-                let sizes: Vec<String> = crate::tokens::split_top(v, ',').into_iter().map(str::to_owned).collect();
+            "background-size" | "mask-size" => {
+                let sizes = crate::tokens::split_top(v, ',').into_iter().map(|size| TileSize::parse(size, &u)).collect::<Option<Vec<_>>>();
                 // The initial value, which a plain `background` sets, adds no effects to a box without any.
-                if s.effects.is_none() && sizes.iter().all(|size| size == "auto") {
-                    continue;
-                }
-                if !sizes.is_empty() || s.effects.is_some() {
-                    s.effects_mut().background_size = sizes;
+                if let Some(sizes) = sizes.filter(|sizes| s.effects.is_some() || sizes.iter().any(|size| *size != TileSize::AUTO)) {
+                    let fx = s.effects_mut();
+                    if name == "background-size" { fx.background_size = sizes } else { fx.mask_size = sizes }
                 }
             }
             "background-repeat" | "mask-repeat" => {
@@ -1413,21 +1427,18 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     s.effects_mut().background_origin = areas;
                 }
             }
-            "background-position" | "mask-position" | "mask-size" => {
+            "background-position" | "mask-position" => {
                 // The initial value, which a plain `background` sets, adds no effects to a box without any.
-                if s.effects.is_none() && matches!(lower_str, "0% 0%" | "auto") {
+                if s.effects.is_none() && lower_str == "0% 0%" {
                     continue;
                 }
                 let layers = crate::tokens::split_top(v, ',');
                 let fx = s.effects_mut();
-                match name {
-                    "background-position" => fx.background_position = layers.into_iter().map(|l| parse_position(l, &u)).collect(),
-                    "mask-position" => fx.mask_position = layers.into_iter().map(|l| parse_position(l, &u)).collect(),
-                    _ => fx.mask_size = layers.into_iter().map(str::to_owned).collect(),
-                }
+                let positions = layers.into_iter().map(|l| parse_position(l, &u)).collect();
+                if name == "background-position" { fx.background_position = positions } else { fx.mask_position = positions }
             }
             "mask-image" => {
-                let (layers, images): (Vec<_>, Vec<_>) = parse_image_layers(v).into_iter().unzip();
+                let (layers, images): (Vec<_>, Vec<_>) = parse_image_layers(v, &u).into_iter().unzip();
                 if !images.is_empty() || s.effects.is_some() {
                     let fx = s.effects_mut();
                     fx.mask_images = images;
@@ -1506,7 +1517,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     [x, y, z] if len(z).is_some_and(|z| z.fixed().is_some()) => parse_position(&format!("{x} {y}"), &u),
                     _ => continue,
                 };
-                if o != [Length::pct(50.0); 2] || s.effects.is_some() {
+                if o != [Length::pct(50.0), Length::pct(50.0)] || s.effects.is_some() {
                     s.effects_mut().transform_origin = o;
                 }
             }
@@ -1540,13 +1551,8 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     LineHeight::Normal
                 } else if let Ok(f) = v.parse::<f32>() {
                     LineHeight::Factor(f)
-                } else if let Some(l) = len(v) {
-                    match l {
-                        Length::Calc { px, pct } => LineHeight::Px(px + pct / 100.0 * s.font_size),
-                        _ => s.line_height,
-                    }
                 } else {
-                    s.line_height
+                    len(v).and_then(|l| l.resolve(s.font_size)).map_or(s.line_height, LineHeight::Px)
                 }
             }
             "letter-spacing" => {
@@ -1578,8 +1584,8 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                 }
             }
             "text-indent" => {
-                if let Some(Length::Calc { px, pct }) = len(v) {
-                    s.set_text(|t| (t.indent, t.indent_percent) = (px, pct));
+                if let Some(to) = len(v).filter(Length::is_size) {
+                    s.set_text(|t| t.indent = to);
                 }
             }
             "word-spacing" => { let to = px(v); s.set_text(|t| t.word_spacing = to) }
@@ -1703,7 +1709,7 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
     match name {
         "background-color" => s.background_color = p.background_color,
         "object-fit" => s.object_fit = p.object_fit,
-        "object-position" => s.object_position = p.object_position,
+        "object-position" => s.object_position.clone_from(&p.object_position),
         "background-repeat" => {
             let repeats = p.effects.as_deref().map(|e| e.background_repeat.clone()).unwrap_or_default();
             if !repeats.is_empty() || s.effects.is_some() {
@@ -1756,7 +1762,7 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
 /// Copies one text property from `from`, or sets its initial value.
 fn copy_text_property(s: &mut ComputedStyle, from: Option<&TextDetail>, name: &str) {
     let copy: fn(&mut TextDetail, &TextDetail) = match name {
-        "text-indent" => |t, f| (t.indent, t.indent_percent) = (f.indent, f.indent_percent),
+        "text-indent" => |t, f| t.indent.clone_from(&f.indent),
         "word-spacing" => |t, f| t.word_spacing = f.word_spacing,
         "-webkit-text-stroke-width" => |t, f| t.stroke_width = f.stroke_width,
         "-webkit-text-stroke-color" => |t, f| t.stroke_color = f.stroke_color,
@@ -1777,27 +1783,27 @@ fn copy_text_property(s: &mut ComputedStyle, from: Option<&TextDetail>, name: &s
 
 /// Copies one sized or sided property (the ones flow-relative names resolve to) from `from`.
 fn copy_box_property(s: &mut ComputedStyle, from: &ComputedStyle, name: &str) {
-    fn side<T: Copy>(e: &mut Edges<T>, f: &Edges<T>, side: &str) {
+    fn side<T: Clone>(e: &mut Edges<T>, f: &Edges<T>, side: &str) {
         match side {
-            "top" => e.top = f.top,
-            "right" => e.right = f.right,
-            "bottom" => e.bottom = f.bottom,
-            "left" => e.left = f.left,
+            "top" => e.top = f.top.clone(),
+            "right" => e.right = f.right.clone(),
+            "bottom" => e.bottom = f.bottom.clone(),
+            "left" => e.left = f.left.clone(),
             _ => {}
         }
     }
     match name {
-        "width" => s.width = from.width,
-        "height" => s.height = from.height,
-        "min-width" => s.min_width = from.min_width,
-        "min-height" => s.min_height = from.min_height,
-        "max-width" => s.max_width = from.max_width,
-        "max-height" => s.max_height = from.max_height,
+        "width" => s.width = from.width.clone(),
+        "height" => s.height = from.height.clone(),
+        "min-width" => s.min_width = from.min_width.clone(),
+        "min-height" => s.min_height = from.min_height.clone(),
+        "max-width" => s.max_width = from.max_width.clone(),
+        "max-height" => s.max_height = from.max_height.clone(),
         "top" | "right" | "bottom" | "left" => side(&mut s.inset, &from.inset, name),
-        "border-top-left-radius" => s.radius[0] = from.radius[0],
-        "border-top-right-radius" => s.radius[1] = from.radius[1],
-        "border-bottom-right-radius" => s.radius[2] = from.radius[2],
-        "border-bottom-left-radius" => s.radius[3] = from.radius[3],
+        "border-top-left-radius" => s.radius[0] = from.radius[0].clone(),
+        "border-top-right-radius" => s.radius[1] = from.radius[1].clone(),
+        "border-bottom-right-radius" => s.radius[2] = from.radius[2].clone(),
+        "border-bottom-left-radius" => s.radius[3] = from.radius[3].clone(),
         n => {
             if let Some(rest) = n.strip_prefix("margin-") {
                 side(&mut s.margin, &from.margin, rest);

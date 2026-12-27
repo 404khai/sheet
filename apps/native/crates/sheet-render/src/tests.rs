@@ -165,7 +165,7 @@ fn recorded_paint_follows_descendant_changes_with_unchanged_synthetic_roots() {
     let node = Arc::make_mut(&mut styled.nodes[styled.by_id["b"]]);
     let style = Arc::make_mut(&mut node.style);
     style.background_color = sheet_css::Rgba::rgb8(0, 255, 0);
-    style.radius = [[sheet_css::length::Length::px(12.); 2]; 4];
+    style.radius = [(); 4].map(|_| [(); 2].map(|_| sheet_css::length::Length::px(12.)));
     let green = draw(&styled, &layout, before_style);
     assert_ne!(original.0, green.0);
     assert_eq!(green.1, 12.);
@@ -1351,6 +1351,7 @@ fn background_size_resolves_percentages_and_auto_for_a_tile() {
     assert_eq!(gradient("background-size:50% 100%;background-repeat:no-repeat"), vec![[0.0, 0.0, 100.0, 120.0]]);
     assert_eq!(gradient("background-size:100% 1px;background-repeat:no-repeat"), vec![[0.0, 0.0, 200.0, 1.0]], "a hairline is one tile, not the whole box");
     assert_eq!(gradient("background-size:40px;background-repeat:no-repeat"), vec![[0.0, 0.0, 40.0, 120.0]], "a gradient's auto side is the box's");
+    assert_eq!(gradient("background-size:min(100%, 40px) calc(50% - 10px);background-repeat:no-repeat"), vec![[0.0, 0.0, 40.0, 50.0]]);
 
     let mut png = std::io::Cursor::new(Vec::new());
     let pixels = image::RgbaImage::from_raw(100, 20, [255, 0, 0, 255].repeat(2_000)).expect("pixels");
@@ -1381,7 +1382,7 @@ fn hairline_tiles_and_contained_images_repeat() {
 /// The layers one background image of `style` paints in a `w`×`h` box.
 fn painted(style: &sheet_css::ComputedStyle, w: f32, h: f32, index: usize) -> Vec<crate::paint::Layer> {
     let fx = style.effects.as_deref().expect("background layers");
-    crate::paint::background_layer(&style.background_images()[index], style, w, h, crate::css_geom::fixed_padding(style), fx, index)
+    crate::paint::background_layer(&style.background_images()[index], style, w, h, crate::css_geom::inline_padding(style, 0.), fx, index)
 }
 
 /// The computed style of one absolutely positioned 260×120 box painted from `decl`.
@@ -2230,6 +2231,8 @@ fn text_spacing_indents_and_balance_count_what_css_counts() {
     // `text-indent: 50%` leaves half of the first line.
     assert_eq!(fit("width:200px", "one two three four").1, 20.0);
     assert_eq!(fit("width:200px;text-indent:50%", "one two three four").1, 40.0);
+    assert_eq!(fit("width:200px;text-indent:min(50%, 500px)", "one two three four").1, 40.0);
+    assert_eq!(fit("width:200px;text-indent:min(50%, 1px)", "one two three four").1, 20.0);
     // A limit doesn't make balanced lines shorter.
     let heading = "a heading that wraps onto three lines when it is this narrow";
     let free = fit("width:200px;text-wrap:balance", heading).2;
@@ -2782,7 +2785,10 @@ fn corners_shrink_together_and_follow_borders_and_shadows() {
     // Layout resolves the percentages, which are of a box around this one.
     assert_eq!(area_box(sheet_css::paint::BoxArea::Content, [0., 0., 100., 50.], &s, [3., 40., 3., 40.]), [46., 5., 12., 40.]);
     assert_eq!(area_insets(sheet_css::paint::BoxArea::Padding, &s, [3.; 4]), [2., 2., 2., 6.]);
-    assert_eq!(fixed_padding(&s), [3., 0., 3., 0.]);
+    assert_eq!(inline_padding(&s, 400.), [3., 40., 3., 40.]);
+    // Until the block around it has a width, the points beside a percentage count alone.
+    let inline = background_style("padding:0 calc(4px + 10%) 0 max(6px, 10%)");
+    assert_eq!([0., 200.].map(|width| inline_padding(&inline, width)), [[0., 4., 0., 6.], [0., 24., 0., 20.]]);
     assert_eq!(rounded_rect_path([1., 2., 10., 20.], [[0.; 2]; 4]), "M1 2h10v20h-10Z");
     assert_eq!(rounded_rect_path([0., 0., 10., 20.], [[2., 3.], [0.; 2], [0.; 2], [0.; 2]]), "M2 0H10A0 0 0 0 1 10 0V20A0 0 0 0 1 10 20H0A0 0 0 0 1 0 20V3A2 3 0 0 1 2 0Z");
 }
@@ -2791,8 +2797,8 @@ fn corners_shrink_together_and_follow_borders_and_shadows() {
 fn pictures_fit_and_shadows_blur_as_css_says() {
     use crate::css_geom::*;
     use sheet_css::style::ObjectFit as Fit;
-    let middle = [sheet_css::Length::pct(50.); 2];
-    let corner = [sheet_css::Length::px(3.), sheet_css::Length::pct(100.)];
+    let middle = &[sheet_css::Length::pct(50.), sheet_css::Length::pct(50.)];
+    let corner = &[sheet_css::Length::px(3.), sheet_css::Length::pct(100.)];
     for (fit, natural, pos, want) in [
         (Fit::Fill, (10., 10.), middle, [0., 0., 100., 40.]), (Fit::Contain, (20., 20.), middle, [30., 0., 40., 40.]), (Fit::Cover, (20., 20.), middle, [0., -30., 100., 100.]),
         (Fit::None, (20., 20.), middle, [40., 10., 20., 20.]), (Fit::ScaleDown, (20., 20.), middle, [40., 10., 20., 20.]), (Fit::ScaleDown, (80., 80.), middle, [30., 0., 40., 40.]),
@@ -3630,7 +3636,7 @@ fn elliptical_radii_apply_to_inline_backgrounds_and_svg_export() {
         sheet_layout::Content::Text(run) => run.boxes.first().cloned(),
         _ => None,
     }).expect("inline box");
-    assert_eq!(ibox.radius, [[40.0, 10.0]; 4]);
+    assert_eq!(crate::text_host::fixed_radii(&ibox), Some([[40.0, 10.0]; 4]));
 
     // Vertical writing mode keeps physical `[rx, ry]` axes on turned inline fragments.
     let base = Document::empty("vert-ell", "VertEll", 0.0);
@@ -4033,4 +4039,155 @@ fn three_wireframes_clip_long_edges_before_sampling() {
     for (y, row) in frame.rgba().chunks_exact(4000).enumerate() {
         assert!(row.chunks_exact(4).any(|pixel| pixel[3] == 255), "gap at row {y}");
     }
+}
+
+/// Percentages of the page are of the page as it is laid out, grown to its content, whether the
+/// whole page is laid out or one frame of it.
+#[test]
+fn relaying_out_one_frame_places_it_in_the_page_its_siblings_grew() {
+    for (vertical, top, height) in [
+        ("top:50%;height:10%", 1500., 300.),
+        ("top:calc(50% + 10px);height:calc(10% - 5px)", 1510., 295.),
+        ("top:max(50%, 40px);height:min(10%, 900px)", 1500., 300.),
+        ("bottom:min(1%, 90px);height:20px", 2950., 20.),
+        ("top:0;min-height:calc(1% + 1px)", 0., 31.),
+    ] {
+        let base = Document::empty("d", "D", 0.0);
+        let html = format!(r#"<div style="position:static;height:3000px"></div><div data-name="Frame" style="position:absolute;left:min(50%, 90px);width:clamp(40px, 25%, 200px);{vertical}"></div>"#);
+        let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = base.apply(&sheet_model::Transaction::new("Fixture", plan.operations)).expect("insert").document;
+        let frame = doc.roots.iter().find(|id| doc.layer_name(id) == "Frame").expect("frame");
+        let rect = |l: &sheet_layout::Layout| l.boxes[l.by_node[frame]].rect;
+        let (styled, layout) = lay_out(&doc, &None, no_images());
+        assert_eq!(layout.size.1, 3000., "the page grew");
+        assert_eq!(rect(&layout), [90., top, 200., height], "{vertical}");
+        let (_, alone) = relayout_root(&doc, &None, no_images(), &styled, &layout, frame).expect("an anchored frame lays out alone");
+        assert_eq!(rect(&alone), rect(&layout), "{vertical}");
+    }
+}
+
+#[test]
+fn a_gradient_with_math_stops_paints_them_where_they_resolve() {
+    let Some(sheet_css::paint::Image::Linear { stops, .. }) = sheet_css::paint::parse_image("linear-gradient(90deg, #f00 min(50%, 20px), #00f max(50%, 20px))", &sheet_css::length::Units { em: 16., rem: 16., vw: 0., vh: 0. }) else { panic!("linear") };
+    let ends = |line: f32| {
+        let ramp = crate::css_geom::gradient_stops_exact(&stops, sheet_css::Rgba::BLACK, line, false, None);
+        [ramp.first(), ramp.last()].map(|stop| stop.expect("a stop").0)
+    };
+    assert_eq!(ends(100.), [0.2, 0.5]);
+    assert_eq!(ends(25.), [0.5, 0.8]);
+}
+
+/// The rect, the padding and the corners an inline element is painted with.
+type InlinePart = ([f32; 4], [f32; 4], crate::css_geom::Radii);
+
+/// The boxed inline elements of `body`, as they are painted.
+fn inline_parts(body: &str) -> Vec<InlinePart> {
+    let base = Document::empty("inline", "Inline", 0.0);
+    let html = format!("<main style='position:absolute;left:0;top:0;font:16px/20px sans-serif'>{body}</main>");
+    let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = base.apply(&sheet_model::Transaction::new("Inline", plan.operations)).expect("insert").document;
+    let (_, layout) = lay_out(&doc, &None, no_images());
+    layout.boxes.iter().flat_map(|b| match &b.content {
+        sheet_layout::Content::Text(run) => {
+            let parts = crate::text_host::box_fragments(run, [b.rect[2], b.rect[3]]);
+            parts.into_iter().map(|part| (part.rect, part.padding, part.corners)).collect()
+        }
+        _ => Vec::new(),
+    }).collect()
+}
+
+#[test]
+fn inline_padding_takes_percentages_of_the_block_around_it() {
+    let badge = |width: &str, padding: &str| inline_parts(&format!("<div style='{width}'><span style='background:#f00;padding:{padding}'>Badge</span> and more</div>"));
+    for (width, math, points) in [
+        ("width:200px", "0 min(10%, 12px)", "0 12px"),
+        ("width:60px", "0 min(10%, 12px)", "0 6px"),
+        ("width:200px", "0 max(4px, 10%)", "0 20px"),
+        ("width:200px", "0 calc(2px + 5%) 0 clamp(3px, 1%, 9px)", "0 12px 0 3px"),
+        ("width:200px", "0 5%", "0 10px"),
+        // Of the block's own width, not of the room its padding or the text's size leaves.
+        ("box-sizing:border-box;width:240px;padding:0 20px", "0 10%", "0 20px"),
+        ("width:200px;height:300px;writing-mode:vertical-rl", "0 min(10%, 60px)", "0 30px"),
+    ] {
+        let (math, points) = (badge(width, math), badge(width, points));
+        assert!(!points.is_empty() && points[0].1.iter().any(|&side| side > 0.0), "{width}: {points:?}");
+        assert_eq!(math, points, "{width}");
+    }
+}
+
+#[test]
+fn inline_corners_take_percentages_of_the_part_they_round() {
+    let corners = |radius: &str| inline_parts(&format!("<div style='width:200px'><span style='background:#f00;padding:0 12px;border-radius:{radius}'>Badge</span></div>"));
+    let parts = corners("min(50%, 8px)");
+    assert_eq!(parts.iter().map(|part| part.2).collect::<Vec<_>>(), [[[8.0; 2]; 4]]);
+    let half = corners("50%");
+    let [_, _, w, h] = half[0].0;
+    assert_eq!(half[0].2, [[w / 2.0, h / 2.0]; 4]);
+}
+
+#[test]
+fn gradient_stops_and_tiles_count_ems_and_the_viewport() {
+    use crate::paint::Layer;
+    // The page is 1440 points wide, so 2.5vw is 36.
+    let stop = |at: &str| match only_layer(&layers_of(&format!("font-size:24px;background-image:linear-gradient(90deg,#f00 {at},#00f {at})"), 80., 20.)) {
+        Layer::Linear(_, stops, ..) => stops[0].0 * 80.0,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!([stop("clamp(10px, 50%, 2em)"), stop("min(80%, 2em)"), stop("2em"), stop("min(80%, 2.5vw)")], [40., 48., 48., 36.]);
+    let tile = |size: &str| match only_layer(&layers_of(&format!("font-size:24px;background-image:linear-gradient(#f00,#00f);background-size:{size}"), 100., 100.)) {
+        Layer::Linear(_, _, tile, _) => *tile,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(tile("2em 1em"), Some((48., 24.)));
+    assert_eq!(tile("min(2em, 90%) 2.5vw"), Some((48., 36.)));
+    assert_eq!(tile("calc(1em + 10%) min(90%, 2.5vw)"), Some((34., 36.)));
+}
+
+#[test]
+fn a_background_tile_that_math_leaves_no_room_for_paints_nothing() {
+    for (size, repeat) in [("min(30px, 50% - 60px) 20px", "repeat"), ("min(30px, 50% - 60px) 20px", "no-repeat"), ("20px calc(10% - 40px)", "repeat-x"), ("calc(-1px) 20px", "repeat"), ("0 20px", "repeat")] {
+        for image in ["linear-gradient(#f00,#00f)", "radial-gradient(#f00,#00f)", "conic-gradient(#f00,#00f)", "repeating-linear-gradient(#f00,#00f 4px)", "url(/api/asset/logo)"] {
+            let layers = layers_of(&format!("background-image:{image};background-size:{size};background-repeat:{repeat}"), 100., 100.);
+            assert!(layers.is_empty(), "{image} at {size}, {repeat}: {layers:?}");
+        }
+    }
+    // A negative number of points is not a size, so what came before it holds.
+    let kept = "background-image:linear-gradient(#f00,#00f)";
+    for bad in ["-30px 20px", "20px -5%", "10px 10px 10px", "wide"] {
+        let doc = Document::empty("bgs", "Backgrounds", 0.);
+        let html = format!("<style>.tile{{{kept};background-size:30px 20px}}</style><div class='tile' style='width:100px;height:100px;background-size:{bad}'></div>");
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = doc.apply(&sheet_model::Transaction::new("bgs", plan.operations)).expect("insert").document;
+        let (styled, _) = lay_out(&doc, &None, no_images());
+        let style = &styled.nodes[styled.by_id[&doc.visible_roots(&None)[0]]].style;
+        assert!(matches!(only_layer(&painted(style, 100., 100., 0)), crate::paint::Layer::Linear(_, _, Some((30., 20.)), _)), "{bad}");
+    }
+}
+
+/// The width of an inline element's padding comes from its block, also where the line has boxes
+/// beside the text and where the block is only as wide as its content.
+#[test]
+fn a_line_is_as_long_as_the_inline_padding_painted_on_it() {
+    let lay = |block: &str, body: &str| {
+        let base = Document::empty("inline", "Inline", 0.0);
+        let html = format!("<main style='position:absolute;left:0;top:0;width:900px;font:16px/20px sans-serif'><div style='position:absolute;{block}'>{body}</div></main>");
+        let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = base.apply(&sheet_model::Transaction::new("Inline", plan.operations)).expect("insert").document;
+        let (_, layout) = lay_out(&doc, &None, no_images());
+        // Past the page and `main`.
+        layout.boxes.iter().skip(2).map(|b| b.unrounded).collect::<Vec<_>>()
+    };
+    let icon = "<b style='display:inline-block;width:30px;height:10px'></b>";
+    let badge = |padding: &str| format!("<span style='background:#f00;padding:{padding}'>Badge</span>");
+    for (math, points) in [("0 min(10%, 12px)", "0 12px"), ("0 10%", "0 40px"), ("0 calc(2px + 1%) 0 max(3px, 5%)", "0 6px 0 20px")] {
+        assert_eq!(lay("width:400px", &format!("{icon}{}", badge(math))), lay("width:400px", &format!("{icon}{}", badge(points))), "{math}");
+        let nested = |padding: &str| format!("<i style='padding:{padding}'>One {}</i> more", badge(padding));
+        assert_eq!(lay("width:400px", &nested(math)), lay("width:400px", &nested(points)), "nested {math}");
+    }
+    for body in [badge("0 calc(10px + 5%)"), format!("{icon}{} and words", badge("0 calc(10px + 5%)")), format!("Some <i style='padding:0 5%'>nested {}</i>", badge("0 min(5%, 9px)"))] {
+        let hug = lay("", &body);
+        assert_eq!(hug, lay(&format!("width:{}px", hug[0][2]), &body), "{body}");
+    }
+    let [hug, plain] = ["0 calc(10px + 5%)", "0"].map(|padding| lay("", &badge(padding))[0]);
+    assert_eq!(hug[2], plain[2] + 20.0, "as wide as the text and the points");
 }

@@ -11,8 +11,9 @@ use sheet_css::style::{ComputedStyle, Display, Overflow, Position, TextAlign};
 use taffy::prelude::*;
 use taffy::style::{AlignContent, AlignItems};
 
-use crate::style_map::{CalcField, Outer, fix_calc, is_vertical, map};
+use crate::style_map::{Outer, fixed_shift, map};
 use crate::text::{RunBuilder, TextRun};
+use crate::tree::Tree;
 
 /// What layout asks of the platform: how big text and images are.
 pub trait Host {
@@ -63,8 +64,15 @@ pub struct LaidBox {
     /// coordinates (including shadows, blur, unclipped children, device chrome, and this
     /// box's transform) for universal viewport culling.
     pub paint_bounds: [f32; 4],
+    /// The border box as it was before its edges were put on whole points, in page coordinates,
+    /// with relative offsets applied.
+    pub unrounded: [f32; 4],
     /// The padding on each side: top, right, bottom, left. Percentages are resolved.
     pub padding: [f32; 4],
+    /// The margins, in the same order. What an `auto` one came to is included.
+    pub margin: [f32; 4],
+    /// The resolved `[column_gap, row_gap]` used by layout against this container's definite inner size.
+    pub gap: [f32; 2],
     /// Dimensions inside the resolved padding, borders, and scrollbars.
     pub content_size: (f32, f32),
     pub children: Vec<usize>,
@@ -88,7 +96,8 @@ pub struct Layout {
     pub by_node: Arc<HashMap<String, usize>>,
     /// The page's laid-out size: at least the page box, grown to fit content.
     pub size: (f32, f32),
-    /// The page-box containing-block size passed into layout before content growth.
+    /// The page box passed into layout, before content grew it to `size`. Percentages on the page
+    /// are of `size`.
     pub page_size: (f32, f32),
 }
 
@@ -105,10 +114,9 @@ struct Meta {
 
 struct Builder<'a> {
     st: &'a StyledTree,
-    taffy: TaffyTree<Ctx>,
+    tree: Tree<Ctx>,
     runs: Vec<TextRun>,
     meta: HashMap<NodeId, Meta>,
-    calcs: Vec<(NodeId, CalcField, f32, f32)>,
     /// The texts and rows of each block whose line limit they share.
     limits: Vec<(Vec<NodeId>, u32)>,
     host: &'a mut dyn Host,
@@ -225,7 +233,10 @@ impl<'a> Builder<'a> {
             // Its lines run down the box, so they wrap at the box's height.
             style.size.height = Dimension::percent(1.0);
         }
-        let id = self.taffy.new_leaf_with_context(style, Ctx::Text(idx)).ok()?;
+        let id = self.tree.add(style, Some(Ctx::Text(idx)), Vec::new());
+        if run.boxes.iter().any(|b| b.pad_left.fixed().is_none() || b.pad_right.fixed().is_none()) {
+            self.tree.takes_percentages(id);
+        }
         self.meta.insert(id, Meta { styled: owner, anonymous: true, content: Content::Text(Box::new(run)) });
         Some(id)
     }
@@ -287,7 +298,7 @@ impl<'a> Builder<'a> {
         if kids.is_empty() {
             return;
         }
-        let percent = |i: usize| matches!(self.style(i).height, sheet_css::Length::Calc { pct, .. } if pct != 0.0);
+        let percent = |i: usize| self.style(i).height.is_size() && self.style(i).height.fixed().is_none();
         let fills = taken.iter().any(|&i| !self.flat_inline(i) && percent(i))
             && self.flat_children(container).iter().all(|&i| self.inline_level(i) || self.out_of_flow(i));
         let justify = match cs.text_align.logical(cs.direction) {
@@ -307,10 +318,9 @@ impl<'a> Builder<'a> {
             align_content: if fills { AlignContent::FLEX_START } else { AlignContent::NORMAL },
             ..Style::default()
         };
-        if let Ok(id) = self.taffy.new_with_children(style, &kids) {
-            self.meta.insert(id, Meta { styled: container, anonymous: true, content: Content::Box });
-            out.push(id);
-        }
+        let id = self.tree.add(style, None, kids);
+        self.meta.insert(id, Meta { styled: container, anonymous: true, content: Content::Box });
+        out.push(id);
     }
 
     fn children(&mut self, i: usize) -> Vec<NodeId> {
@@ -374,7 +384,7 @@ impl<'a> Builder<'a> {
         if s.display == Display::None {
             return None;
         }
-        let mut mapped = map(s, outer, in_flex_or_grid);
+        let mut style = map(s, outer, in_flex_or_grid, &mut self.tree.lengths);
         let tag = self.tag(i);
         let attrs = &node.attributes;
         let (id, content) = match tag {
@@ -394,15 +404,15 @@ impl<'a> Builder<'a> {
                     (None, Some(h), _) => (300.0, h),
                     _ => if tag == "img" { (0.0, 0.0) } else { (300.0, 150.0) },
                 };
-                if mapped.style.aspect_ratio.is_none() && w > 0.0 && h > 0.0 {
-                    mapped.style.aspect_ratio = Some(w / h);
+                if style.aspect_ratio.is_none() && w > 0.0 && h > 0.0 {
+                    style.aspect_ratio = Some(w / h);
                 }
                 let content = match tag {
                     "svg" => Content::Svg,
                     "img" => Content::Image { src: attrs.get("src").cloned().unwrap_or_default() },
                     _ => Content::Box,
                 };
-                (self.taffy.new_leaf_with_context(mapped.style, Ctx::Replaced { w, h }).ok()?, content)
+                (self.tree.add(style, Some(Ctx::Replaced { w, h }), Vec::new()), content)
             }
             "input" | "textarea" | "select" => {
                 let mut b = RunBuilder::new(s);
@@ -422,24 +432,22 @@ impl<'a> Builder<'a> {
                     (None, None) => b.finish(),
                 };
                 run.wrap = tag == "textarea";
-                if mapped.style.size.width.is_auto() && !in_flex_or_grid {
-                    mapped.style.size.width = Dimension::length(150.0 + s.padding.left.fixed().unwrap_or(0.0) + s.padding.right.fixed().unwrap_or(0.0));
+                if style.size.width.is_auto() && !in_flex_or_grid {
+                    let room = Length::room([Length::px(150.0), s.padding.left.clone(), s.padding.right.clone()]);
+                    style.size.width = self.tree.lengths.natural_width(room);
                 }
                 let idx = self.runs.len();
                 self.runs.push(run.clone());
-                (self.taffy.new_leaf_with_context(mapped.style, Ctx::Text(idx)).ok()?, Content::Field(Box::new(run)))
+                (self.tree.add(style, Some(Ctx::Text(idx)), Vec::new()), Content::Field(Box::new(run)))
             }
             "hr" => {
-                (self.taffy.new_leaf(mapped.style).ok()?, Content::Box)
+                (self.tree.add(style, None, Vec::new()), Content::Box)
             }
             _ => {
                 let kids = self.children(i);
-                (self.taffy.new_with_children(mapped.style, &kids).ok()?, Content::Box)
+                (self.tree.add(style, None, kids), Content::Box)
             }
         };
-        for (f, px, pct) in mapped.calcs {
-            self.calcs.push((id, f, px, pct));
-        }
         self.meta.insert(id, Meta { styled: i, anonymous: false, content });
         Some(id)
     }
@@ -449,40 +457,37 @@ fn relative_offset(s: &ComputedStyle) -> (f32, f32) {
     if s.position != Position::Relative {
         return (0.0, 0.0);
     }
-    let fixed = |l: Length| l.fixed();
-    let dx = fixed(s.inset.left).or_else(|| fixed(s.inset.right).map(|r| -r)).unwrap_or(0.0);
-    let dy = fixed(s.inset.top).or_else(|| fixed(s.inset.bottom).map(|b| -b)).unwrap_or(0.0);
-    (dx, dy)
+    (fixed_shift(&s.inset.left, &s.inset.right).unwrap_or(0.0), fixed_shift(&s.inset.top, &s.inset.bottom).unwrap_or(0.0))
 }
 
 /// Lays out `styled` (built for one page) in a page box of `page` points.
 pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Layout {
     let cap = styled.nodes.len();
-    let mut b = Builder { st: styled, taffy: TaffyTree::with_capacity(cap), runs: Vec::new(), meta: HashMap::with_capacity(cap), calcs: Vec::new(), limits: Vec::new(), host };
+    let mut b = Builder { st: styled, tree: Tree::with_capacity(cap), runs: Vec::new(), meta: HashMap::with_capacity(cap), limits: Vec::new(), host };
     let kids = b.children(0);
     let root_style = Style {
         display: taffy::style::Display::Block,
+        // Frames on the page are placed in the page as it is laid out, grown to its content.
+        position: taffy::style::Position::Relative,
         size: Size { width: Dimension::length(page.0), height: Dimension::auto() },
         min_size: Size { width: LengthPercentageAuto::auto(), height: LengthPercentageAuto::length(page.1) },
         ..Style::default()
     };
-    let Ok(root) = b.taffy.new_with_children(root_style, &kids) else {
-        return Layout { boxes: Vec::new(), by_node: Arc::default(), size: page, page_size: page };
-    };
+    let root = b.tree.add(root_style, None, kids);
     b.meta.insert(root, Meta { styled: 0, anonymous: false, content: Content::Box });
 
     let avail = Size { width: AvailableSpace::Definite(page.0), height: AvailableSpace::Definite(page.1) };
     let mut runs = std::mem::take(&mut b.runs);
     let host = &mut *b.host;
-    let run_layout = |taffy: &mut TaffyTree<Ctx>, runs: &[TextRun], host: &mut dyn Host| {
-        let _ = taffy.compute_layout_with_measure(root, avail, |inputs, _id, ctx, style| {
-            taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, space| {
+    let run_layout = |tree: &mut Tree<Ctx>, runs: &mut [TextRun], host: &mut dyn Host| {
+        tree.compute(root, avail, &mut |ctx, known, space, around| {
                 if let Size { width: Some(w), height: Some(h) } = known {
                     return Size { width: w, height: h };
                 }
                 match ctx {
                     Some(Ctx::Text(i)) => {
-                        let run = &runs[*i];
+                        let run = &mut runs[*i];
+                        run.block_width = if run.is_vertical() { around.height } else { around.width }.unwrap_or(0.0);
                         if run.is_vertical() {
                             let max = known.height.or(match space.height {
                                 AvailableSpace::Definite(h) => Some(h.max(0.0)),
@@ -521,51 +526,34 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
                     }
                     None => Size::ZERO,
                 }
-            })
         });
     };
-    run_layout(&mut b.taffy, &runs, host);
-
-    // Pass two: calc() sums against what pass one measured for each parent.
-    if !b.calcs.is_empty() {
-        let calcs = std::mem::take(&mut b.calcs);
-        for (id, field, px, pct) in calcs {
-            let Some(parent) = b.taffy.parent(id) else { continue };
-            let Ok(pl) = b.taffy.layout(parent) else { continue };
-            let content_w = pl.size.width - pl.padding.left - pl.padding.right - pl.border.left - pl.border.right;
-            let content_h = pl.size.height - pl.padding.top - pl.padding.bottom - pl.border.top - pl.border.bottom;
-            let reference = if is_vertical(field) { content_h } else { content_w };
-            let Ok(mut style) = b.taffy.style(id).cloned() else { continue };
-            fix_calc(&mut style, field, px + pct / 100.0 * reference.max(0.0));
-            let _ = b.taffy.set_style(id, style);
-        }
-        run_layout(&mut b.taffy, &runs, host);
-    }
+    run_layout(&mut b.tree, &mut runs, host);
 
     // A line limit counts every line of its block, wherever they come from. How many there are
     // is known only now.
     let limits = std::mem::take(&mut b.limits);
     for (parts, limit) in &limits {
-        spend_lines(&mut b.taffy, &mut b.meta, &mut runs, styled, host, parts, *limit);
+        spend_lines(&mut b.tree, &mut b.meta, &mut runs, styled, host, parts, *limit);
     }
     if !limits.is_empty() {
-        run_layout(&mut b.taffy, &runs, host);
+        run_layout(&mut b.tree, &mut runs, host);
     }
 
     let mut boxes = Vec::with_capacity(cap);
     let mut by_node = HashMap::with_capacity(cap);
     for (id, meta) in &mut b.meta {
-        if let Content::Text(run) = &mut meta.content
-            && run.wrap && run.detail.as_deref().is_some_and(|d| d.balance)
-            && let Ok(l) = b.taffy.layout(*id)
-        {
+        let Content::Text(run) = &mut meta.content else { continue };
+        run.block_width = block_width(&b.tree, *id, run);
+        if run.wrap && run.detail.as_deref().is_some_and(|d| d.balance) {
+            let l = b.tree.rounded(*id);
             let width = if run.is_vertical() { l.size.height } else { l.size.width };
             if let Some(text) = b.host.balance_text(run, width) {
                 run.text = text;
             }
         }
     }
-    collect(&b.taffy, &mut b.meta, styled, root, (0.0, 0.0), &mut boxes, &mut by_node);
+    collect(&b.tree, &mut b.meta, styled, root, (0.0, 0.0), (0.0, 0.0), &mut boxes, &mut by_node);
     let size = boxes.first().map_or(page, |first| (first.rect[2], first.rect[3]));
     compute_bounds(&mut boxes, styled);
     Layout {
@@ -576,42 +564,43 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
     }
 }
 
+/// How much room the block around text `id` came out with along its lines.
+fn block_width(tree: &Tree<Ctx>, id: NodeId, run: &TextRun) -> f32 {
+    tree.around(id).map_or(0.0, |room| if run.is_vertical() { room.height } else { room.width })
+}
+
 /// Shares `limit` lines among the texts and rows of one block, and drops what is past it.
-fn spend_lines(taffy: &mut TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, runs: &mut [TextRun], styled: &StyledTree, host: &mut dyn Host, parts: &[NodeId], limit: u32) {
+fn spend_lines(tree: &mut Tree<Ctx>, meta: &mut HashMap<NodeId, Meta>, runs: &mut [TextRun], styled: &StyledTree, host: &mut dyn Host, parts: &[NodeId], limit: u32) {
     let mut left = limit;
-    let drop_node = |taffy: &mut TaffyTree<Ctx>, id: NodeId| {
-        if let Some(parent) = taffy.parent(id) {
-            let _ = taffy.remove_child(parent, id);
-        }
-    };
     for &part in parts {
         if left == 0 {
-            drop_node(taffy, part);
+            tree.detach(part);
             continue;
         }
-        if let Some(&Ctx::Text(i)) = taffy.get_node_context(part) {
-            let Ok(size) = taffy.layout(part).map(|l| l.size) else { continue };
+        if let Some(&Ctx::Text(i)) = tree.context(part) {
+            let size = tree.rounded(part).size;
+            runs[i].block_width = block_width(tree, part, &runs[i]);
             let lines = host.line_count(&runs[i], if runs[i].is_vertical() { size.height } else { size.width });
             runs[i].line_clamp = Some(left);
             if let Some(Meta { content: Content::Text(run), .. }) = meta.get_mut(&part) {
                 run.line_clamp = Some(left);
             }
-            let _ = taffy.mark_dirty(part);
+            tree.changed(part);
             left -= lines.min(left);
             continue;
         }
         let rtl = meta.get(&part).is_some_and(|m| styled.nodes[m.styled].style.direction.is_rtl());
         let mut last: Option<(f32, f32)> = None;
         let mut lines = 1;
-        for kid in taffy.children(part).unwrap_or_default() {
-            let Ok((x, w)) = taffy.layout(kid).map(|l| (l.location.x, l.size.width)) else { continue };
+        for kid in tree.children(part).to_vec() {
+            let (x, w) = (tree.rounded(kid).location.x, tree.rounded(kid).size.width);
             // A row goes on along its line, and goes back to start the next one.
             if last.is_some_and(|(at, width)| if rtl { x + w > at + 0.5 } else { x < at + width - 0.5 }) {
                 lines += 1;
             }
             last = Some((x, w));
             if lines > left {
-                drop_node(taffy, kid);
+                tree.detach(kid);
             }
         }
         left -= lines.min(left);
@@ -622,12 +611,12 @@ fn union_aabb(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
-fn transform_aabb(rect: [f32; 4], aabb: [f32; 4], transforms: &[Transform], origin: [Length; 2]) -> [f32; 4] {
+fn transform_aabb(rect: [f32; 4], aabb: [f32; 4], transforms: &[Transform], origin: &[Length; 2]) -> [f32; 4] {
     let [rx, ry, rw, rh] = rect;
     let mut m = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
     for t in transforms {
         let n = match *t {
-            Transform::Translate(tx, ty) => [1.0, 0.0, 0.0, 1.0, tx.resolve(rw).unwrap_or(0.0), ty.resolve(rh).unwrap_or(0.0)],
+            Transform::Translate(ref tx, ref ty) => [1.0, 0.0, 0.0, 1.0, tx.resolve(rw).unwrap_or(0.0), ty.resolve(rh).unwrap_or(0.0)],
             Transform::Scale(sx, sy) => [sx, 0.0, 0.0, sy, 0.0, 0.0],
             Transform::Rotate(r) => {
                 let (sin, cos) = r.sin_cos();
@@ -734,8 +723,8 @@ fn box_bounds(
                 };
             }
             if i != 0 && !fx.transforms.is_empty() {
-                hit = transform_aabb(b.rect, hit, &fx.transforms, fx.transform_origin);
-                paint = transform_aabb(b.rect, paint, &fx.transforms, fx.transform_origin);
+                hit = transform_aabb(b.rect, hit, &fx.transforms, &fx.transform_origin);
+                paint = transform_aabb(b.rect, paint, &fx.transforms, &fx.transform_origin);
             }
         } else {
             for sh in &fx.text_shadows {
@@ -804,18 +793,19 @@ impl Layout {
 }
 
 fn collect(
-    taffy: &TaffyTree<Ctx>,
+    tree: &Tree<Ctx>,
     meta: &mut HashMap<NodeId, Meta>,
     st: &StyledTree,
     id: NodeId,
     origin: (f32, f32),
+    exact_origin: (f32, f32),
     boxes: &mut Vec<LaidBox>,
     by_node: &mut HashMap<String, usize>,
 ) -> Option<usize> {
     let m = meta.remove(&id)?;
     // Rounding both edges of a flex item can lose almost a pixel. Reflowing at that
     // width would wrap a label whose measured max-content width fitted on one line.
-    let l = if matches!(m.content, Content::Text(_)) { taffy.unrounded_layout(id) } else { taffy.layout(id).ok()? };
+    let l = if matches!(m.content, Content::Text(_)) { tree.unrounded(id) } else { tree.rounded(id) };
     let (dx, dy) = if m.anonymous { (0.0, 0.0) } else { relative_offset(&st.nodes[m.styled].style) };
     let x = origin.0 + l.location.x + dx;
     let y = origin.1 + l.location.y + dy;
@@ -830,15 +820,19 @@ fn collect(
         (l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom - l.scrollbar_size.height).max(0.0),
     );
     // Borders are drawn at the width they are authored with, and so is the padding inside them.
-    let padding = taffy.unrounded_layout(id).padding;
-    let padding = [padding.top, padding.right, padding.bottom, padding.left];
+    let exact = tree.unrounded(id);
+    let [padding, margin] = [exact.padding, exact.margin].map(|sides| [sides.top, sides.right, sides.bottom, sides.left]);
+    let gap = tree.gap(id);
+    let ex = exact_origin.0 + exact.location.x + dx;
+    let ey = exact_origin.1 + exact.location.y + dy;
+    let unrounded = [ex, ey, exact.size.width, exact.size.height];
     let rect = [x, y, l.size.width, l.size.height];
     let own = [x, y, x + l.size.width.max(0.0), y + l.size.height.max(0.0)];
-    boxes.push(LaidBox { padding, content_size, styled: m.styled, anonymous: m.anonymous, unclipped_svg: false, content: m.content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() });
-    let kids: Vec<NodeId> = taffy.children(id).unwrap_or_default();
+    boxes.push(LaidBox { unrounded, padding, margin, gap, content_size, styled: m.styled, anonymous: m.anonymous, unclipped_svg: false, content: m.content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() });
+    let kids = tree.children(id);
     let mut child_indices = Vec::with_capacity(kids.len());
-    for k in kids {
-        if let Some(c) = collect(taffy, meta, st, k, (x, y), boxes, by_node) {
+    for &k in kids {
+        if let Some(c) = collect(tree, meta, st, k, (x, y), (ex, ey), boxes, by_node) {
             child_indices.push(c);
         }
     }

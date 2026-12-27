@@ -13,7 +13,7 @@ pub fn paint_only(old: &ComputedStyle, new: &ComputedStyle) -> bool {
     paint.opacity = new.opacity;
     paint.color = new.color;
     paint.background_color = new.background_color;
-    paint.radius = new.radius;
+    paint.radius = new.radius.clone();
     let old_text_shadows = paint.text_shadows().to_vec();
     paint.effects.clone_from(&new.effects);
     if paint.text_shadows() != old_text_shadows.as_slice() {

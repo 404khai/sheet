@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use crate::color::parse_color;
-use crate::length::{Length, Units, parse_length};
+use crate::length::{Units, is_math, parse_length};
 use crate::paint::BoxArea;
 use crate::tokens::{corner_radii, four, function, split_top, split_ws};
 
@@ -28,7 +28,7 @@ fn is_repeat_keyword(s: &str) -> bool {
 }
 
 fn is_width(s: &str) -> bool {
-    matches!(s, "thin" | "medium" | "thick") || s.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '-') || s.starts_with("calc(")
+    matches!(s, "thin" | "medium" | "thick") || s.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '-') || is_math(s)
 }
 
 /// `1px solid red` → (width, style, color), each defaulting as CSS does.
@@ -324,7 +324,7 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
             let color = split_ws(v).into_iter().find(|p| parse_color(p).is_some() && !matches!(p.to_ascii_lowercase().as_str(), "none"));
             let parts = split_ws(v);
             let style = parts.iter().find(|p| matches!(p.to_ascii_lowercase().as_str(), "solid" | "double" | "dotted" | "dashed" | "wavy"));
-            let thickness = parts.iter().find(|p| p.starts_with(|c: char| c.is_ascii_digit() || c == '.') || p.starts_with("calc("));
+            let thickness = parts.iter().find(|p| p.starts_with(|c: char| c.is_ascii_digit() || c == '.') || is_math(p));
             vec![
                 ("text-decoration-line".to_owned(), if line.is_empty() { "none".into() } else { line }),
                 ("text-decoration-style".into(), style.copied().unwrap_or("solid").into()),
@@ -400,7 +400,7 @@ pub(crate) fn valid_background(v: &str) -> bool {
         return true;
     }
     let units = Units { em: 16.0, rem: 16.0, vw: 1280.0, vh: 720.0 };
-    let length = |p: &str| matches!(parse_length(p, &units), Some(Length::Calc { .. }));
+    let length = |p: &str| parse_length(p, &units).is_some_and(|l| l.is_size());
     let layers = split_top(&lower, ',');
     let last = layers.len() - 1;
     layers.iter().enumerate().all(|(i, layer)| {
@@ -514,9 +514,9 @@ fn font(v: &str) -> Vec<(String, String)> {
     let parts = split_ws(v);
     // The size is the first token that parses as one, optionally `size/line-height`.
     let Some(size_at) = parts.iter().position(|p| {
-        let s = p.split('/').next().unwrap_or("");
+        let s = split_top(p, '/').first().copied().unwrap_or("");
         // A bare number is a weight; a size has a unit.
-        let sized = crate::length::split_number(s).is_some_and(|(_, unit)| !unit.is_empty());
+        let sized = crate::length::split_number(s).is_some_and(|(_, unit)| !unit.is_empty()) || is_math(s);
         sized || matches!(s, "small" | "medium" | "large" | "x-large" | "xx-large" | "smaller" | "larger")
     }) else {
         return Vec::new();
@@ -537,11 +537,8 @@ fn font(v: &str) -> Vec<(String, String)> {
             out[1].1 = l;
         }
     }
-    let size = parts[size_at];
-    let (size, lh) = match size.split_once('/') {
-        Some((s, l)) => (s, Some(l)),
-        None => (size, None),
-    };
+    let sized = split_top(parts[size_at], '/');
+    let (size, lh) = (sized.first().copied().unwrap_or(""), sized.get(1).copied());
     out.push(("font-size".into(), size.into()));
     let mut rest = &parts[size_at + 1..];
     let mut lh = lh.map(str::to_owned);

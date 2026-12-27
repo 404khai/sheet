@@ -178,7 +178,7 @@ pub(crate) fn copy_position(db: &Db, doc: &Arc<Document>, node: &Node) -> Result
     let frame = FramePlacement { left: None, top: None, width: r - x, height: b - y, outset: 0. };
     let (left, top) = frame.position(doc, &page, &styled, &layout)?;
     let (dx, dy) = (left - x, top - y);
-    let (w, h) = layout.page_size;
+    let (w, h) = layout.size;
     let inset = &style.inset;
     Ok(Some(CopyInsets {
         left: inset.left.resolve(w).map(|v| f64::from(v) + dx),
@@ -231,9 +231,9 @@ pub(crate) fn place_import(db: &Db, doc: &Document, page: &PageId, tx: &mut Tran
         };
         // Explicit insets replace the static position after in-flow siblings.
         // Only margins and the visual offset from the border box remain.
-        let margin = |v: sheet_css::Length| f64::from(v.resolve(layout.page_size.0).unwrap_or_default());
-        let offset_x = x - f64::from(layer.rect[0]) + margin(style.margin.left);
-        let offset_y = y - f64::from(layer.rect[1]) + margin(style.margin.top);
+        let margin = |v: &sheet_css::Length| f64::from(v.resolve(layout.size.0).unwrap_or_default());
+        let offset_x = x - f64::from(layer.rect[0]) + margin(&style.margin.left);
+        let offset_y = y - f64::from(layer.rect[1]) + margin(&style.margin.top);
         frames.push((id, frame, offset_x, offset_y));
     }
     // Reserve partially pinned frames first so a flexible sibling cannot

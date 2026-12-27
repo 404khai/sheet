@@ -111,8 +111,8 @@ impl Editor {
         for axis in [0, 1] {
             if let Some(offset) = ids.iter().find_map(|id| {
                 let b = &self.layout.boxes[self.layout.by_node[id]];
-                let inset = self.styled.nodes[b.styled].style.inset;
-                let offset = [inset.left, inset.top][axis].fixed()?;
+                let inset = &self.styled.nodes[b.styled].style.inset;
+                let offset = [&inset.left, &inset.top][axis].fixed()?;
                 (b.rect[axis] == fit.bounds[axis] && (offset - origin[axis]).abs() <= 0.5).then_some(offset)
             }) {
                 origin[axis] = offset;

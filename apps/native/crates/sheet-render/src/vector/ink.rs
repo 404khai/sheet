@@ -386,7 +386,7 @@ impl<'a> Ink<'a> {
             Content::Image { src } => {
                 let within = area_box(BoxArea::Content, b.rect, s, b.padding);
                 let natural = self.scene.images.get(src).map(|(_, natural)| natural);
-                let [x, y, w, h] = natural.map_or([0.0, 0.0, within[2], within[3]], |natural| object_fit_rect(s.object_fit, s.object_position, natural, within[2], within[3]));
+                let [x, y, w, h] = natural.map_or([0.0, 0.0, within[2], within[3]], |natural| object_fit_rect(s.object_fit, &s.object_position, natural, within[2], within[3]));
                 Bounds::of(super::fill::overlap([within[0] + x, within[1] + y, w, h], within), m)
             }
             Content::Field(run) => Placed::of(run, &self.scene.styled, field(run, s, b.rect, b.padding), self.ratio).and_then(|placed| placed.ink(m)),

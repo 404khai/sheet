@@ -1,7 +1,7 @@
 //! Paint values: gradients, shadows and transforms.
 
 use crate::color::{ColorValue, Rgba, parse_color};
-use crate::length::{Length, Units, parse_length, split_number};
+use crate::length::{Length, Units, negative_literal, parse_length, split_number};
 use crate::tokens::{corner_radii, four, function, split_top, split_ws};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,7 +115,7 @@ pub struct Stops {
 }
 
 /// How far a radial gradient reaches from its center.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Reach {
     FarthestCorner,
     FarthestSide,
@@ -127,7 +127,7 @@ pub enum Reach {
 
 impl Reach {
     /// The radii in a `w`×`h` box, for a gradient centered at `center` (fractions of the box).
-    pub fn radii(self, center: [f32; 2], circle: bool, w: f32, h: f32) -> [f32; 2] {
+    pub fn radii(&self, center: [f32; 2], circle: bool, w: f32, h: f32) -> [f32; 2] {
         let (cx, cy) = (center[0] * w, center[1] * h);
         let far = [cx.abs().max((w - cx).abs()), cy.abs().max((h - cy).abs())];
         let near = [cx.abs().min((w - cx).abs()), cy.abs().min((h - cy).abs())];
@@ -147,27 +147,29 @@ impl Reach {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StopAt {
-    pub fraction: f32,
-    pub px: f32,
-}
+/// Where a color or a halfway point sits on a gradient's line; percentages are of the line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StopAt(Length);
 
 impl StopAt {
+    /// The fraction of a line `line` points long this is at. Points count for nothing on a line
+    /// that has none.
     pub fn resolve(&self, line: f32) -> f32 {
-        if line > 0.0 { self.fraction + self.px / line } else { self.fraction }
+        match &self.0 {
+            Length::Calc { px, pct } if line > 0.0 => pct / 100.0 + px / line,
+            Length::Calc { pct, .. } => pct / 100.0,
+            at if line > 0.0 => at.resolve(line).unwrap_or(0.0) / line,
+            _ => 0.0,
+        }
     }
 }
 
-fn stop_at(s: &str) -> Option<StopAt> {
+fn stop_at(s: &str, u: &Units) -> Option<StopAt> {
     let s = s.trim();
     if let Some(p) = s.strip_suffix('%') {
-        return p.trim().parse::<f32>().ok().map(|v| StopAt { fraction: v / 100.0, px: 0.0 });
+        return p.trim().parse::<f32>().ok().map(|v| StopAt(Length::pct(v)));
     }
-    match parse_length(s, &Units { em: 16.0, rem: 16.0, vw: 0.0, vh: 0.0 })? {
-        Length::Calc { px, pct } => Some(StopAt { fraction: pct / 100.0, px }),
-        _ => None,
-    }
+    parse_length(s, u).filter(Length::is_size).map(StopAt)
 }
 
 /// Where a linear gradient's line points.
@@ -221,7 +223,7 @@ pub struct Shadow {
     pub inset: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Transform {
     Translate(Length, Length),
     Scale(f32, f32),
@@ -278,11 +280,11 @@ fn stops(parts: &[&str], position: impl Fn(&str) -> Option<StopAt>) -> Vec<Stop>
 }
 
 fn conic_stop_at(s: &str) -> Option<StopAt> {
-    let fraction = match s.strip_suffix('%') {
-        Some(percent) => percent.parse::<f32>().ok()? / 100.0,
-        None => angle(s)? / std::f32::consts::TAU,
+    let percent = match s.strip_suffix('%') {
+        Some(percent) => percent.parse::<f32>().ok()?,
+        None => angle(s)? / std::f32::consts::TAU * 100.0,
     };
-    fraction.is_finite().then_some(StopAt { fraction, px: 0.0 })
+    percent.is_finite().then_some(StopAt(Length::pct(percent)))
 }
 
 fn position(s: &str) -> [f32; 2] {
@@ -329,7 +331,7 @@ fn default_space(parts: &[&str]) -> Space {
 }
 
 /// A radial gradient's shape and size: `circle`, `closest-side`, `40px`, `50% 30%`.
-fn reach(words: &[&str]) -> (bool, Reach) {
+fn reach(words: &[&str], u: &Units) -> (bool, Reach) {
     let mut circle = words.contains(&"circle");
     let mut keyword = Reach::FarthestCorner;
     let mut lengths = Vec::new();
@@ -339,20 +341,21 @@ fn reach(words: &[&str]) -> (bool, Reach) {
             "farthest-side" => keyword = Reach::FarthestSide,
             "closest-corner" => keyword = Reach::ClosestCorner,
             "closest-side" => keyword = Reach::ClosestSide,
-            word => lengths.extend(parse_length(word, &Units { em: 16.0, rem: 16.0, vw: 0.0, vh: 0.0 })),
+            word => lengths.extend(parse_length(word, u)),
         }
     }
     match lengths.as_slice() {
         [r] => {
             circle = true;
-            (circle, Reach::Radii(*r, *r))
+            (circle, Reach::Radii(r.clone(), r.clone()))
         }
-        [x, y] => (false, Reach::Radii(*x, *y)),
+        [x, y] => (false, Reach::Radii(x.clone(), y.clone())),
         _ => (circle, keyword),
     }
 }
 
-pub fn parse_image(s: &str) -> Option<Image> {
+/// One layer of a `background-image` or a `mask-image`, on an element whose lengths are in `u`.
+pub fn parse_image(s: &str, u: &Units) -> Option<Image> {
     let (name, body) = function(s)?;
     if name == "url" {
         return Some(Image::Url(body.trim().trim_matches(['"', '\'']).to_owned()));
@@ -366,7 +369,7 @@ pub fn parse_image(s: &str) -> Option<Image> {
     match name.as_str() {
         "linear-gradient" | "repeating-linear-gradient" | "-webkit-linear-gradient" => {
             let given = side_or_corner(first).or_else(|| angle(first).filter(|_| parse_color(first).is_none()).map(LinearDirection::Angle));
-            let stops = Stops { list: stops(rest(given.is_some()), stop_at), space };
+            let stops = Stops { list: stops(rest(given.is_some()), |at| stop_at(at, u)), space };
             let direction = given.unwrap_or(LinearDirection::Angle(std::f32::consts::PI));
             Some(Image::Linear { direction, stops, repeating: name.starts_with("repeating") })
         }
@@ -375,9 +378,9 @@ pub fn parse_image(s: &str) -> Option<Image> {
             let lower = if given { first.to_ascii_lowercase() } else { String::new() };
             let words = split_ws(&lower);
             let at = words.iter().position(|w| *w == "at").unwrap_or(words.len());
-            let (circle, reach) = reach(&words[..at]);
+            let (circle, reach) = reach(&words[..at], u);
             let center = words.get(at + 1..).filter(|w| !w.is_empty()).map_or([0.5, 0.5], |w| position(&w.join(" ")));
-            let stops = Stops { list: stops(rest(given), stop_at), space };
+            let stops = Stops { list: stops(rest(given), |at| stop_at(at, u)), space };
             Some(Image::Radial { center, circle, reach, stops, repeating: name.starts_with("repeating") })
         }
         "conic-gradient" => {
@@ -391,8 +394,37 @@ pub fn parse_image(s: &str) -> Option<Image> {
 }
 
 /// The images of a `background-image` list, each with its place among the CSS layers.
-pub fn parse_image_layers(s: &str) -> Vec<(usize, Image)> {
-    split_top(s, ',').into_iter().enumerate().filter_map(|(layer, s)| Some((layer, parse_image(s)?))).collect()
+pub fn parse_image_layers(s: &str, u: &Units) -> Vec<(usize, Image)> {
+    split_top(s, ',').into_iter().enumerate().filter_map(|(layer, s)| Some((layer, parse_image(s, u)?))).collect()
+}
+
+/// How big one tile of a background or a mask is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TileSize {
+    Cover,
+    Contain,
+    /// The width and the height; `None` is `auto`. Percentages are of the box.
+    Sides([Option<Length>; 2]),
+}
+
+impl TileSize {
+    pub const AUTO: TileSize = TileSize::Sides([None, None]);
+
+    /// The `background-size` of one layer. A side that says it is negative makes it invalid, while
+    /// math that comes out negative is a size of nothing.
+    pub fn parse(s: &str, u: &Units) -> Option<TileSize> {
+        let side = |word: &str| match word.eq_ignore_ascii_case("auto") {
+            true => Some(None),
+            false => parse_length(word, u).filter(|side| side.is_size() && !negative_literal(word)).map(Some),
+        };
+        Some(match split_ws(s)[..] {
+            [fit] if fit.eq_ignore_ascii_case("cover") => TileSize::Cover,
+            [fit] if fit.eq_ignore_ascii_case("contain") => TileSize::Contain,
+            [width] => TileSize::Sides([side(width)?, None]),
+            [width, height] => TileSize::Sides([side(width)?, side(height)?]),
+            _ => return None,
+        })
+    }
 }
 
 pub(crate) fn parse_drop_shadow(s: &str, u: &Units) -> Option<Shadow> {
@@ -665,7 +697,7 @@ pub(crate) fn is_position(s: &str, u: &Units) -> bool {
             "left" | "right" => Part::H,
             "top" | "bottom" => Part::V,
             "center" => Part::C,
-            _ if matches!(parse_length(w, u), Some(Length::Calc { px, pct }) if px.is_finite() && pct.is_finite()) => Part::L,
+            _ if parse_length(w, u).and_then(|l| l.resolve(100.0)).is_some_and(f32::is_finite) => Part::L,
             _ => return false,
         };
     }
@@ -684,7 +716,7 @@ pub(crate) fn is_position(s: &str, u: &Units) -> bool {
 pub fn parse_position(s: &str, u: &Units) -> [Length; 2] {
     let lower = s.to_ascii_lowercase();
     let words = split_ws(&lower);
-    let mut out = [None, None];
+    let mut out: [Option<Length>; 2] = [None, None];
     let mut i = 0;
     while i < words.len() {
         let word = words[i];
@@ -696,7 +728,7 @@ pub fn parse_position(s: &str, u: &Units) -> [Length; 2] {
             "top" => (1, from(i).unwrap_or(Length::pct(0.0)), from(i).is_some()),
             "right" | "bottom" => {
                 let back = match from(i) {
-                    Some(Length::Calc { px, pct }) => Length::Calc { px: -px, pct: 100.0 - pct },
+                    Some(l) => l.from_end(),
                     _ => Length::pct(100.0),
                 };
                 (usize::from(word == "bottom"), back, from(i).is_some())
@@ -714,11 +746,14 @@ pub fn parse_position(s: &str, u: &Units) -> [Length; 2] {
     if words.len() == 2 && matches!(words[1], "left" | "right") && words[0] == "center" {
         out = [Some(if words[1] == "left" { Length::pct(0.0) } else { Length::pct(100.0) }), Some(Length::pct(50.0))];
     }
-    [out[0].unwrap_or(Length::pct(50.0)), out[1].unwrap_or(Length::pct(50.0))]
+    out.map(|l| l.unwrap_or(Length::pct(50.0)))
 }
 
+/// Corners with no radius.
+const SQUARE: [[Length; 2]; 4] = [const { [Length::ZERO, Length::ZERO] }; 4];
+
 fn parse_radii(s: &str, u: &Units) -> Option<[[Length; 2]; 4]> {
-    let mut out = [[Length::ZERO; 2]; 4];
+    let mut out = SQUARE;
     for (to, from) in out.iter_mut().flatten().zip(corner_radii(s)?.iter().flatten()) {
         *to = parse_length(from, u)?;
     }
@@ -737,7 +772,7 @@ pub enum ClipShape {
 }
 
 /// How far a clip circle or ellipse reaches from its center.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ClipRadius {
     ClosestSide,
     FarthestSide,
@@ -758,7 +793,7 @@ pub fn parse_clip(s: &str, u: &Units) -> Option<ClipShape> {
             let round = words.iter().position(|w| *w == "round").unwrap_or(words.len());
             let sides = words[..round].iter().map(|w| len(w)).collect::<Option<Vec<_>>>()?;
             let radii = words.get(round + 1..).and_then(|w| parse_radii(&w.join(" "), u));
-            Some(ClipShape::Inset(four(&sides)?, radii.unwrap_or([[Length::ZERO; 2]; 4])))
+            Some(ClipShape::Inset(four(&sides)?, radii.unwrap_or(SQUARE)))
         }
         "circle" | "ellipse" => {
             let words = split_ws(body);
@@ -768,13 +803,13 @@ pub fn parse_clip(s: &str, u: &Units) -> Option<ClipShape> {
                 "farthest-side" => Some(ClipRadius::FarthestSide),
                 w => len(w).map(ClipRadius::Length),
             }).collect::<Option<Vec<_>>>()?;
-            let radii = match radii[..] {
-                [] => [ClipRadius::ClosestSide; 2],
-                [r] => [r; 2],
-                [x, y] if name == "ellipse" => [x, y],
+            let radii = match radii.as_slice() {
+                [] => [ClipRadius::ClosestSide, ClipRadius::ClosestSide],
+                [r] => [r.clone(), r.clone()],
+                [x, y] if name == "ellipse" => [x.clone(), y.clone()],
                 _ => return None,
             };
-            let center = words.get(at + 1..).filter(|w| !w.is_empty()).map_or([Length::pct(50.0); 2], |w| parse_position(&w.join(" "), u));
+            let center = words.get(at + 1..).filter(|w| !w.is_empty()).map_or([Length::pct(50.0), Length::pct(50.0)], |w| parse_position(&w.join(" "), u));
             Some(ClipShape::Ellipse { circle: name == "circle", radii, center })
         }
         "polygon" => {

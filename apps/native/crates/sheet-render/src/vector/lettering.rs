@@ -123,7 +123,7 @@ pub(super) fn outlines<'a>(styled: &'a StyledTree, root: usize, ratio: f32, valu
         let set: Vec<(&Piece, Paragraph, f32)> = chunk.iter().filter(|piece| !piece.text.is_empty()).map(|piece| {
             let run = TextRun {
                 text: piece.text.clone(), base: TextBase::from_style(&styled.nodes[styled.nodes[piece.node].parent.unwrap_or(root)].style),
-                spans: Vec::new(), boxes: Vec::new(), align: TextAlign::Start, direction: Direction::Ltr, wrap: false, ellipsis: false,
+                spans: Vec::new(), boxes: Vec::new(), block_width: 0.0, align: TextAlign::Start, direction: Direction::Ltr, wrap: false, ellipsis: false,
                 line_clamp: None, underline: false, line_through: false, detail: None,
             };
             let paragraph = Paragraph::shaped(run, f32::MAX, ratio);

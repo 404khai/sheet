@@ -36,6 +36,30 @@ fn cloning_an_anchored_frame_keeps_its_size_and_clears_the_original() {
     }
 }
 
+/// The page grows to its content, and the frame's percentages with it. The copy is pinned in
+/// points, so they must come from the same page.
+#[test]
+fn cloning_a_frame_on_a_page_its_content_grew_puts_the_copy_beside_it() {
+    let db = Db::in_memory().expect("db");
+    for css in ["left:0;top:50%", "left:0;top:calc(50% + 7px)", "left:0;bottom:max(20%, 30px)", "right:min(10%, 40px);bottom:10%"] {
+        let design = db.create("Long").expect("design").id;
+        let html = format!("<style>.card{{position:absolute;width:240px;height:160px;{css}}}</style><div style='position:static;width:10px;height:9000px'></div><article class='card'>Card</article>");
+        let original = tool(&db, "writeHtml", json!({"designId":design,"html":html}));
+        let id = &original["rootIds"][1];
+        let before = db.get(&design).expect("design").document;
+        let (styled, layout) = sheet_render::lay_out(&before, &None, &Default::default());
+        assert_eq!(layout.size.1, 9000., "{css}");
+        let free = crate::presence::FramePlacement { left: None, top: None, width: 240., height: 160., outset: 0. };
+        let (left, top) = free.position(&before, &None, &styled, &layout).expect("room");
+        let copy = tool(&db, "editLayer", json!({"designId":design,"action":"clone","nodeId":id,"expectedRevision":1}));
+        let doc = db.get(&design).expect("design").document;
+        let (_, layout) = sheet_render::lay_out(&doc, &None, &Default::default());
+        let [x, y, w, h] = layout.boxes[layout.by_node[copy["rootIds"][0].as_str().expect("copy")]].rect;
+        assert!((f64::from(x) - left).abs() < 0.6 && (f64::from(y) - top).abs() < 0.6, "{css}: at {x},{y}, not {left},{top}");
+        assert_eq!([w, h], [240., 160.], "{css}");
+    }
+}
+
 #[test]
 fn day_shift_receipt_survives_a_restart_and_leaves_night_shift_alone() {
     let dir = tempfile::tempdir().expect("directory");

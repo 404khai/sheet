@@ -1,6 +1,6 @@
 use super::{Capture, CompiledRule, DynamicState, Env, StyledTree, capture_inherited_text};
 use crate::style::{Align, ComputedStyle, Display, FlexDirection, Wrap};
-use crate::{ContainerSizes, Length};
+use crate::ContainerSizes;
 use sheet_model::{Document, Node, NodeId, Override, PageId};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -119,18 +119,6 @@ fn alignment(value: Option<Align>) -> &'static str {
     }
 }
 
-fn length(value: Length) -> String {
-    match value {
-        Length::Calc { px, pct: 0.0 } => format!("{px}px"),
-        Length::Calc { px: 0.0, pct } => format!("{pct}%"),
-        Length::Calc { px, pct } => format!("calc({px}px + {pct}%)"),
-        Length::Auto => "auto".into(),
-        Length::MinContent => "min-content".into(),
-        Length::MaxContent => "max-content".into(),
-        Length::FitContent => "fit-content".into(),
-    }
-}
-
 impl ComputedStyle {
     pub fn typography(&self) -> BTreeMap<String, String> {
         let mut values = BTreeMap::new();
@@ -170,8 +158,8 @@ impl ComputedStyle {
             values.insert("flex-wrap".into(), wrap.into());
         }
         if self.display.is_flex() || self.display.is_grid() {
-            values.insert("row-gap".into(), length(self.row_gap));
-            values.insert("column-gap".into(), length(self.column_gap));
+            values.insert("row-gap".into(), self.row_gap.to_string());
+            values.insert("column-gap".into(), self.column_gap.to_string());
             values.insert("justify-content".into(), alignment(self.justify_content).into());
             values.insert("align-items".into(), alignment(self.align_items).into());
         }

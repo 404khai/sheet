@@ -1113,11 +1113,11 @@ impl StyledTree {
 
 /// Whether `name: value` is invalid, so that the declaration before it still applies. Ask before
 /// expanding a shorthand: none of its longhands count then. Only the properties whose whole value
-/// is checked, backgrounds and corner radii, are ever dropped here.
+/// is checked, backgrounds with their sizes and corner radii, are ever dropped here.
 pub fn drops_declaration(name: &str, value: &str) -> bool {
     match name {
         "background" => !valid_background(value),
-        "object-position" => !supports_declaration(name, value),
+        "object-position" | "background-size" | "mask-size" | "-webkit-mask-size" => !supports_declaration(name, value),
         _ if name.starts_with("border-") && name.ends_with("-radius") => !supports_declaration(name, value),
         _ => false,
     }
