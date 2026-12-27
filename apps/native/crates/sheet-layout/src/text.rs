@@ -19,6 +19,7 @@ pub struct TextBase {
     pub features: Option<Arc<str>>,
     pub italic: bool,
     pub color: Rgba,
+    pub visible: bool,
 }
 
 impl TextBase {
@@ -33,6 +34,7 @@ impl TextBase {
             features: s.opentype_features(),
             italic: s.italic,
             color: s.color,
+            visible: s.visible,
         }
     }
 }
@@ -48,6 +50,8 @@ pub struct TextSpan {
     pub italic: bool,
     pub underline: Option<Rgba>,
     pub background: Option<Rgba>,
+    /// `visibility`, when it differs from the paragraph's.
+    pub visible: Option<bool>,
     pub family: Option<String>,
     pub letter_spacing: Option<f32>,
     /// Features layered over the paragraph's, as a `font-feature-settings` list.
@@ -73,6 +77,7 @@ pub struct InlineBox {
     pub background: Option<Rgba>,
     /// The left border's colour and width, drawn on every side.
     pub border: Option<(Rgba, f32)>,
+    pub visible: bool,
     /// Corner radii: top-left, top-right, bottom-right, bottom-left as `[rx, ry]` pairs.
     /// Percentages are of the box each part of the element draws.
     pub radius: [[Length; 2]; 4],
@@ -99,6 +104,7 @@ impl InlineBox {
             background,
             border,
             radius: s.radius.clone(),
+            visible: s.visible,
             node: None,
         })
     }
@@ -425,6 +431,10 @@ impl RunBuilder {
         }
         if s.color != b.color {
             span.color = Some(s.color);
+            differs = true;
+        }
+        if s.visible != b.visible {
+            span.visible = Some(s.visible);
             differs = true;
         }
         if s.italic != b.italic {

@@ -4687,3 +4687,46 @@ fn a_line_is_as_long_as_the_inline_padding_painted_on_it() {
     let [hug, plain] = ["0 calc(10px + 5%)", "0"].map(|padding| lay("", &badge(padding))[0]);
     assert_eq!(hug[2], plain[2] + 20.0, "as wide as the text and the points");
 }
+
+fn visibility_doc(html: &str) -> Document {
+    let base = Document::empty("visibility", "Visibility", 0.);
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    base.apply(&sheet_model::Transaction::new("Visibility", plan.operations)).expect("insert").document
+}
+
+#[test]
+fn visibility_hidden_ancestor_keeps_visible_descendant() {
+    let doc = visibility_doc(
+        "<div style='width:200px;height:100px;background:#fff'>\
+         <div style='visibility:hidden'>\
+         <div style='width:80px;height:40px;background:#f00;visibility:visible'></div></div></div>",
+    );
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., pixel_ratio: 1., format: ImageFormat::Png, images: no_images(), root: None }) else { return };
+    let img = decode(&shot);
+    let p = img.get_pixel(20, 20).0;
+    assert!(p[0] > 200 && p[1] < 60 && p[2] < 60, "visible descendant paints red (got {p:?})");
+}
+
+#[test]
+fn visibility_hidden_text_paints_nothing() {
+    let doc = visibility_doc(
+        "<div style='width:200px;height:60px;background:#fff'>\
+         <span style='visibility:hidden;font:bold 24px sans-serif'>SECRET</span></div>",
+    );
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., pixel_ratio: 1., format: ImageFormat::Png, images: no_images(), root: None }) else { return };
+    let img = decode(&shot);
+    let dark = img.pixels().filter(|p| p.0[..3].iter().all(|c| *c < 128)).count();
+    assert_eq!(dark, 0, "hidden text paints nothing");
+}
+
+#[test]
+fn visibility_hidden_container_paints_visible_inline_text() {
+    let doc = visibility_doc(
+        "<div style='width:200px;height:60px;background:#fff;visibility:hidden;font:bold 24px sans-serif'>\
+         HIDDEN<span style='visibility:visible'>SHOWN</span></div>",
+    );
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., pixel_ratio: 1., format: ImageFormat::Png, images: no_images(), root: None }) else { return };
+    let img = decode(&shot);
+    let dark = img.pixels().filter(|p| p.0[..3].iter().all(|c| *c < 128)).count();
+    assert!(dark > 100, "visible inline text paints (got {dark} dark pixels)");
+}

@@ -211,11 +211,43 @@ pub(crate) fn decorations(run: &TextRun, w: f32, tint: Option<Color>) -> Vec<Tex
             }
         }
     };
-    add(0..run.text.len(), run.underline, run.line_through, run.detail.as_ref(), run.base.color);
+    for range in base_visible_ranges(run) {
+        add(range, run.underline, run.line_through, run.detail.as_ref(), run.base.color);
+    }
     for s in &run.spans {
-        add(s.start..s.end, s.underline.is_some(), s.line_through, s.detail.as_ref().or(run.detail.as_ref()), s.underline.or(s.color).unwrap_or(run.base.color));
+        if span_visible(run, s) {
+            add(s.start..s.end, s.underline.is_some(), s.line_through, s.detail.as_ref().or(run.detail.as_ref()), s.underline.or(s.color).unwrap_or(run.base.color));
+        }
     }
     out
+}
+
+/// Whether text styled by `span` paints, inheriting the paragraph's visibility.
+pub(crate) fn span_visible(run: &TextRun, span: &sheet_layout::TextSpan) -> bool {
+    span.visible.unwrap_or(run.base.visible)
+}
+
+/// The bytes that paint with the paragraph's own visibility: the base ranges, minus spans hidden
+/// inside a visible paragraph.
+pub(crate) fn base_visible_ranges(run: &TextRun) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = if run.base.visible { vec![0..run.text.len()] } else { Vec::new() };
+    for s in run.spans.iter().filter(|s| s.visible == Some(false)) {
+        let mut next = Vec::new();
+        for r in ranges {
+            if s.end <= r.start || s.start >= r.end {
+                next.push(r);
+                continue;
+            }
+            if r.start < s.start {
+                next.push(r.start..s.start);
+            }
+            if s.end < r.end {
+                next.push(s.end..r.end);
+            }
+        }
+        ranges = next;
+    }
+    ranges
 }
 
 /// How far vertical text stands from the right edge of its `w`×`h` box.
@@ -240,14 +272,22 @@ pub fn spans(run: &TextRun) -> Vec<Span> {
                 || s.color.is_some()
                 || s.italic
                 || s.underline.is_some()
+                || s.visible.is_some()
         })
         .map(|s| {
+            let shown = span_visible(run, s);
             let mut out = Span::new(s.start, s.end);
             out.size = s.size;
             out.weight = s.weight;
-            out.color = s.color.map(color);
+            out.color = if !shown {
+                Some(color(Rgba::TRANSPARENT))
+            } else if s.visible.is_some() && !run.base.visible {
+                Some(color(s.color.unwrap_or(run.base.color)))
+            } else {
+                s.color.map(color)
+            };
             out.italic = s.italic;
-            out.underline = s.underline.map(color);
+            out.underline = shown.then(|| s.underline.map(color)).flatten();
             out
         })
         .collect()
@@ -342,10 +382,10 @@ pub fn span_boxes(run: &TextRun, decorations: bool) -> Vec<(std::ops::Range<usiz
         .map(|b| {
             let [before, after] = run.pads(b);
             let mut sb = rune::text::SpanBox::new().pad_x(before, after).corners(fixed_radii(b).unwrap_or_default().map(|[x, y]| x.min(y)));
-            if decorations && let Some(bg) = b.background {
+            if decorations && b.visible && let Some(bg) = b.background {
                 sb = sb.bg(color(bg));
             }
-            if decorations && let Some((c, w)) = b.border {
+            if decorations && b.visible && let Some((c, w)) = b.border {
                 sb = sb.border(color(c), w);
             }
             (b.start..b.end, sb)
@@ -485,6 +525,7 @@ pub(crate) fn box_fragments(run: &TextRun, size: [f32; 2]) -> Vec<Fragment<'_>> 
 pub(crate) fn nested_borders(run: &TextRun, width: f32) -> Vec<([f32; 4], [f32; 4], Color, [f32; 4])> {
     if !nests(run) { return Vec::new(); }
     fragments(run, width, |b| b.border.is_some()).into_iter().filter_map(|part| {
+        if !part.inline.visible { return None; }
         let (ink, _) = part.inline.border?;
         Some((part.rect, part.corners.map(|[x, y]| x.min(y)), color(ink), part.border))
     }).collect()
