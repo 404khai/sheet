@@ -111,6 +111,121 @@ fn design_materials_activated_on_hover_apply_to_existing_fills_and_filters() {
 }
 
 #[test]
+fn design_materials_reserve_undefined_custom_properties_in_fallbacks() {
+    let (mut doc, _) = sample("<main style='-sheet-material:vibrancy'><nav style='background:var(--ui-surface-tint,red)'></nav></main>");
+    assert!(materials::for_browser(&mut doc, None));
+    let tree = sheet_render::style_page(&doc, &doc.roots, (800., 600.));
+    let child = tree.nodes.iter().find(|node| node.tag() == Some("nav")).expect("nav");
+    assert_eq!(child.style.background_color.to_hex(), "#ff0000");
+}
+
+#[test]
+fn design_materials_bind_inline_fill_for_hover_without_active() {
+    use sheet_css::{Env, StyledTree, cascade::DynamicState};
+    let (mut doc, id) = sample("<style>.card:hover:not(:active){-sheet-material:vibrancy}</style>\
+        <nav class='card' style='background:white'></nav>");
+    assert!(materials::for_browser(&mut doc, None));
+    for pressed in [false, true] {
+        let state = DynamicState { hovered: Some(&id), active: pressed.then_some(id.as_str()), ..Default::default() };
+        let tree = StyledTree::build_live(&doc, &doc.roots, Env { viewport: (800., 600.) }, &Default::default(), state);
+        let panel = &tree.nodes[tree.by_id[&id]].style;
+        assert_eq!(panel.backdrop_blur(), if pressed { 0. } else { 28. });
+        assert_eq!(panel.background_color.a == 1., pressed);
+    }
+}
+
+#[test]
+fn design_materials_follow_responsive_preset_variables_and_inline_precedence() {
+    let (mut doc, _) = sample("<style>:root{--surface:vibrancy} .panel{-sheet-material:var(--surface)}\
+        @media (max-width:500px){:root{--surface:liquid-glass}.local{--surface:liquid-glass;-sheet-material:var(--surface)}}\
+        @media (max-width:350px){:root{--surface:none}}</style>\
+        <main><nav class='panel' style='background:white'></nav><div class='local' style='--surface:vibrancy-sidebar'></div>\
+        <aside style='-sheet-material:var(--surface);backdrop-filter:blur(11px)'></aside></main>");
+    let original = doc.clone();
+    assert!(materials::for_browser(&mut doc, None));
+    for width in [820., 375., 320.] {
+        let style = |doc: &Document| sheet_render::style_page(doc, &doc.roots, (width, 500.));
+        let (canvas, browser) = (style(&original), style(&doc));
+        for tag in ["nav", "div", "aside"] {
+            let node = |tree: &sheet_css::StyledTree| tree.nodes.iter().find(|n| n.tag() == Some(tag)).expect("panel").style.clone();
+            let (native, exported) = (node(&canvas), node(&browser));
+            let filter = |s: &sheet_css::ComputedStyle| s.effects.as_ref().map(|fx| fx.backdrop_css()).unwrap_or_default();
+            assert_eq!(filter(&exported), filter(&native), "{width} {tag}");
+            assert_eq!(exported.box_color().map(|c| c.to_hex()), native.box_color().map(|c| c.to_hex()), "{width} {tag}");
+            assert_eq!(!exported.shadows().is_empty(), native.material().is_some_and(|m| m.kind.glass()), "{width} {tag}");
+        }
+    }
+}
+
+#[test]
+fn design_materials_restore_inline_paint_when_an_important_media_rule_stops_matching() {
+    let (mut doc, id) = sample("<style>@media(min-width:600px){.panel{-sheet-material:none!important}}</style>\
+        <nav class='panel' style='-sheet-material:liquid-glass'></nav>");
+    assert!(materials::for_browser(&mut doc, None));
+    for (width, blur) in [(900., 0.), (375., 6.)] {
+        let tree = sheet_render::style_page(&doc, &doc.roots, (width, 500.));
+        let s = &tree.nodes[tree.by_id[&id]].style;
+        assert_eq!(s.backdrop_blur(), blur);
+        assert_eq!(s.background_color.is_visible(), blur > 0.);
+    }
+}
+
+#[test]
+fn design_materials_follow_scoped_aliases_resets_and_fallbacks() {
+    let (mut doc, _) = sample("<style>.host{--panel:var(--preset,vibrancy-popover)}\
+        .host:hover{--preset:liquid-glass}.host:active{--preset:none}\
+        nav{-sheet-material:var(--panel,vibrancy-sidebar) dark}</style>\
+        <main class='host'><nav style='background:#654321'>Tools</nav></main>");
+    let id = doc.nodes.values().filter_map(Node::as_element).find(|e| e.tag == "nav").expect("panel").id.clone();
+    let original = doc.clone();
+    assert!(materials::for_browser(&mut doc, None));
+    for (hover, active, expected) in [(false, false, 22.), (true, false, 6.), (true, true, 0.)] {
+        let state = sheet_css::cascade::DynamicState {
+            hovered: hover.then_some(id.as_str()), active: active.then_some(id.as_str()), ..Default::default()
+        };
+        let paint = |doc: &Document| {
+            let env = sheet_css::Env { viewport: (800., 500.) };
+            let tree = sheet_css::StyledTree::build_live(doc, &doc.roots, env, &Default::default(), state);
+            let s = &tree.nodes[tree.by_id[&id]].style;
+            (s.backdrop_blur(), s.box_color().map(|c| c.to_hex()))
+        };
+        assert_eq!(paint(&original).0, expected);
+        assert_eq!(paint(&doc), paint(&original));
+    }
+}
+
+#[test]
+fn design_materials_keep_inline_importance_in_css_for_react() {
+    let (doc, id) = sample("<style>#tools.bar,.bar{-sheet-material:vibrancy-sidebar!important;color:blue!important}\
+        #sidebar{--preset:liquid-glass!important}</style>\
+        <nav id='tools' class='bar' style='-sheet-material:liquid-glass!important'>Tools</nav><div class='bar'>Sibling</div>\
+        <aside id='sidebar' style='--preset:vibrancy-popover!important;-sheet-material:var(--preset)!important'>Sidebar</aside>");
+    let db = Db::in_memory().expect("db");
+    let code = |target| export(&db, &doc, None, Styling::Inline, target, Options::default()).expect("export").code;
+    let html = code(Target::Html);
+    let inline = html.split_once("<nav ").expect("nav").1.split_once('>').expect("tag").0;
+    assert!(inline.contains("blur(6px) saturate(1.35) !important"), "{inline}");
+    for lang in [Lang::Jsx, Lang::Tsx] {
+        let react = code(Target::React(lang));
+        for tag in ["<nav ", "<aside "] {
+            let inline = react.split_once(tag).expect("element").1.split_once('>').expect("tag").0;
+            assert!(!inline.contains("!important"), "{inline}");
+        }
+        assert!(react.contains("blur(6px) saturate(1.35) !important"), "{react}");
+    }
+    let mut exported = doc.clone();
+    assert!(materials::project(&mut exported, None, true));
+    let tree = sheet_render::style_page(&exported, &exported.roots, (800., 500.));
+    let panel = &tree.nodes[tree.by_id[&id]].style;
+    assert_eq!(panel.backdrop_blur(), 6.);
+    assert_eq!(panel.color.to_hex(), "#0000ff");
+    let sibling = &tree.nodes[tree.by_id[&exported.roots[1]]].style;
+    assert_eq!(sibling.backdrop_blur(), 36.);
+    let variable = &tree.nodes[tree.by_id[&exported.roots[2]]].style;
+    assert_eq!(variable.backdrop_blur(), 22.);
+}
+
+#[test]
 fn design_material_none_restores_the_authored_fill_filter_and_shadow() {
     use sheet_css::{Env, StyledTree, cascade::DynamicState};
     let (mut doc, id) = sample("<style>.panel{-sheet-material:liquid-glass;background:#ee4411;backdrop-filter:blur(8px)}\

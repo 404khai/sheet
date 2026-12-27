@@ -5,7 +5,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use sheet_css::{ComputedStyle, Env, StyledTree, cascade::{Inspection, Origin, VariableScopes, split_important, substitute}};
-use sheet_model::{Condition, Document, Node, Override, Props, StyleRule, StyleSheet, material::PROPERTY};
+use sheet_model::{Condition, Document, Node, Override, Props, StyleRule, StyleSheet, material::{Material, PROPERTY}};
+
+mod presets;
+mod priority;
+use presets::Presets;
 
 const FILTER: &str = "backdrop-filter";
 const WEBKIT: &str = "-webkit-backdrop-filter";
@@ -22,6 +26,7 @@ fn source(inspection: &Inspection, key: &str) -> Option<Source> {
 /// it supplies. A later `none` resets these variables, revealing the original
 /// fill and filter via var() fallbacks.
 struct Variables {
+    prefix: String,
     tint: String,
     filter: String,
     rim: String,
@@ -30,36 +35,46 @@ struct Variables {
 impl Variables {
     fn new(doc: &Document) -> Self {
         let mut prefix = String::from("--ui-surface");
-        let taken = |prefix: &str| doc.nodes.values().filter_map(Node::as_element).map(|e| &e.styles)
+        // A missing token may be intentional. Defining it on an ancestor
+        // would replace a descendant's authored var() fallback.
+        let taken = |prefix: &str| doc.nodes.values().filter_map(Node::as_element).flat_map(|e| [&e.styles, &e.attributes])
             .chain(doc.stylesheets.values().flat_map(|s| s.rules.values().map(|r| &r.declarations)))
-            .any(|props| props.keys().any(|k| k.starts_with(prefix)));
-        while taken(&prefix) { prefix.push('-'); }
-        Self { tint: format!("{prefix}-tint"), filter: format!("{prefix}-filter"), rim: format!("{prefix}-rim") }
+            .any(|props| props.iter().any(|(k, v)| k.starts_with(prefix) || v.contains(prefix)));
+        let mut suffix = 0;
+        while taken(&prefix) {
+            suffix += 1;
+            prefix = format!("--ui-surface-{suffix}");
+        }
+        Self::named(prefix)
+    }
+
+    fn named(prefix: String) -> Self {
+        Self { tint: format!("{prefix}-tint"), filter: format!("{prefix}-filter"), rim: format!("{prefix}-rim"), prefix }
     }
 
     fn keys(&self) -> [&str; 3] { [&self.tint, &self.filter, &self.rim] }
 
     fn values(&self, style: Option<&ComputedStyle>, important: bool) -> Props {
-        let mut values = self.keys().map(|k| (k.into(), String::from("initial")));
-        if let Some(style) = style && let Some(fx) = &style.effects && let Some(m) = fx.material {
-            values[0].1 = style.box_color().map_or_else(|| "transparent".into(), |c| c.to_hex());
-            values[1].1 = fx.backdrop_css();
-            values[2].1 = if m.kind.glass() { "inset 0 1px 0 #ffffff80,inset 0 -1px 3px #00000021" } else { "none" }.into();
-        }
-        if important { for (_, v) in &mut values { v.push_str(" !important"); } }
-        values.into()
+        self.assign(paint(style), important)
+    }
+
+    fn assign(&self, values: [String; 3], important: bool) -> Props {
+        self.keys().into_iter().zip(values).map(|(key, mut v)| {
+            if important { v.push_str(" !important"); }
+            (key.into(), v)
+        }).collect()
     }
 
     // Bind fills and filters supplied in the very same rule, even when it
     // doesn't match any box yet. Leave background images and shadows alone.
-    fn translate(&self, rule: &mut StyleRule, env: Env) -> bool {
+    fn translate(&self, rule: &mut StyleRule, presets: &mut Presets) -> bool {
         let Some(raw) = rule.declarations.get(PROPERTY) else { return false };
-        let (material, important) = split_important(raw);
-        let style = rule_paint(rule, env, None);
+        let material = split_important(raw).0;
+        let values = presets.values(raw, &paint_inputs(Some(rule), None), None);
         let props = &mut rule.declarations;
         props.remove(PROPERTY);
-        props.extend(self.values(Some(&style), important));
-        if style.material().is_none() && !material.contains("var(") && !material.eq_ignore_ascii_case("inherit") {
+        props.extend(values);
+        if !supplies_paint(&material) {
             // A reset must still win in the cascade, but supplies no paint.
             return false;
         }
@@ -91,6 +106,21 @@ impl Variables {
     }
 }
 
+fn supplies_paint(value: &str) -> bool {
+    Material::parse(value).is_some() || value.contains("var(") || value.eq_ignore_ascii_case("inherit")
+}
+
+fn paint(style: Option<&ComputedStyle>) -> [String; 3] {
+    if let Some(style) = style && let Some(fx) = &style.effects && let Some(m) = fx.material {
+        return [
+            style.box_color().map_or_else(|| "transparent".into(), |c| c.to_hex()),
+            fx.backdrop_css(),
+            if m.kind.glass() { "inset 0 1px 0 #ffffff80,inset 0 -1px 3px #00000021" } else { "none" }.into(),
+        ];
+    }
+    std::array::from_fn(|_| "initial".into())
+}
+
 /// Rules that don't currently apply still need the panel's own tint,
 /// backdrop functions and locally scoped variables when they do apply.
 fn alternatives(doc: &Document, tree: &StyledTree) -> HashMap<String, Vec<Source>> {
@@ -120,10 +150,11 @@ fn alternatives(doc: &Document, tree: &StyledTree) -> HashMap<String, Vec<Source
 }
 
 type Scope = Rc<HashMap<String, Rc<str>>>;
+type Inputs = BTreeMap<String, String>;
 
 /// Calculate just the paint a material declaration supplies. Use the same
 /// shorthand expansion, units, tint and preset calculation as the canvas.
-fn rule_paint(rule: &StyleRule, env: Env, context: Option<(&Inspection, &Scope)>) -> ComputedStyle {
+fn paint_inputs(rule: Option<&StyleRule>, context: Option<(&Inspection, &Scope)>) -> Inputs {
     let mut props = BTreeMap::new();
     let mut variables = Scope::default();
     if let Some((info, scope)) = context {
@@ -132,16 +163,27 @@ fn rule_paint(rule: &StyleRule, env: Env, context: Option<(&Inspection, &Scope)>
             if let Some(value) = info.declared.get(key) { props.insert(key.to_owned(), split_important(value).0); }
         }
     }
+    let Some(rule) = rule else { return props };
+    let overridden = |key: &str, important: bool| context.is_some_and(|(info, _)| {
+        info.sources.get(key).is_some_and(|s| {
+            let d = &s.declaration;
+            (d.important && !important) || (d.important == important && !matches!(d.origin, Origin::Rule { .. }))
+        })
+    });
     for (name, value) in &rule.declarations {
-        if name.starts_with("--") { Rc::make_mut(&mut variables).insert(name.to_string(), split_important(value).0.into()); }
+        if !name.starts_with("--") { continue; }
+        let (value, important) = split_important(value);
+        if !overridden(name, important) { Rc::make_mut(&mut variables).insert(name.to_string(), value.into()); }
     }
-    for key in ["color", "font-size", "background", TINT, WEBKIT, FILTER, PROPERTY] {
+    for key in ["color", "font-size", "background", TINT, WEBKIT, FILTER] {
         let Some(raw) = rule.declarations.get(key) else { continue };
-        let (raw, _) = split_important(raw);
+        let (raw, important) = split_important(raw);
         let Some(value) = substitute(&raw, &variables, 0) else { continue };
-        sheet_css::shorthand::expand_into(key, &value, |k, v| { props.insert(k.to_owned(), v.to_owned()); });
+        sheet_css::shorthand::expand_into(key, &value, |k, v| {
+            if !overridden(k, important) { props.insert(k.to_owned(), v.to_owned()); }
+        });
     }
-    sheet_css::style::compute(&props, &ComputedStyle::root(), 16., env.viewport)
+    props
 }
 
 fn binding(var: &str, value: &str) -> String {
@@ -178,7 +220,7 @@ impl Fallbacks {
         name
     }
 
-    fn install(mut self, doc: &mut Document, surface: &str, vars: &Variables, env: Env) {
+    fn install(mut self, doc: &mut Document, surface: &str, vars: &Variables, presets: &mut Presets) {
         // Material values cascade at their authored specificity. The browser
         // selects the right value even for rules that don't match at export.
         let mut defaults = Vec::new();
@@ -192,7 +234,7 @@ impl Fallbacks {
             let ids: Vec<_> = sheet.ordered_rules().iter().map(|r| r.id.clone()).collect();
             sheet.rule_order.clear();
             for id in ids {
-                if let Some(rule) = sheet.rules.get_mut(&id) && vars.translate(rule, env)
+                if let Some(rule) = sheet.rules.get_mut(&id) && vars.translate(rule, presets)
                     && !rule.conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. }))
                 {
                     add(format!(":where({})", rule.selector), rule.conditions.clone(), vars.bindings());
@@ -216,6 +258,10 @@ impl Fallbacks {
 }
 
 pub(crate) fn for_browser(doc: &mut Document, images: Option<&sheet_render::Images>) -> bool {
+    project(doc, images, false)
+}
+
+pub(super) fn project(doc: &mut Document, images: Option<&sheet_render::Images>, react: bool) -> bool {
     let rules = || doc.stylesheets.values().flat_map(|s| s.rules.values());
     if !rules().any(|r| r.declarations.contains_key(PROPERTY))
         && !doc.nodes.values().any(|n| n.as_element().is_some_and(|e| e.styles.contains_key(PROPERTY)))
@@ -239,7 +285,8 @@ pub(crate) fn for_browser(doc: &mut Document, images: Option<&sheet_render::Imag
         (StyledTree::build(doc, &roots, env), Default::default())
     };
     let alternatives = alternatives(doc, &styled);
-    let affected: HashSet<_> = styled.by_id.iter().filter(|(id, at)| styled.nodes[**at].style.material().is_some() || alternatives.contains_key(*id))
+    let affected: HashSet<_> = styled.by_id.iter().filter(|(id, at)| styled.nodes[**at].style.material().is_some() || alternatives.contains_key(*id)
+        || doc.element(id).and_then(|e| e.styles.get(PROPERTY)).is_some_and(|raw| supplies_paint(&split_important(raw).0)))
         .map(|(id, _)| id.clone()).collect();
     let mut scopes = VariableScopes::default();
     let inspections = StyledTree::inspect_roots(doc, &roots, env, &affected, &sizes, Default::default(), Some(&mut scopes));
@@ -250,13 +297,16 @@ pub(crate) fn for_browser(doc: &mut Document, images: Option<&sheet_render::Imag
     }
     let surface = attribute.as_str();
     let vars = Variables::new(doc);
+    let mut presets = Presets::new(&vars, env);
     let mut fallback = Fallbacks::default();
     for (_, node) in doc.nodes.iter_mut() {
         let Node::Element(e) = node else { continue };
         let inline = e.styles.remove(PROPERTY);
         let style = styled.by_id.get(&e.id).map(|&i| styled.nodes[i].style.as_ref());
+        let context = inspections.get(&e.id).zip(scopes.get(&e.id));
         if let Some(value) = &inline {
-            e.styles.extend(vars.values(style, split_important(value).1));
+            let measured = context.filter(|(info, _)| source(info, PROPERTY).is_none()).and(style);
+            e.styles.extend(presets.values(value, &paint_inputs(None, context), measured));
         }
         let Some(info) = inspections.get(&e.id) else { continue };
         let mut paints = BTreeMap::<Option<Source>, Props>::new();
@@ -266,17 +316,19 @@ pub(crate) fn for_browser(doc: &mut Document, images: Option<&sheet_render::Imag
                 if Some(candidate) == current.as_ref() { continue; }
                 let (sheet, id) = candidate;
                 let rule = &doc.stylesheets[sheet].rules[id];
-                let projected = rule_paint(rule, env, Some((info, scope)));
-                let important = split_important(&rule.declarations[PROPERTY]).1;
-                paints.insert(Some(candidate.clone()), vars.values(Some(&projected), important));
+                let inputs = paint_inputs(Some(rule), Some((info, scope)));
+                paints.insert(Some(candidate.clone()), presets.values(&rule.declarations[PROPERTY], &inputs, None));
             }
         }
         if let Some(rule) = current {
             // The measured instance may use inherited variables or a custom
             // fill/filter from another rule. Keep the material's conditions.
-            let important = info.sources[PROPERTY].declaration.important;
-            paints.insert(Some(rule), vars.values(style, important));
-        } else if inline.is_some() {
+            let raw = &doc.stylesheets[&rule.0].rules[&rule.1].declarations[PROPERTY];
+            paints.insert(Some(rule), presets.values(raw, &paint_inputs(None, context), style));
+        }
+        // A conditional !important rule can hide an inline material only at
+        // the export viewport. Keep its bindings available at other widths.
+        if inline.is_some() {
             paints.insert(None, vars.bindings());
         }
         // Project an existing paint at its own position in the cascade.
@@ -297,27 +349,34 @@ pub(crate) fn for_browser(doc: &mut Document, images: Option<&sheet_render::Imag
         let names = paints.into_iter().map(|(from, paint)| fallback.add(&doc.stylesheets, surface, from, paint)).collect::<Vec<_>>();
         e.attributes.insert(surface.into(), names.join(" "));
     }
-    fallback.install(doc, surface, &vars, env);
-    project_instances(doc, surface, &vars);
+    fallback.install(doc, surface, &vars, &mut presets);
+    let tokens = presets.install(doc);
+    if react {
+        priority::move_inline(doc, surface, &vars, &tokens);
+        project_instances(doc, surface, &vars, &tokens);
+    }
     true
 }
 
 /// React writes the template once. Carry only the material-related differences
 /// to each usage, including differences caused solely by an ancestor selector.
-fn project_instances(doc: &mut Document, surface: &str, vars: &Variables) {
+fn project_instances(doc: &mut Document, surface: &str, vars: &Variables, tokens: &HashSet<String>) {
     for instance in doc.instances.values_mut() {
         for (id, template) in &instance.bindings {
             let Some(live) = doc.nodes.get(id).and_then(Node::as_element) else { continue };
             let template = doc.nodes.get(template).and_then(Node::as_element);
             let qualifier = live.attributes.get(surface);
             let changed = qualifier != template.and_then(|e| e.attributes.get(surface));
-            let relevant = changed || qualifier.is_some() || live.styles.contains_key(vars.tint.as_str())
-                || template.is_some_and(|e| e.styles.contains_key(vars.tint.as_str()));
+            // A token on a component root can supply a descendant's material
+            // even when the root has no material or qualifier of its own.
+            let generated = live.styles.keys().chain(template.into_iter().flat_map(|e| e.styles.keys()))
+                .filter(|key| key.starts_with(&vars.prefix) || tokens.contains(key.as_str())).map(|k| k.as_str());
+            let relevant = changed || qualifier.is_some() || generated.clone().next().is_some();
             if !relevant && !instance.overrides.contains_key(id) { continue; }
 
             let mut edits = BTreeMap::new();
             if relevant {
-                for key in vars.keys().into_iter().chain([TINT, FILTER, WEBKIT]) {
+                for key in generated.chain([TINT, FILTER, WEBKIT]) {
                     let value = live.styles.get(key);
                     if value != template.and_then(|e| e.styles.get(key)) {
                         edits.insert(key.to_owned(), value.cloned());
@@ -330,8 +389,10 @@ fn project_instances(doc: &mut Document, surface: &str, vars: &Variables) {
             properties.remove(PROPERTY);
             if relevant {
                 // An authored override may equal the template after projection.
-                for key in [TINT, FILTER, WEBKIT] {
-                    if let Some(value) = properties.get_mut(key) { *value = live.styles.get(key).cloned(); }
+                for (key, value) in properties.iter_mut() {
+                    if matches!(key.as_str(), TINT | FILTER | WEBKIT) || tokens.contains(key.as_str()) {
+                        *value = live.styles.get(key.as_str()).cloned();
+                    }
                 }
                 properties.extend(edits);
             }
