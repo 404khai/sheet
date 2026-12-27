@@ -502,7 +502,11 @@ impl Document {
                         && let Some(owner) = doc.template_owner(parent)
                         && !slot_content_parent(&doc, parent)
                     {
-                        for outer in doc.materialized_instances(&owner) {
+                        let instances = doc.materialized_instances(&owner);
+                        if instances.len() > crate::MAX_NODES - doc.nodes.len() {
+                            return Err(ApplyError::TooManyNodes);
+                        }
+                        for outer in instances {
                             let live_parent = doc.bound_clone(&outer, parent).ok_or_else(|| comp(format!("instance {outer} is missing its template content")))?;
                             let mut clone = node.clone();
                             let nid = doc.instances.get(&outer).map(|o| components::copy_id(&doc, &o.root_id, node)).ok_or_else(|| comp(format!("instance {outer} is missing")))?;

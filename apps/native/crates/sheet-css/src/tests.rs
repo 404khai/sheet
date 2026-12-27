@@ -5,6 +5,118 @@ use crate::color::Rgba;
 use crate::length::Length;
 use crate::style::{ComputedStyle, Display, FlexDirection};
 
+#[test]
+fn resetting_a_custom_property_reveals_the_fallback_instead_of_the_inherited_value() {
+    let style = style_of("<style>:root{--surface:red}</style><nav style='--surface:INITIAL;background-color:var(--surface,#ee4411)'></nav>");
+    assert_eq!(style.background_color.to_hex(), "#ee4411");
+}
+
+#[test]
+fn failed_variable_substitution_unsets_the_winning_declaration() {
+    let style = style_of("<style>:root{color:#446688}nav{background-color:red;color:green}</style>\
+        <nav style='--surface:initial;background-color:var(--surface);color:var(--missing)'></nav>");
+    assert!(!style.background_color.is_visible());
+    assert_eq!(style.color.to_hex(), "#446688");
+    let shorthand = style_of("<style>nav{background-color:red}</style><nav style='background:var(--missing)'></nav>");
+    assert!(!shorthand.background_color.is_visible());
+}
+
+#[test]
+fn preview_checks_each_control_independently_and_keeps_repeated_tests_consistent() {
+    let document = Document::empty("d", "Controls", 0.);
+    let html = document.import_html("<main><input type='checkbox' checked><input type='checkbox'><input type='checkbox' checked>\
+        <select multiple><option selected>First</option><option>Second</option></select><input type='text'></main>",
+        sheet_model::html::Target::Append { parent: None }).unwrap();
+    let document = document.apply(&sheet_model::Transaction::new("Preview", html.operations)).unwrap().document;
+    let index = document.index();
+    let possible = |s| crate::rules::preview_selector_matches(&document, &index, s);
+    for selector in [
+        "input:checked + input:checked", "input:not(:checked) + input:not(:checked)",
+        "input:checked + input:checked + input:not(:checked):hover:not(:active)",
+        "option:checked + option:checked", "option:not(:checked) + option:not(:checked)",
+        "option:checked + option:not(:checked)", "option:not(:checked) + option:checked",
+    ] {
+        assert!(possible(selector), "{selector}");
+    }
+    for selector in ["input:checked:not(:checked)", "option:checked:not(:checked)", "input[type=text]:checked",
+        ".elsewhere input:checked + input:checked", "input:checked + .missing:checked"] {
+        assert!(!possible(selector), "{selector}");
+    }
+}
+
+#[test]
+fn preview_probes_positive_and_negated_interactions_independently() {
+    let document = Document::empty("d", "Preview", 0.);
+    let html = document.import_html("<nav class='card'></nav>", sheet_model::html::Target::Append { parent: None }).unwrap();
+    let document = document.apply(&sheet_model::Transaction::new("Preview", html.operations)).unwrap().document;
+    let index = document.index();
+    let possible = |s| crate::rules::preview_selector_matches(&document, &index, s);
+    assert!(possible(".card:hover:not(:active)"));
+    assert!(possible(".card:active:not(:hover)"));
+    assert!(possible(".card:is(:focus-visible,:hover):not(:active)"));
+    assert!(!possible(".missing:hover:not(:active)"));
+    assert!(!possible(".card:hover:not(:hover)"));
+}
+
+#[test]
+fn design_materials_allow_an_explicit_blur_and_ordered_backdrop_filters() {
+    let s = style_of("<div style='-sheet-material:liquid-glass dark;backdrop-filter:blur(3px) saturate(120%) blur(4px) brightness(0.8)'></div>");
+    assert_eq!(s.backdrop_blur(), 3.);
+    let filter = s.effects.as_ref().expect("effects").backdrop_css();
+    assert_eq!(filter, "blur(3px) saturate(1.2) blur(4px) brightness(0.8)");
+    assert!(crate::cascade::supports_declaration("backdrop-filter", &filter));
+    let adjacent = style_of("<div style='backdrop-filter:brightness(2) blur(3px) blur(4px) saturate(1)'></div>");
+    assert_eq!(adjacent.effects.as_ref().expect("effects").backdrop_css(), "brightness(2) blur(5px) saturate(1)");
+    let clear = style_of("<div style='-sheet-material:liquid-glass;-webkit-backdrop-filter:blur(0px)'></div>");
+    assert_eq!(clear.backdrop_blur(), 0.);
+    assert!(clear.material().is_some());
+}
+
+#[test]
+fn design_materials_inherit_the_effective_filter_without_inheriting_the_material() {
+    let parent = style_of("<div style='-sheet-material:vibrancy'></div>");
+    for property in ["backdrop-filter", "-webkit-backdrop-filter"] {
+        let child = crate::style::compute(&[(property.into(), "inherit".into())].into(), &parent, 16., (800., 600.));
+        assert_eq!(child.material(), None);
+        assert_eq!(child.backdrop_blur(), 28.);
+        assert_eq!(child.effects.as_ref().expect("effects").backdrop_css(), "blur(28px) saturate(1.65)");
+    }
+}
+
+#[test]
+fn design_materials_cascade_without_leaking_to_children_or_rewriting_fills() {
+    use sheet_model::material::{Kind, Material, PROPERTY};
+    use crate::cascade::supports_declaration;
+    let mut doc = doc();
+    let rules = &mut doc.stylesheets.get_mut("s").expect("sheet").rules;
+    rules.get_mut("r1").expect("root").declarations.insert("--panel".into(), "VIBRANCY-SIDEBAR dark".into());
+    rules.get_mut("r2").expect("card").declarations.insert(PROPERTY.into(), "var(--panel)".into());
+    rules.get_mut("r3").expect("button").declarations.insert(PROPERTY.into(), "inherit".into());
+    let env = Env { viewport: (800., 600.) };
+    let tree = StyledTree::build(&doc, &doc.roots, env);
+    let style = |id: &str| &tree.nodes[tree.by_id[id]].style;
+    let sidebar = Material { kind: Kind::Sidebar, dark: true };
+    assert_eq!(style("card").material(), Some(sidebar));
+    assert_eq!(style("card").background_color.to_hex(), "#38bdf8");
+    assert!(style("card").box_color().expect("tint").a < 1.);
+    assert_eq!(style("card").backdrop_blur(), sidebar.kind.blur());
+    assert_eq!(style("title").material(), None);
+    assert_eq!(style("btn").material(), Some(sidebar));
+    let inspected = StyledTree::inspect(&doc, &None, env, &["card".into()].into(), &Default::default(), Default::default());
+    assert_eq!(inspected["card"].effective[PROPERTY], "vibrancy-sidebar dark");
+    assert_eq!(inspected["card"].sources[PROPERTY].variables[0].property, "--panel");
+
+    assert!(supports_declaration(PROPERTY, &sidebar.css()));
+    assert!(supports_declaration(PROPERTY, "none"));
+    assert!(!supports_declaration(PROPERTY, "vibrancy light dark"));
+    for (name, expected) in [("invalid", Some(sidebar)), ("none", None), ("unset", None)] {
+        let Some(sheet_model::Node::Element(card)) = doc.nodes.get_mut("card") else { panic!("card") };
+        card.styles.insert(PROPERTY.into(), name.into());
+        let tree = StyledTree::build(&doc, &doc.roots, env);
+        assert_eq!(tree.nodes[tree.by_id["card"]].style.material(), expected);
+    }
+}
+
 fn doc() -> Document {
     let json = r##"{
       "model":"web","schemaVersion":3,"id":"d","name":"Doc",

@@ -231,7 +231,7 @@ fn three_capture_reports_the_layer_over_budget_and_a_crop_can_render_it() {
 
 // Existing designs can predate validation of scene attributes on writes.
 fn legacy_three_doc(doc: &Document) -> Document {
-    Document::parse(&doc.to_json().replace("data-legacy-three", sheet_model::three::ATTRIBUTE)).expect("legacy design")
+    Document::parse(doc.to_json().replace("data-legacy-three", sheet_model::three::ATTRIBUTE)).expect("legacy design")
 }
 
 #[test]

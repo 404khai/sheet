@@ -10,6 +10,7 @@ use rune_kit_core::syntax::{Syntax, SyntaxTheme};
 use rune_kit_core::{CodeEditor, ColorPicker, Hsv, Kit};
 use sheet_model::Node;
 use sheet_model::frames::status;
+use sheet_model::material::{self, Kind as MaterialKind, Material};
 use sheet_render::SvgPaintKind;
 
 use crate::widgets::Felt;
@@ -1627,19 +1628,71 @@ fn effect_amount(value: &str, fx: &Effect) -> f32 {
     }
 }
 
+fn material_name(kind: MaterialKind) -> &'static str {
+    match kind {
+        MaterialKind::LiquidGlass => tr!("Liquid Glass"),
+        MaterialKind::ClearGlass => tr!("Liquid Glass · Clear"),
+        MaterialKind::Window => tr!("Vibrancy · Window"),
+        MaterialKind::Sidebar => tr!("Vibrancy · Sidebar"),
+        MaterialKind::Popover => tr!("Vibrancy · Popover"),
+    }
+}
+
+fn material_picker(t: &Theme, ed: &Editor, current: Option<Material>) -> El {
+    const KEY: &str = "effects/material";
+    let local = ed.has_local(material::PROPERTY);
+    let selected = current.map(|m| m.kind);
+    let dark = current.is_some_and(|m| m.dark);
+    let name = selected.map_or(tr!("None"), material_name);
+    let picker = dropdown(t, KEY, name.into(), tr!("Material"), move |s: &mut App| {
+        let mut menu = Menu::new(KEY, move |s, id, _| s.with_editor(|e, db| {
+            if id == "reset" {
+                e.reset_local(db, material::PROPERTY);
+            } else if id == "none" && selected.is_some() {
+                // This also turns off a material supplied by a rule or template.
+                e.set_style(db, material::PROPERTY, Some("none".into()));
+            } else if let Some(kind) = MaterialKind::ALL.into_iter().find(|k| k.name() == id && Some(*k) != selected) {
+                e.set_style(db, material::PROPERTY, Some(Material { kind, dark }.css()));
+            }
+        })).item(Item::new("none", tr!("None")).checked(selected.is_none()));
+        for kind in MaterialKind::ALL {
+            if matches!(kind, MaterialKind::LiquidGlass | MaterialKind::Window) { menu = menu.separator(); }
+            menu = menu.item(Item::new(kind.name(), material_name(kind)).checked(Some(kind) == selected));
+        }
+        if local { menu = menu.separator().item(Item::new("reset", tr!("Clear override"))); }
+        s.open_menu(menu);
+    }).has_popup(rune::HasPopup::Menu);
+    let mut group = col().w_full().gap(6.0).child(captioned(t, tr!("Material"), picker));
+    if let Some(kind) = selected {
+        let choices = [("light", tr!("Light")), ("dark", tr!("Dark"))].into_iter()
+            .map(|(id, name)| Seg { id: id.into(), icon: None, label: name.into(), help: None }).collect();
+        group = group.child(crate::widgets::segmented_commit(t, "effects/appearance", choices,
+            if dark { "dark" } else { "light" }, move |s, id, _| {
+                s.with_editor(|e, db| e.set_style(db, material::PROPERTY, Some(Material { kind, dark: id == "dark" }.css())));
+            }));
+    }
+    group
+}
+
 /// Layer blur, background blur and brightness: each edits its own function in `filter` or
 /// `backdrop-filter` and keeps the rest (a drop shadow stays). Sliders preview live.
 fn effects(t: &Theme, ed: &Editor) -> El {
-    let mut rows = col().w_full().gap(12.0);
-    let mut active = false;
+    let material = ed.target_style().and_then(|s| s.material());
+    let mut rows = col().w_full().gap(12.0).child(material_picker(t, ed, material));
+    let mut active = material.is_some();
     for fx in &EFFECTS {
-        let value = ed.style(fx.property).unwrap_or("").to_owned();
-        let amount = effect_amount(&value, fx);
+        let backdrop = fx.property == "backdrop-filter";
+        let (value, amount) = if backdrop {
+            ed.backdrop_input()
+        } else {
+            let value = ed.style(fx.property).unwrap_or("");
+            (value.to_owned(), effect_amount(value, fx))
+        };
         active |= (amount - fx.neutral).abs() > 0.01;
         let (property, function, unit, max, neutral) = (fx.property, fx.function, fx.unit, fx.max, fx.neutral);
         let s = slider(t, &format!("effects/{}", fx.key), crate::i18n::text(fx.title), format!("{}{}", amount.round(), fx.unit), amount / max, move |s: &mut App, v, phase, _| {
             let n = (v * max).round();
-            let arg = ((n - neutral).abs() > 0.01).then(|| format!("{n}{unit}"));
+            let arg = ((backdrop && material.is_some()) || (n - neutral).abs() > 0.01).then(|| format!("{n}{unit}"));
             let next = crate::props::with_filter(&value, function, arg.as_deref());
             s.with_editor(|e, db| match phase {
                 Slide::Moving => e.preview_styles(BTreeMap::from([(property.to_owned(), next)])),

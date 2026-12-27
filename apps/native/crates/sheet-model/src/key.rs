@@ -5,6 +5,7 @@
 use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -262,6 +263,13 @@ impl<'a, V> Entry<'a, V> {
         self.or_insert_with(|| value)
     }
 
+    pub fn or_default(self) -> &'a mut V
+    where
+        V: Default,
+    {
+        self.or_insert_with(V::default)
+    }
+
     pub fn or_insert_with<F: FnOnce() -> V>(self, make: F) -> &'a mut V {
         match self {
             Entry::Occupied(value) => value,
@@ -282,6 +290,24 @@ impl<V: PartialEq> PartialEq for Props<V> {
 }
 
 impl<V: Eq> Eq for Props<V> {}
+
+impl<V: Hash> Hash for Props<V> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.entries.hash(state);
+    }
+}
+
+impl<V: Ord> PartialOrd for Props<V> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<V: Ord> Ord for Props<V> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.entries.cmp(&other.entries)
+    }
+}
 
 impl<V: fmt::Debug> fmt::Debug for Props<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

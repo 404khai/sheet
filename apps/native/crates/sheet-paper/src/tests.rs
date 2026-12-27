@@ -627,7 +627,7 @@ mod files {
         let src = format!("https://app.paper.design/file-assets/{ID}/photo.png");
         assert_eq!(plan.pictures, [src.clone()]);
         let doc = before.apply(&Transaction::new("Paper", plan.operations)).unwrap().document;
-        let doc = Document::parse(&doc.to_json()).unwrap();
+        let doc = Document::parse(doc.to_json()).unwrap();
         assert_eq!(doc.pages()[0].name, "Keep this");
         assert_eq!(doc.stage_color(&doc.pages()[1].id), Some("#abc123"));
         assert_eq!(doc.element(&plan.roots[1]).unwrap().attributes["src"], src);

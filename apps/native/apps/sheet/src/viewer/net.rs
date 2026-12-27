@@ -28,7 +28,8 @@ pub fn start(base: String) {
     let mut spec = AppSpec::without_init(TITLE, (1280.0, 800.0), view::view);
     spec.poll = Some(view::poll);
     spec.on_key = Some(view::on_key);
-    let mut app = App::new(spec).cpu_first(rune::CpuFirst::Off).gpu_loss_policy(rune::GpuLossPolicy::Terminal);
+    let mut app = App::new(spec).compositor(sheet_render::glass::GlassCompositor::default())
+        .cpu_first(rune::CpuFirst::Off).gpu_loss_policy(rune::GpuLossPolicy::Terminal);
     let quit = app.handle();
     let closed = Arc::new(AtomicBool::new(false));
     let closing = closed.clone();

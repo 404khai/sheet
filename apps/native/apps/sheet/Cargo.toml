@@ -29,7 +29,6 @@ sheet-setup = { workspace = true }
 rune = { workspace = true, features = ["default"] }
 rune-kit-core = { workspace = true }
 rune-i18n = { workspace = true }
-rune-fx = { workspace = true }
 sheet-server = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

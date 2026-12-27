@@ -203,7 +203,14 @@ impl<'d> Writer<'d> {
             if k == crate::tailwind::MARK && self.styling == Styling::Tailwind {
                 continue;
             }
-            let key = jsx_attr(k, svg);
+            // A static checked attribute describes the initial state. Passing
+            // checked to React would make the control read-only. Expressions
+            // from the component program still use checked in the loop below.
+            let key = if !svg && e.tag == "input" && k == "checked" {
+                "defaultChecked".to_owned()
+            } else {
+                jsx_attr(k, svg)
+            };
             if !svg && matches!(k.as_str(), "disabled" | "readonly" | "checked" | "required" | "hidden" | "multiple" | "selected"
                 | "autofocus" | "autoplay" | "controls" | "loop" | "muted" | "playsinline" | "open" | "reversed") {
                 parts.push(key);

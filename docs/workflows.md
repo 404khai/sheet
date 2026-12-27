@@ -33,6 +33,16 @@ Every layer in Sheet is a real web element styled with authored CSS — there is
 - **Snapping priority:** Visible ruler guides and column or row edges compete with sibling and parent alignments when moving or resizing, even inside a group on the frame. Only siblings define equal gaps. On each axis, square grids snap only when no alignment or equal gap is close enough. The **Pixel Grid** is a separate zoom aid.
 - **View aids:** Grids and ruler guides never change the document and stay out of prototypes and exports. The View menu also lets you toggle **Pixel Grid** and hide or show the panels.
 
+### Liquid Glass and vibrancy
+
+Select a box and open **Effects → Material**. Choose **Liquid Glass** for a toolbar or the clear variant for a lens over imagery. Window, sidebar and popover vibrancy give larger surfaces different levels of frost. Choose **Light** or **Dark** and adjust **Background blur**. The design keeps its appearance when you change Sheet's theme.
+
+Put a photograph, gradient or another layer behind the box. Move the box across it to see the backdrop change as you edit. A solid fill tints the material. **None** restores the original fill, and **Clear override** reveals a shared material again. Use equal corner radii for refraction.
+
+See the [photo library](./images/native-materials-photos.png) and [listening room](./images/native-materials-player.png) on the canvas. Agents can set the [same material in CSS](../skills/sheet-design-guide/references/web-authoring.md#native-materials).
+
+Browser Play and HTML, JSX and TSX exports use CSS tint and backdrop filters. To change presets with the viewport, set `-sheet-material: var(--panel)` on the box and change `--panel` in a media query. The same technique works with container queries and interaction states. Export the whole frame as PNG to keep the backdrop and glass refraction. SVG keeps the tint.
+
 ### Phone mockups
 
 Agents get a mockup and an editable status bar automatically when they create an iPhone or Google Pixel preset. For manual inserts, turn on **Show device frames** in the frame picker. Select the phone frame and open **Design → Status bar** to edit the time, battery level, signal strength, Wi-Fi and icon colour. **Auto** uses the background under the clock and indicators. For photos, choose **Light** or **Dark**.
@@ -49,7 +59,7 @@ Let the background reach the screen edges and keep controls inside the dashed sa
 
 ## Three.js scenes
 
-Ask a connected agent to [build a scene](mcp-and-agents.md#build-a-threejs-scene). Resize and arrange the resulting layer like an image. Select the layer or its frame and press **Play**. Drag across the scene to orbit the camera and scroll over it to zoom. Leaving Play restores the authored view. Automatic rotation respects reduced motion.
+Ask a connected agent to [build a scene](mcp-and-agents.md#build-a-threejs-scene). Resize and arrange the resulting layer like an image. In **Live**, drag across the scene to orbit the camera. Click or drag the scene first to activate its frame, then scroll over it to zoom; until then, scrolling pans the canvas. Switch to **Design** to restore the authored view. Automatic rotation respects reduced motion.
 
 In **Export → Code → Three.js**, choose one scene or a frame containing one. Save the `.ts` file, install `three` and its TypeScript declarations in your project, and give your canvas a CSS width and height. With a file named `scene.ts`, use `import mount from './scene'` and call `const dispose = mount(canvas)`. Call `dispose()` on unmount. If your app owns the render loop, import `createScene(aspect)` and call its returned `update(elapsedSeconds)` before rendering.
 
@@ -106,11 +116,18 @@ The inspector's **Motion** section edits CSS `transition` and `animation` rules 
 
 ### Native Play and browser preview
 
-Select an interactive layer or frame and click **Play** in the titlebar (or press `⌘↩` on macOS):
+A page with working controls, prototype interactions, interactive CSS or playable animations opens in **Live**. Blank and static designs open in **Design**. The switch appears at the top right of the canvas when the page has something to try.
 
-- **Scoped to interactive selections:** Play appears when the selected layer or frame has native controls, prototype interactions, interactive CSS states (`:hover`, `:focus`, etc.), or playable animations. Selecting a nested control plays it inside its own screen, with no fallback to an unrelated screen.
-- **Native Play:** Test clicks, pointer hover/press, Tab focus traversal, form input values (preserved across navigation), timed `afterDelay` triggers, combined CSS states, resized `@container` query containers, and frame-to-frame transitions (`instant`, `dissolve`, `slide`, `push`, `back`). Press `Esc` to return to your editing camera and selection.
-- In Play, open **Browser previews** to launch **Open in browser** or **Compare**. Browser Play runs on a signed loopback URL (`/api/play/:token`) and refreshes whenever Sheet or an agent saves edits. **Compare** shows a native Sheet capture and the browser render side by side at the same size.
+[![Three weather screens in Live, with the Kyoto frame active and its expand button above it](images/live-canvas.png)](images/live-canvas.mp4)
+
+[Watch the 17-second demo](images/live-canvas.mp4) to see all three frames respond, one expand and return, and the canvas switch back to layer editing.
+
+- In **Live**, click a frame or its name. The first click on a control already works. Click another frame to try it alongside the first one. Form values, toggles and scroll positions stay in the session.
+- Drag an empty part of the canvas to pan. Scroll over a list in the active frame to move through its content. Use a pinch or `⌘` + wheel to zoom the canvas.
+- Click the expand arrows above the active frame or press `⌘↩` to see it on its own. In **Design**, selecting an interactive layer also gives you the expand arrows above its frame. The return arrows or `Esc` bring you back to the same canvas position and zoom. Reduce Motion skips the camera animation.
+- Click or drag the switch to **Design** to resume editing. Pressing `Esc` from the live canvas also ends the session. Trying controls leaves the document and undo history unchanged.
+- Test pointer hover and press, Tab focus traversal, timed `afterDelay` triggers, combined CSS states, resized `@container` query containers and frame-to-frame navigation.
+- With a frame maximized, open **Browser previews** to launch **Open in browser** or **Compare**. Browser Play runs on a signed loopback URL (`/api/play/:token`) and refreshes whenever Sheet or an agent saves edits. **Compare** shows a native Sheet capture and the browser render side by side at the same size.
 - **Phone** uses the frame’s width and the selected phone’s proportions. Long designs scroll vertically. A phone-sized frame without a preset uses iPhone proportions. Larger drawings default to `402 × 874` when you switch to Phone. You can also choose **Frame size**, **Tablet** (`820 × 1180`) or **Desktop** (`1440 × 900`).
 - **UI kit controls:** Comboboxes, selects, menus, popovers, dialogs, tooltips, tabs, accordions, checkboxes, switches, radios and toggles from a UI kit work in both native and browser Play. What a closed control opens is a hidden layer beside it. Their motion comes too: opening and closing animations, transitions, loops, and what the `motion` package animates on load, hover and press. Place the **Closed** example of a dialog to open it from its button. Controls placed with an earlier version of Sheet have to be placed again.
 - **No JavaScript execution:** Imported JSX layers play through Sheet's native interaction records and CSS engine, not a JS runtime.
@@ -234,7 +251,7 @@ On Windows and Linux, substitute `Ctrl` for `⌘` and `Alt` for `⌥`.
 | | `⌘W` | Close design tab |
 | | `⇧⌘E` | Export the selected layer as PNG (the page when nothing is selected) |
 | | `⌘,` | Open Settings |
-| | `⌘↩` | Toggle Play (when an interactive layer or frame is selected) |
+| | `⌘↩` | Maximize the active or selected interactive frame, or return to the canvas |
 | **Tools & canvas** | `V` / `H` / `F` / `R` / `P` / `T` / `C` | Select / Hand / Frame / Rectangle / Pen / Text / Comment |
 | | `Space` + drag | Pan canvas |
 | | `Z` + click (`⌥` zooms out) | Zoom about the pointer |
@@ -243,7 +260,7 @@ On Windows and Linux, substitute `Ctrl` for `⌘` and `Alt` for `⌥`.
 | | `⇧0` | Actual size (100%) |
 | | `N` / `⇧N` | Next / previous top-level frame |
 | | `⌘` + right-click | Pick layer under pointer |
-| | `Esc` | Deselect, exit text editing, or exit Play |
+| | `Esc` | Return from a maximized frame, leave Live, deselect or finish editing text |
 | **Layers** | `⌘Z` / `⇧⌘Z` | Undo / Redo |
 | | `⌘C` / `⌘V` | Copy / Paste layers, Figma or Paper clipboard, or HTML |
 | | `⌘D` | Duplicate |

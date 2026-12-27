@@ -116,7 +116,7 @@ struct Builder<'a> {
     st: &'a StyledTree,
     tree: Tree<Ctx>,
     runs: Vec<TextRun>,
-    meta: HashMap<NodeId, Meta>,
+    meta: Vec<Meta>,
     /// The texts and rows of each block whose line limit they share.
     limits: Vec<(Vec<NodeId>, u32)>,
     host: &'a mut dyn Host,
@@ -133,6 +133,12 @@ fn view_box(attrs: &sheet_model::Props) -> Option<(f32, f32)> {
 }
 
 impl<'a> Builder<'a> {
+    // Tree::add returns consecutive IDs, including for anonymous boxes.
+    fn push_meta(&mut self, id: NodeId, meta: Meta) {
+        debug_assert_eq!(usize::from(id), self.meta.len());
+        self.meta.push(meta);
+    }
+
     fn style(&self, i: usize) -> &'a ComputedStyle {
         &self.st.nodes[i].style
     }
@@ -237,7 +243,7 @@ impl<'a> Builder<'a> {
         if run.boxes.iter().any(|b| b.pad_left.fixed().is_none() || b.pad_right.fixed().is_none()) {
             self.tree.takes_percentages(id);
         }
-        self.meta.insert(id, Meta { styled: owner, anonymous: true, content: Content::Text(Box::new(run)) });
+        self.push_meta(id, Meta { styled: owner, anonymous: true, content: Content::Text(Box::new(run)) });
         Some(id)
     }
 
@@ -319,7 +325,7 @@ impl<'a> Builder<'a> {
             ..Style::default()
         };
         let id = self.tree.add(style, None, kids);
-        self.meta.insert(id, Meta { styled: container, anonymous: true, content: Content::Box });
+        self.push_meta(id, Meta { styled: container, anonymous: true, content: Content::Box });
         out.push(id);
     }
 
@@ -369,9 +375,9 @@ impl<'a> Builder<'a> {
         }
         self.flush_run(i, &mut run, &mut out);
         if let Some(limit) = s.line_clamp.filter(|&n| n > 0) {
-            let parts: Vec<_> = out.iter().copied().filter(|id| self.meta.get(id).is_some_and(|m| m.anonymous)).collect();
+            let parts: Vec<_> = out.iter().copied().filter(|id| self.meta[usize::from(*id)].anonymous).collect();
             // One text alone keeps to the limit as it is measured.
-            if parts.len() > 1 || parts.iter().any(|id| self.meta.get(id).is_some_and(|m| matches!(m.content, Content::Box))) {
+            if parts.len() > 1 || parts.iter().any(|id| matches!(self.meta[usize::from(*id)].content, Content::Box)) {
                 self.limits.push((parts, limit));
             }
         }
@@ -448,7 +454,7 @@ impl<'a> Builder<'a> {
                 (self.tree.add(style, None, kids), Content::Box)
             }
         };
-        self.meta.insert(id, Meta { styled: i, anonymous: false, content });
+        self.push_meta(id, Meta { styled: i, anonymous: false, content });
         Some(id)
     }
 }
@@ -463,7 +469,7 @@ fn relative_offset(s: &ComputedStyle) -> (f32, f32) {
 /// Lays out `styled` (built for one page) in a page box of `page` points.
 pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Layout {
     let cap = styled.nodes.len();
-    let mut b = Builder { st: styled, tree: Tree::with_capacity(cap), runs: Vec::new(), meta: HashMap::with_capacity(cap), limits: Vec::new(), host };
+    let mut b = Builder { st: styled, tree: Tree::with_capacity(cap), runs: Vec::new(), meta: Vec::with_capacity(cap), limits: Vec::new(), host };
     let kids = b.children(0);
     let root_style = Style {
         display: taffy::style::Display::Block,
@@ -474,7 +480,7 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
         ..Style::default()
     };
     let root = b.tree.add(root_style, None, kids);
-    b.meta.insert(root, Meta { styled: 0, anonymous: false, content: Content::Box });
+    b.push_meta(root, Meta { styled: 0, anonymous: false, content: Content::Box });
 
     let avail = Size { width: AvailableSpace::Definite(page.0), height: AvailableSpace::Definite(page.1) };
     let mut runs = std::mem::take(&mut b.runs);
@@ -539,14 +545,17 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
     if !limits.is_empty() {
         run_layout(&mut b.tree, &mut runs, host);
     }
+    drop(runs);
+    drop(limits);
 
     let mut boxes = Vec::with_capacity(cap);
     let mut by_node = HashMap::with_capacity(cap);
-    for (id, meta) in &mut b.meta {
+    for (i, meta) in b.meta.iter_mut().enumerate() {
         let Content::Text(run) = &mut meta.content else { continue };
-        run.block_width = block_width(&b.tree, *id, run);
+        let id = NodeId::from(i);
+        run.block_width = block_width(&b.tree, id, run);
         if run.wrap && run.detail.as_deref().is_some_and(|d| d.balance) {
-            let l = b.tree.rounded(*id);
+            let l = b.tree.rounded(id);
             let width = if run.is_vertical() { l.size.height } else { l.size.width };
             if let Some(text) = b.host.balance_text(run, width) {
                 run.text = text;
@@ -554,6 +563,9 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
         }
     }
     collect(&b.tree, &mut b.meta, styled, root, (0.0, 0.0), (0.0, 0.0), &mut boxes, &mut by_node);
+    // Free Taffy's scratch tree before allocating the shared boxes. On a
+    // large page the two trees can overlap by hundreds of megabytes.
+    drop(b);
     let size = boxes.first().map_or(page, |first| (first.rect[2], first.rect[3]));
     compute_bounds(&mut boxes, styled);
     Layout {
@@ -570,7 +582,7 @@ fn block_width(tree: &Tree<Ctx>, id: NodeId, run: &TextRun) -> f32 {
 }
 
 /// Shares `limit` lines among the texts and rows of one block, and drops what is past it.
-fn spend_lines(tree: &mut Tree<Ctx>, meta: &mut HashMap<NodeId, Meta>, runs: &mut [TextRun], styled: &StyledTree, host: &mut dyn Host, parts: &[NodeId], limit: u32) {
+fn spend_lines(tree: &mut Tree<Ctx>, meta: &mut [Meta], runs: &mut [TextRun], styled: &StyledTree, host: &mut dyn Host, parts: &[NodeId], limit: u32) {
     let mut left = limit;
     for &part in parts {
         if left == 0 {
@@ -582,14 +594,14 @@ fn spend_lines(tree: &mut Tree<Ctx>, meta: &mut HashMap<NodeId, Meta>, runs: &mu
             runs[i].block_width = block_width(tree, part, &runs[i]);
             let lines = host.line_count(&runs[i], if runs[i].is_vertical() { size.height } else { size.width });
             runs[i].line_clamp = Some(left);
-            if let Some(Meta { content: Content::Text(run), .. }) = meta.get_mut(&part) {
+            if let Content::Text(run) = &mut meta[usize::from(part)].content {
                 run.line_clamp = Some(left);
             }
             tree.changed(part);
             left -= lines.min(left);
             continue;
         }
-        let rtl = meta.get(&part).is_some_and(|m| styled.nodes[m.styled].style.direction.is_rtl());
+        let rtl = styled.nodes[meta[usize::from(part)].styled].style.direction.is_rtl();
         let mut last: Option<(f32, f32)> = None;
         let mut lines = 1;
         for kid in tree.children(part).to_vec() {
@@ -794,7 +806,7 @@ impl Layout {
 
 fn collect(
     tree: &Tree<Ctx>,
-    meta: &mut HashMap<NodeId, Meta>,
+    meta: &mut [Meta],
     st: &StyledTree,
     id: NodeId,
     origin: (f32, f32),
@@ -802,7 +814,7 @@ fn collect(
     boxes: &mut Vec<LaidBox>,
     by_node: &mut HashMap<String, usize>,
 ) -> Option<usize> {
-    let m = meta.remove(&id)?;
+    let m = meta.get_mut(usize::from(id))?;
     // Rounding both edges of a flex item can lose almost a pixel. Reflowing at that
     // width would wrap a label whose measured max-content width fitted on one line.
     let l = if matches!(m.content, Content::Text(_)) { tree.unrounded(id) } else { tree.rounded(id) };
@@ -828,7 +840,8 @@ fn collect(
     let unrounded = [ex, ey, exact.size.width, exact.size.height];
     let rect = [x, y, l.size.width, l.size.height];
     let own = [x, y, x + l.size.width.max(0.0), y + l.size.height.max(0.0)];
-    boxes.push(LaidBox { unrounded, padding, margin, gap, content_size, styled: m.styled, anonymous: m.anonymous, unclipped_svg: false, content: m.content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() });
+    let content = std::mem::replace(&mut m.content, Content::Box);
+    boxes.push(LaidBox { unrounded, padding, margin, gap, content_size, styled: m.styled, anonymous: m.anonymous, unclipped_svg: false, content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() });
     let kids = tree.children(id);
     let mut child_indices = Vec::with_capacity(kids.len());
     for &k in kids {

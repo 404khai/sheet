@@ -1,5 +1,6 @@
 //! Live canvas playback. Session state and sampled styles never reach the transaction log.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,9 +15,12 @@ use sheet_model::{Document, Node, NodeId, PageId};
 
 use crate::{App, editor::Editor, icons::solid, playback::Playback};
 
+mod focus;
+mod inline;
 mod restyle;
 mod targets;
 mod three;
+pub(crate) use focus::FocusMotion;
 pub(crate) use targets::Targets;
 
 type Frame = (
@@ -28,6 +32,10 @@ type Declarations = HashMap<NodeId, BTreeMap<String, String>>;
 
 pub(crate) struct Prototype {
     pub current: NodeId,
+    /// An inline session keeps the authored frame geometry, neighbours and camera.
+    inline: bool,
+    /// A frame-local repaint must leave the other mounted frames reusable.
+    pub(crate) paint_gen: u64,
     pub hovered: Option<NodeId>,
     pub(crate) scenes: three::Scenes,
     scene_ids: Vec<NodeId>,
@@ -38,6 +46,12 @@ pub(crate) struct Prototype {
     pub render: Option<Frame>,
     basis: Option<Frame>,
     local: bool,
+    /// A full layout since the last repaint may have changed any mounted frame.
+    page_changed: bool,
+    /// What the session changed since the last refresh, in any frame.
+    changed: HashSet<NodeId>,
+    /// Which other frames respond to input, given what the session changed in them.
+    playable: RefCell<HashMap<NodeId, bool>>,
     inputs: LiveInputs,
     sampled_at: f64,
     declarations: Declarations,
@@ -62,9 +76,23 @@ pub(crate) struct Prototype {
     canvas_version: u64,
     mode: Option<String>,
     trail: Vec<NodeId>,
-    original: (PageId, Option<NodeId>, [f32; 2], f32),
-    original_fitted: bool,
+    original: CanvasOrigin,
     camera: Option<Camera>,
+}
+
+struct CanvasOrigin {
+    page: PageId,
+    selection: Option<NodeId>,
+    pan: [f32; 2],
+    zoom: f32,
+    fitted: bool,
+    inline_frame: Option<NodeId>,
+}
+
+impl CanvasOrigin {
+    fn capture(ed: &Editor, inline_frame: Option<NodeId>) -> Self {
+        Self { page: ed.page.clone(), selection: ed.selected.clone(), pan: ed.pan, zoom: ed.zoom, fitted: ed.fitted, inline_frame }
+    }
 }
 
 struct Camera {
@@ -165,6 +193,8 @@ impl Prototype {
     fn new(ed: &Editor, frame: NodeId) -> Self {
         Self {
             current: frame,
+            inline: false,
+            paint_gen: 0,
             hovered: None,
             scenes: Default::default(),
             scene_ids: Vec::new(),
@@ -175,6 +205,9 @@ impl Prototype {
             render: None,
             basis: None,
             local: false,
+            page_changed: false,
+            changed: HashSet::new(),
+            playable: Default::default(),
             inputs: LiveInputs::new(),
             sampled_at: 0.,
             declarations: HashMap::new(),
@@ -196,8 +229,7 @@ impl Prototype {
             canvas_version: ed.version,
             mode: None,
             trail: Vec::new(),
-            original: (ed.page.clone(), ed.selected.clone(), ed.pan, ed.zoom),
-            original_fitted: ed.fitted,
+            original: CanvasOrigin::capture(ed, None),
             camera: None,
         }
     }
@@ -214,10 +246,13 @@ impl Prototype {
     fn reset_frame(&mut self, doc: &Document, clock: f64) {
         for id in std::mem::take(&mut self.leaving).into_keys() { self.set(id, "hidden", Some(String::new())); }
         self.scenes = Default::default();
+        self.playable.get_mut().clear();
         self.hovered = None;
         self.focused = None;
         self.active = None;
-        self.scroll.clear();
+        if !self.inline && self.original.inline_frame.is_none() { self.scroll.clear(); }
+        self.hotspots_until = None;
+        self.key_focus = false;
         self.visible.clear();
         self.animations.clear();
         self.animating = false;
@@ -233,6 +268,7 @@ impl Prototype {
     }
 
     fn phone_viewport(&self, ed: &Editor) -> Option<(f32, f32)> {
+        if self.inline { return None; }
         let [_, _, w, _] = ed.layout.boxes[*ed.layout.by_node.get(&self.current)?].rect;
         (ed.screen_device(&self.current) == Some(Device::Phone)).then(|| phone_size(&ed.doc, &self.current, w))
     }
@@ -249,6 +285,11 @@ impl Prototype {
                 .entry(sheet_model::frames::DEVICE_ATTRIBUTE.into())
                 .or_insert_with(|| device.id.into());
             PreviewDevice::Phone.apply_viewport(root, size);
+        } else if self.inline && ed.screen_device(&self.current) == Some(Device::Phone)
+            && let Some(Node::Element(root)) = live.nodes.get_mut(&self.current)
+        {
+            // Enable the same phone scrolling without adding a casing or changing its size.
+            root.styles.insert("overflow-y".into(), "scroll !important".into());
         }
         for (id, attrs) in &self.attrs {
             let Some(Node::Element(node)) = live.nodes.get_mut(id) else {
@@ -303,6 +344,7 @@ impl Prototype {
     }
 
     fn viewport(&self, ed: &Editor) -> (f32, f32) {
+        if self.inline { return sheet_render::page_box(&ed.doc, &ed.page); }
         if let Some(size) = self.phone_viewport(ed) {
             return size;
         }
@@ -314,21 +356,44 @@ impl Prototype {
         .unwrap_or_else(|| sheet_render::page_box(&ed.doc, &ed.page))
     }
 
+    fn live_page(&self) -> bool {
+        self.inline || self.original.inline_frame.is_some()
+    }
+
+    fn relayout(&self, ed: &Editor, doc: &Document) -> Option<(sheet_css::StyledTree, sheet_layout::Layout)> {
+        // A live page can contain state from several frames. Splice into the last
+        // unscrolled layout, never into a sample with scroll or animation applied.
+        let live_page = self.live_page();
+        let (styled, layout) = if live_page && self.canvas_version == ed.version
+            && let Some((_, styled, layout)) = &self.basis
+        {
+            (styled, layout)
+        } else if live_page && (!self.attrs.is_empty() || !self.texts.is_empty()) {
+            return None;
+        } else {
+            (&ed.styled, &ed.layout)
+        };
+        sheet_render::relayout_root_live(
+            doc,
+            &ed.page,
+            &ed.images,
+            styled,
+            layout,
+            &self.current,
+            self.viewport(ed),
+            self.state(),
+        )
+    }
+
     /// Refresh the authored cascade and layout after input or a saved design update.
     fn refresh(&mut self, ed: &Editor, clock: f64) {
         let doc = self.runtime_doc(ed);
         let state = self.state();
         let viewport = self.viewport(ed);
-        let partial = sheet_render::relayout_root_live(
-            &doc,
-            &ed.page,
-            &ed.images,
-            &ed.styled,
-            &ed.layout,
-            &self.current,
-            viewport,
-            state,
-        );
+        // An action can target another frame, which replacing only this one would leave stale.
+        let elsewhere = self.live_page()
+            && self.changed.iter().any(|id| frame_for(&doc, id).as_deref() != Some(self.current.as_str()));
+        let partial = if elsewhere { None } else { self.relayout(ed, &doc) };
         let local = partial.is_some();
         let (styled, layout) = partial.unwrap_or_else(|| {
             sheet_render::lay_out_live_in(&doc, &ed.page, viewport, &ed.images, state)
@@ -357,6 +422,7 @@ impl Prototype {
         };
         let live = sheet_css::StyledTree::live_styles(&doc, &roots, env, &sizes, state, &ids);
         self.local = local;
+        self.page_changed |= !local;
         self.scene_ids = scene_ids;
         self.scroll_triggers = scroll_triggers;
         self.hovers = hovers;
@@ -369,9 +435,26 @@ impl Prototype {
             return self.refresh(ed, clock);
         }
         self.basis = Some((Arc::new(doc), Arc::new(styled), Arc::new(layout)));
+        if !self.changed.is_empty() || self.revision != ed.revision() || self.canvas_version != ed.version {
+            self.playable.get_mut().clear();
+        }
+        self.changed.clear();
+        self.clamp_scroll();
         self.revision = ed.revision();
         self.canvas_version = ed.version;
         self.sample(ed, clock);
+    }
+
+    /// Leaving a maximized phone, or an edit, can shorten how far a container scrolls.
+    /// While maximized, other frames keep offsets that only their own maximized size allows.
+    fn clamp_scroll(&mut self) {
+        let Some((doc, _, layout)) = &self.basis else { return };
+        for (id, offset) in &mut self.scroll {
+            let Some(&index) = layout.by_node.get(id) else { continue };
+            if !self.inline && frame_for(doc, id).as_deref() != Some(self.current.as_str()) { continue; }
+            let limit = targets::scroll_limit(layout, index);
+            for axis in 0..2 { offset[axis] = offset[axis].clamp(0., limit[axis]); }
+        }
     }
 
     /// Hides what has finished closing, and says whether anything was.
@@ -482,17 +565,7 @@ impl Prototype {
             } else if changed {
                 let viewport = self.viewport(ed);
                 let state = self.state();
-                let (styled, layout) = sheet_render::relayout_root_live(
-                    &next,
-                    &ed.page,
-                    &ed.images,
-                    &ed.styled,
-                    &ed.layout,
-                    &self.current,
-                    viewport,
-                    state,
-                )
-                .unwrap_or_else(|| {
+                let (styled, layout) = self.relayout(ed, &next).unwrap_or_else(|| {
                     sheet_render::lay_out_live_in(&next, &ed.page, viewport, &ed.images, state)
                 });
                 render = (Arc::new(next), Arc::new(styled), Arc::new(layout));
@@ -529,8 +602,14 @@ impl Prototype {
                     );
                 }
             }
+            // An animation can shorten the content for a moment. Draw within its limit,
+            // but keep the stored offset for when it grows back.
+            let shown = self.scroll.iter().filter_map(|(id, offset)| {
+                let limit = targets::scroll_limit(&render.2, *render.2.by_node.get(id)?);
+                Some((id.clone(), std::array::from_fn(|axis| offset[axis].clamp(0., limit[axis]))))
+            }).collect();
             let lay = Arc::make_mut(&mut render.2);
-            offset(lay, &render.1, &self.scroll, 0, [0.0, 0.0]);
+            offset(lay, &render.1, &shown, 0, [0.0, 0.0]);
             lay.recompute_bounds(&render.1);
         }
         self.scenes.sync(&render, &self.current, &self.scene_ids, clock, &ed.images);
@@ -591,6 +670,7 @@ impl Prototype {
     }
 
     fn set(&mut self, id: NodeId, key: impl Into<String>, value: Option<String>) {
+        self.changed.insert(id.clone());
         self.attrs.entry(id).or_default().insert(key.into(), value);
     }
 
@@ -609,8 +689,8 @@ impl Prototype {
                     if name == "hidden" { self.leaving.remove(&id); }
                     self.set(id, name, value);
                 }
-                Change::Text { id, text } => { self.texts.insert(id, text); }
-                Change::Place { trigger, target } => if let Some(styles) = self.beside(&trigger, &target) { self.placed.insert(target, styles); },
+                Change::Text { id, text } => { self.changed.insert(id.clone()); self.texts.insert(id, text); }
+                Change::Place { trigger, target } => if let Some(styles) = self.beside(&trigger, &target) { self.changed.insert(target.clone()); self.placed.insert(target, styles); },
             }
         }
     }
@@ -722,32 +802,33 @@ impl Prototype {
         actions
     }
 
-    fn scroll_container(&mut self, at: &str, movement: [f32; 2]) -> bool {
-        let Some((doc, styled, layout)) = &self.basis else {
-            return false;
-        };
+    /// None means this axis belongs to the canvas. At the end of a scrollable
+    /// list keep consuming the wheel so momentum doesn't pull the frame away.
+    fn scroll_container(&mut self, at: &str, movement: [f32; 2]) -> Option<bool> {
+        let (doc, styled, layout) = self.basis.as_ref()?;
+        let mut consumed = None;
         for id in parent_chain(doc, Some(at), &self.current) {
             let Some(&index) = layout.by_node.get(&id) else {
                 continue;
             };
             let container = &layout.boxes[index];
             let style = &styled.nodes[container.styled].style;
-            let [_, _, w, h] = container.rect;
-            let extent = targets::content_extent(layout, index);
+            let limits = targets::scroll_limit(layout, index);
             let before = self.scroll.get(&id).copied().unwrap_or([0.0; 2]);
             let mut after = before;
             for (axis, overflow) in [style.overflow_x, style.overflow_y].into_iter().enumerate() {
                 if matches!(overflow, Overflow::Scroll) {
-                    after[axis] = (before[axis] + movement[axis])
-                        .clamp(0.0, (extent[axis] - [w, h][axis]).max(0.0));
+                    let limit = limits[axis];
+                    if limit > 0. && movement[axis] != 0. { consumed = Some(false); }
+                    after[axis] = (before[axis] + movement[axis]).clamp(0., limit);
                 }
             }
             if after != before {
                 self.scroll.insert(id, after);
-                return true;
+                return Some(true);
             }
         }
-        false
+        consumed
     }
 }
 
@@ -756,10 +837,19 @@ impl Editor {
         self.prototype = Some(play);
     }
 
+    fn invalidate_play(&mut self, play: &mut Prototype) {
+        // One input can refresh twice, such as when it navigates, and only the first be page-wide.
+        if !std::mem::take(&mut play.page_changed) && play.inline {
+            play.paint_gen = play.paint_gen.wrapping_add(1);
+        } else {
+            self.canvas_gen += 1;
+        }
+    }
+
     pub(crate) fn editing_camera(&self) -> Option<(PageId, [f32; 2], f32)> {
-        if let Some(play) = &self.prototype {
-            let (page, _, pan, zoom) = &play.original;
-            return play.original_fitted.then(|| (page.clone(), *pan, *zoom));
+        if let Some(play) = &self.prototype && !play.inline {
+            let origin = &play.original;
+            return origin.fitted.then(|| (origin.page.clone(), origin.pan, origin.zoom));
         }
         self.fitted.then(|| (self.page.clone(), self.pan, self.zoom))
     }
@@ -788,27 +878,82 @@ impl Editor {
         self.canvas_gen += 1;
     }
 
-    pub(crate) fn stop_prototype(&mut self) {
-        if let Some(play) = self.prototype.take() {
-            let (page, selection, pan, zoom) = play.original;
-            let page = page.filter(|id| self.doc.is_page_node(id));
-            if page != self.page {
-                self.set_play_page(page);
-            }
-            self.select(selection.filter(|id| self.doc.nodes.contains_key(id)));
-            self.set_camera(pan, zoom);
-            self.fitted = play.original_fitted;
-            self.canvas_gen += 1;
+    fn restore_canvas(&mut self, origin: &CanvasOrigin) {
+        let page = origin.page.clone().filter(|id| self.doc.is_page_node(id));
+        if page != self.page { self.set_play_page(page); }
+        if self.selected != origin.selection {
+            self.select(origin.selection.clone().filter(|id| self.doc.nodes.contains_key(id)));
         }
+        self.set_camera(origin.pan, origin.zoom);
+        self.fitted = origin.fitted;
+    }
+
+    pub(crate) fn stop_prototype(&mut self) {
+        self.finish_focus();
+        if let Some(play) = self.prototype.take() {
+            self.canvas_gen += 1;
+            if play.inline { return; }
+            self.restore_canvas(&play.original);
+        }
+    }
+
+    fn maximize_inline(&mut self, clock: f64) {
+        let Some(mut play) = self.prototype.take() else { return };
+        self.begin_focus(&play.current, true, clock);
+        play.original = CanvasOrigin::capture(self, Some(play.current.clone()));
+        play.inline = false;
+        play.hovered = None;
+        play.active = None;
+        play.refresh(self, clock);
+        self.hovered = None;
+        self.show_prototype(play);
+        self.fit_prototype();
+        self.canvas_gen += 1;
+    }
+
+    /// The frame can navigate, change devices or open a menu while maximized.
+    /// Restore the canvas the user came from while keeping live input values.
+    fn return_to_canvas(&mut self, clock: f64) {
+        let Some(mut play) = self.prototype.take() else { return };
+        if self.page == play.original.page {
+            self.begin_focus(&play.current, false, clock);
+        } else {
+            self.finish_focus();
+        }
+        self.restore_canvas(&play.original);
+        if let Some(frame) = play.original.inline_frame.take()
+            && self.layout.by_node.contains_key(&frame)
+        {
+            self.live_canvas = true;
+            play.inline = true;
+            play.camera = None;
+            play.hovered = None;
+            play.active = None;
+            play.basis = None;
+            if play.current != frame {
+                play.current = frame;
+                play.reset_frame(&self.doc, clock);
+            }
+            play.refresh(self, clock);
+            self.show_prototype(play);
+        }
+        self.canvas_gen += 1;
     }
 
     /// Plays `frame` in place of the current one, keeping where Play returns to on exit.
     pub(crate) fn switch_play_frame(&mut self, frame: NodeId, clock: f64) {
-        if self.prototype.as_ref().is_none_or(|play| play.current == frame) {
-            return;
+        if !self.presenting() || !self.layout.by_node.contains_key(&frame) { return; }
+        self.finish_focus();
+        let Some(mut play) = self.prototype.take() else { return };
+        if play.current != frame {
+            play.current = frame;
+            play.trail.clear();
+            play.reset_frame(&self.doc, clock);
+            play.refresh(self, clock);
+            self.canvas_gen += 1;
         }
-        self.stop_prototype();
-        self.start_prototype(frame, clock);
+        self.show_prototype(play);
+        self.fit_prototype();
     }
 
     pub(crate) fn fit_prototype(&mut self) {
@@ -840,7 +985,7 @@ impl Editor {
     fn play_hit(&self, play: &Prototype, point: [f32; 2]) -> Option<NodeId> {
         let (_, styled, layout) = play.render.as_ref()?;
         let index = *layout.by_node.get(&play.current)?;
-        Self::hit_layout(styled, layout, index, point, true)
+        self.hit_layout(styled, layout, index, point, true)
     }
 
     fn play_actions(
@@ -892,9 +1037,16 @@ impl Editor {
                     }
                     play.set(target, "class", Some(names.join(" ")));
                 }
-                Action::SetVariableMode { mode } => play.mode = Some(mode),
+                Action::SetVariableMode { mode } => {
+                    play.mode = Some(mode);
+                    // On an added page the mode is the page's, so it restyles every frame there.
+                    if let Some(page) = self.doc.nodes.get(&play.current).and_then(Node::parent_id) {
+                        play.changed.insert(page.to_owned());
+                    }
+                }
                 Action::PlayAnimation { target, name } => {
                     play.declarations.remove(&target);
+                    play.changed.insert(target.clone());
                     play.animation_names.insert(target, name);
                 }
                 Action::OpenUrl { url } if web_url(&url) => {
@@ -962,7 +1114,12 @@ impl Editor {
             (self.viewport[2] - w * self.zoom) * 0.5 - x * self.zoom,
             (self.viewport[3] - h * self.zoom) * 0.5 - y * self.zoom,
         ];
-        if same_page && matches!(transition, Transition::Slide | Transition::Push) {
+        if play.inline && same_page && clipped_rect([x, y, w, h], [
+            -self.pan[0] / self.zoom, -self.pan[1] / self.zoom,
+            self.viewport[2] / self.zoom, self.viewport[3] / self.zoom,
+        ]).is_some() {
+            play.camera = None;
+        } else if same_page && !self.agent_motion.reduced.get() && matches!(transition, Transition::Slide | Transition::Push) {
             play.camera = Some(Camera {
                 from: self.pan,
                 to: dest,
@@ -1023,8 +1180,8 @@ impl Editor {
                 true
             };
             if painted {
-                self.canvas_gen += 1;
-            } else {
+                self.invalidate_play(&mut play);
+            } else if !play.inline {
                 tx.live_only();
             }
         } else {
@@ -1063,8 +1220,8 @@ impl Editor {
         if drag.cancelled() {
             play.active = None;
             play.refresh(self, tx.clock());
+            self.invalidate_play(&mut play);
             self.show_prototype(play);
-            self.canvas_gen += 1;
             return;
         }
         let kind = if drag.phase == Phase::Down {
@@ -1096,7 +1253,7 @@ impl Editor {
                 if click.is_empty() {
                     if let Some(id) = hit.as_deref() {
                         self.activate_control(&mut play, id, tx);
-                        if !parent_chain(&self.doc, Some(id), &play.current)
+                        if !play.inline && !parent_chain(&self.doc, Some(id), &play.current)
                             .iter()
                             .any(|id| play.can_focus(&self.doc, id))
                         {
@@ -1111,8 +1268,8 @@ impl Editor {
         }
         self.play_actions(&mut play, actions, tx.clock(), Some(tx));
         play.refresh(self, tx.clock());
+        self.invalidate_play(&mut play);
         self.show_prototype(play);
-        self.canvas_gen += 1;
     }
 
     fn activate_control(&self, play: &mut Prototype, hit: &str, tx: &mut Tx) {
@@ -1162,20 +1319,20 @@ impl Editor {
         let hit = self.play_hit(&play, at);
         if hit.as_ref().is_some_and(|id| play.scenes.wheel(id, movement[1] * self.zoom)) {
             self.show_prototype(play);
-            return false; // Pixels wake the view, no new layout.
+            return true; // The scene consumed the wheel. Do not pan the canvas too.
         }
-        let changed = hit.is_some_and(|hit| play.scroll_container(&hit, movement));
-        if changed {
+        let scrolled = hit.and_then(|hit| play.scroll_container(&hit, movement));
+        if scrolled == Some(true) {
             play.sample(self, clock);
             let actions = play.visible_actions();
             if !actions.is_empty() {
                 self.play_actions(&mut play, actions, clock, None);
                 play.refresh(self, clock);
             }
-            self.canvas_gen += 1;
+            self.invalidate_play(&mut play);
         }
         self.show_prototype(play);
-        changed
+        scrolled.is_some()
     }
 
     pub(crate) fn prototype_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1184,7 +1341,7 @@ impl Editor {
         };
         if event.key == Key::Escape {
             self.prototype = Some(play);
-            self.stop_prototype();
+            self.return_to_canvas(tx.clock());
             return true;
         }
         if event.key == Key::Tab {
@@ -1259,8 +1416,8 @@ impl Editor {
             self.play_actions(&mut play, actions, tx.clock(), Some(tx));
         }
         play.refresh(self, tx.clock());
+        self.invalidate_play(&mut play);
         self.show_prototype(play);
-        self.canvas_gen += 1;
         true
     }
 
@@ -1268,7 +1425,9 @@ impl Editor {
         let Some(mut play) = self.prototype.take() else {
             return false;
         };
-        if frame_for(&self.doc, &play.current).as_deref() != Some(play.current.as_str()) {
+        if frame_for(&self.doc, &play.current).as_deref() != Some(play.current.as_str())
+            || (play.inline && !self.layout.by_node.contains_key(&play.current))
+        {
             self.prototype = Some(play);
             self.stop_prototype();
             return true;
@@ -1358,11 +1517,9 @@ impl Editor {
             }
         }
         if changed {
-            self.canvas_gen += 1;
-            self.show_prototype(play);
-        } else {
-            self.prototype = Some(play);
+            self.invalidate_play(&mut play);
         }
+        self.show_prototype(play);
         changed
     }
 }
@@ -1467,9 +1624,16 @@ impl App {
     pub(crate) fn toggle_play(&mut self, tx: &mut Tx) {
         if self.settings.is_some() { return; }
         let clock = tx.clock();
+        tx.wake_after(Duration::ZERO);
         self.with_editor(|ed, db| {
+            if ed.presenting() {
+                ed.return_to_canvas(clock);
+                tx.blur();
+                return;
+            }
             if ed.prototype.is_some() {
-                ed.stop_prototype();
+                ed.maximize_inline(clock);
+                tx.blur();
                 return;
             }
             if ed.play_frame().is_none() {
@@ -1478,7 +1642,9 @@ impl App {
             }
             ed.commit_canvas_text(db);
             if ed.canvas_text.is_none() && let Some(frame) = ed.play_frame() {
+                ed.begin_focus(&frame, true, clock);
                 ed.start_prototype(frame, clock);
+                tx.blur();
             }
         });
     }
@@ -1499,13 +1665,9 @@ pub(crate) fn play_bar(t: &crate::theme::Theme, ed: &Editor) -> rune::El {
     // The glass sits under each button (first child), so the button is its child.
     let glass_button = |b: El| chrome_glass(t, el().size(32.0, 32.0).radius(10.0).continuous_corners(), 10.0).child(b.size(32.0, 32.0).radius(10.0).continuous_corners());
     let exit = enter(glass_button(
-        icon_button(t, "prototype/stop", "close", tr!("Exit Play · Esc"))
-            .label(tr!("Exit Play"))
-            .on_press(|s: &mut App| {
-                if let Some(ed) = s.editor_mut() {
-                    ed.stop_prototype();
-                }
-            }),
+        icon_button(t, "prototype/stop", "arrows-collapse", tr!("Return to canvas · Esc"))
+            .label(tr!("Return to canvas"))
+            .on_press(App::toggle_play),
     ));
     // Leave the top left clear for the native window controls on Mac.
     let exit = if cfg!(target_os = "macos") {

@@ -6,6 +6,24 @@ use super::{Choice, option, place, sections};
 use crate::App;
 
 #[test]
+fn design_material_kit_previews_use_frost_when_window_blur_is_disabled() {
+    let doc = Document::empty("preview", "Preview", 0.);
+    let plan = doc.import_html("<div style='width:120px;height:60px;-sheet-material:vibrancy'></div>",
+        sheet_model::html::Target::Append { parent: None }).expect("material tile");
+    let doc = doc.apply(&sheet_model::Transaction::new("Preview", plan.operations)).expect("apply").document;
+    let images = sheet_render::Images::default();
+    let (styled, layout) = sheet_render::lay_out(&doc, &None, &images);
+    let preview = super::Preview { doc, styled, layout, bounds: [0., 0., 120., 60.], waits: false };
+    for allowed in [true, false] {
+        let view = rune::el().size(140., 80.).child(preview.paint(&images, 140., 80., allowed));
+        let mut rt = rune::Runtime::new(view, |view, _| view.clone(), (140., 80.), rune::Env::default());
+        if !allowed { rt.set_blur_policy(rune::BlurPolicy::Disabled); }
+        rt.frame(0.);
+        assert_eq!(rt.effect_slots().any(|slot| slot.data[0] == 28.), !allowed);
+    }
+}
+
+#[test]
 fn a_press_places_a_component_and_undo_takes_it_back() {
     let dir = tempfile::tempdir().expect("sandbox");
     let mut app = App::init_at(dir.path().join("test.db"), true);
@@ -105,7 +123,7 @@ fn play(item: &str, name: &str) -> rune::Runtime<App> {
     rt.on_key = Some(crate::on_key);
     rt.poll = Some(crate::poll);
     rt.frame(0.);
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     assert!(rt.state.editor().expect("editor").prototype.is_some(), "{item} can play");
     rt.frame(0.1);
     rt
@@ -284,7 +302,7 @@ fn a_dialog_in_an_artboard_opens_in_its_middle_over_the_rest() {
     let mut rt = rune::Runtime::new(app, crate::view, (1200., 800.), rune::Env::default());
     rt.poll = Some(crate::poll);
     rt.frame(0.);
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     rt.frame(0.1);
     // Both sit in the middle, so press the corner of the button the switch leaves clear.
     let trigger = find(&rt, |e| e.attributes.contains_key("aria-expanded")).remove(0);

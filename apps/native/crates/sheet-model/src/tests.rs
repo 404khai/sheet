@@ -21,6 +21,44 @@ pub(crate) fn seeded() -> Option<u64> {
 }
 
 #[test]
+fn react_keeps_static_checked_controls_interactive() {
+    let doc = Document::empty("d", "Controls", 0.);
+    let plan = doc.import_html("<div><input type='checkbox' checked><input type='radio' checked><input type='checkbox'></div>",
+        html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&Transaction::new("Controls", plan.operations)).expect("apply").document;
+    for lang in [code::Lang::Jsx, code::Lang::Tsx] {
+        let out = doc.to_react(None, code::Styling::Inline, lang).expect("React");
+        assert_eq!(out.matches(" defaultChecked").count(), 2, "{out}");
+        assert!(!out.contains(" checked"));
+    }
+    assert_eq!(doc.to_html().matches(" checked").count(), 2);
+    let plan = doc.import_component(&jsx::Import {
+        symbol: "Toggle".into(), code: "function Toggle() { return <input type='checkbox' defaultChecked />; }".into(),
+        ..Default::default()
+    }).expect("import React initial state");
+    let doc = doc.apply(&Transaction::new("Toggle", plan.operations)).expect("component").document;
+    let template = &doc.components[&plan.component_id].template_root_ids[0];
+    assert!(doc.element(template).expect("input").attributes.contains_key("checked"));
+}
+
+#[test]
+fn design_materials_round_trip_and_default_to_light() {
+    use crate::material::{Kind, Material};
+    for kind in Kind::ALL {
+        let light = Material { kind, dark: false };
+        let dark = Material { kind, dark: true };
+        assert_eq!(Material::parse(kind.name()), Some(light));
+        assert_eq!(Material::parse(&format!("  {}  LIGHT ", kind.name().to_ascii_uppercase())), Some(light));
+        assert_eq!(light.css(), kind.name());
+        assert_eq!(Material::parse(&dark.css()), Some(dark));
+        assert_ne!(light.tint(), dark.tint());
+    }
+    for invalid in ["", "none", "glass", "liquid-glass black", "vibrancy light dark", "none dark"] {
+        assert!(Material::parse(invalid).is_none());
+    }
+}
+
+#[test]
 fn operation_progress_counts_successes_without_exposing_partial_failures() {
     let doc = sample();
     let patch = |id: &str| Operation::NodePatch { id: id.into(), patch: NodePatch::Text { text: "changed".into() } };
@@ -39,6 +77,7 @@ fn operation_progress_counts_successes_without_exposing_partial_failures() {
 
 #[test]
 fn large_documents_round_trip_and_keep_the_node_ceiling_atomic() {
+    assert_eq!(MAX_NODES, 1_000_000);
     let mut doc = Document::empty("large", "Large", 1.0);
     let node = |index: usize| Node::Text(TextNode {
         id: format!("text-{index}"), parent_id: None, order: index as f64, text: "x".into(),
@@ -51,7 +90,7 @@ fn large_documents_round_trip_and_keep_the_node_ceiling_atomic() {
     let tx = Transaction::new("Last node", vec![Operation::NodeInsert { node: node(MAX_NODES - 1) }]);
     let applied = doc.apply(&tx).expect("insert at the raised ceiling");
     assert_eq!(applied.document.nodes.len(), MAX_NODES);
-    let reopened = Document::parse(&applied.document.to_json()).expect("reopen large document");
+    let reopened = Document::parse(applied.document.to_json()).expect("reopen large document");
     assert_eq!(reopened, applied.document);
     let too_many = Transaction::new("Over limit", vec![Operation::NodeInsert { node: node(MAX_NODES) }]);
     assert!(matches!(reopened.apply(&too_many), Err(ApplyError::TooManyNodes)));
@@ -60,7 +99,7 @@ fn large_documents_round_trip_and_keep_the_node_ceiling_atomic() {
     let mut over = reopened;
     let extra = node(MAX_NODES);
     over.nodes.insert(extra.id().into(), extra);
-    assert!(matches!(Document::parse(&over.to_json()), Err(ParseError::TooManyNodes { count }) if count == MAX_NODES + 1));
+    assert!(matches!(Document::parse(over.to_json()), Err(ParseError::TooManyNodes { count }) if count == MAX_NODES + 1));
 }
 
 fn sample() -> Document {
@@ -134,7 +173,7 @@ fn layer_visibility_and_locks_survive_undo_and_never_modify_authored_styles() {
     let jsx = |d: &Document| d.to_react(None, code::Styling::Inline, code::Lang::Jsx).expect("JSX");
     assert!(jsx(&doc).contains("<span"));
     assert!(!jsx(hidden).contains("<span"));
-    assert_eq!(Document::parse(&hidden.to_json()).expect("round trip"), *hidden);
+    assert_eq!(Document::parse(hidden.to_json()).expect("round trip"), *hidden);
     let removed = hidden.apply(&delete).expect("delete hidden");
     assert!(removed.document.metadata.layer_states.is_empty());
     assert_eq!(removed.document.apply(&removed.inverse).expect("restore").document, *hidden);
@@ -447,7 +486,7 @@ mod components {
         let applied = run(&doc, operations);
         assert_eq!(applied.document.components.len(), 257);
         assert_eq!(applied.document.instances.len(), 2_001);
-        let reopened = Document::parse(&applied.document.to_json()).expect("reopen library");
+        let reopened = Document::parse(applied.document.to_json()).expect("reopen library");
         assert_eq!(reopened, applied.document);
         assert_eq!(reopened.apply(&applied.inverse).expect("undo library").document, doc);
     }
@@ -588,7 +627,7 @@ mod components {
             let doc = button_with_props();
             let made = run(&doc, vec![create("i", &[("label", PropValue::Text("Buy".into())), ("size", PropValue::Text("lg".into()))])]);
             let doc = made.document;
-            assert_eq!(Document::parse(&doc.to_json()).expect("reload props"), doc);
+            assert_eq!(Document::parse(doc.to_json()).expect("reload props"), doc);
             let root = doc.element("i-root").expect("root");
             assert_eq!(root.attributes.get("data-size").map(String::as_str), Some("lg"));
             assert_eq!(root.attributes.get("data-loud").map(String::as_str), Some("false"));
@@ -779,7 +818,7 @@ mod linked {
         let jsx = win.to_react(None, Styling::Inline, Lang::Tsx).unwrap();
         assert!(jsx.contains("columns?: 2 | 3") && jsx.contains("<WindowControls platform={platform}") && jsx.contains("platform === \"Windows\""), "{jsx}");
         assert!(jsx.contains("Keep me") && jsx.contains("columns={3}"));
-        assert_eq!(Document::parse(&win.to_json()).unwrap(), *win);
+        assert_eq!(Document::parse(win.to_json()).unwrap(), *win);
         assert!(!win.to_json().contains("function AppWindow"));
         let repeated = win.import_component(&input).unwrap();
         assert_eq!(repeated.component_id, component);
@@ -1693,7 +1732,7 @@ fn element_depth_includes_existing_parents_and_moved_descendants() {
     let html = format!("{}x{}<aside><p/></aside>", "<div>".repeat(MAX_ELEMENT_DEPTH), "</div>".repeat(MAX_ELEMENT_DEPTH));
     let plan = blank.import_html(&html, html::Target::Append { parent: None }).expect("at limit");
     let doc = blank.apply(&Transaction::new("Import", plan.operations)).expect("at limit").document;
-    let doc = Document::parse(&doc.to_json()).expect("reopen at limit");
+    let doc = Document::parse(doc.to_json()).expect("reopen at limit");
     let chain = doc.descendants(&doc.index(), &plan.roots[0]);
     let last = &chain[MAX_ELEMENT_DEPTH - 2];
     let append = doc.import_html("<span/>", html::Target::Append { parent: Some(last) }).expect("plan");
@@ -1705,7 +1744,7 @@ fn element_depth_includes_existing_parents_and_moved_descendants() {
     assert!(matches!(doc.apply(&Transaction::new("Move", vec![moved])), Err(ApplyError::TooDeep)));
     let mut stored = doc;
     stored.nodes.get_mut(id).expect("aside").set_place(parent_id, 1.);
-    assert!(matches!(Document::parse(&stored.to_json()), Err(ParseError::TooDeep)));
+    assert!(matches!(Document::parse(stored.to_json()), Err(ParseError::TooDeep)));
 }
 
 #[test]
@@ -2325,7 +2364,7 @@ mod merges {
         let tops: BTreeSet<&String> = doc.nodes.iter().filter(|(_, node)| node.parent_id().is_none()).map(|(id, _)| id).collect();
         assert_eq!(roots, tops, "{}", doc.to_json());
         assert!(doc.instances.iter().all(|(id, inst)| *id == inst.id && doc.components.contains_key(&inst.component_id) && doc.nodes.contains_key(&inst.root_id)), "{}", doc.to_json());
-        let reopened = Document::parse(&doc.to_json()).expect("the merged document reopens");
+        let reopened = Document::parse(doc.to_json()).expect("the merged document reopens");
         let index = reopened.index();
         let reached: usize = index.roots.iter().map(|root| 1 + reopened.descendants(&index, root).len()).sum();
         assert_eq!(reached, reopened.node_count(), "every layer hangs off a root: {}", doc.to_json());
@@ -6115,7 +6154,7 @@ fn a_layer_added_inside_a_deleted_frame_follows_the_frame_out_of_the_merge() {
         assert!(merged.unresolved.is_empty(), "{:?}", merged.conflicts);
         assert_eq!(merged.document.nodes.keys().cloned().collect::<Vec<_>>(), vec!["a"]);
         assert_eq!(merged.document.roots, vec!["a"]);
-        assert_eq!(Document::parse(&merged.document.to_json()).expect("the merged document reopens").roots, vec!["a"]);
+        assert_eq!(Document::parse(merged.document.to_json()).expect("the merged document reopens").roots, vec!["a"]);
     }
 }
 
@@ -6189,7 +6228,7 @@ fn replaced(doc: &Document, id: &str, html: &str) -> (TransactionResult, crate::
     use crate::html::{CssScope, Target};
     let plan = doc.import_html_with_scope(html, Target::Replace { id }, CssScope::Local).expect("replacement");
     let done = doc.apply(&Transaction::new("Replace", plan.operations.clone())).expect("apply");
-    let reopened = Document::parse(&done.document.to_json()).expect("the document reopens");
+    let reopened = Document::parse(done.document.to_json()).expect("the document reopens");
     assert_eq!(reopened, done.document);
     assert!(!done.document.nodes.values().filter_map(Node::as_element).any(|e| e.attributes.contains_key("data-sheet-node")), "node ids stay out of the attributes");
     let undone = done.document.apply(&done.inverse).expect("undo");
@@ -6430,7 +6469,7 @@ fn a_merge_keeps_scoped_rules_a_duplicated_section_still_needs() {
         let marker = merged.document.element(&twin).expect("twin").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("marker").clone();
         let rules = scoped_rules(&merged.document, ".card");
         assert!(rules.len() == 2 && rules.iter().any(|r| r.contains(marker.as_str())), "{rules:?}");
-        assert_eq!(Document::parse(&merged.document.to_json()).expect("reopens"), merged.document);
+        assert_eq!(Document::parse(merged.document.to_json()).expect("reopens"), merged.document);
     }
     // A rule someone deleted while its layers were still there stays deleted.
     let (sheet, rule) = base.stylesheets.values().find_map(|s| Some((s.id.clone(), s.rules.keys().next()?.clone()))).expect("rule");
@@ -6701,7 +6740,7 @@ fn merge_keeps_scoped_rule_when_branch_adds_marker_via_instance_override() {
     assert!(merged.document.element("inst_badge_root").expect("inst").attributes.contains_key(marker.as_str()));
     let rules = scoped_rules(&merged.document, ".card");
     assert_eq!(rules.len(), 1, "scoped rule must survive when merged instance override carries {marker}");
-    assert_eq!(Document::parse(&merged.document.to_json()).expect("reopens"), merged.document);
+    assert_eq!(Document::parse(merged.document.to_json()).expect("reopens"), merged.document);
 }
 
 #[test]
@@ -7026,7 +7065,7 @@ fn phone_presets_have_stable_hardware_and_editable_chrome_only_on_the_frame() {
             .map(|(key, value)| (key.to_owned(), Some(value.to_owned()))).into();
         let patch = NodePatch::Element { tag: None, attributes, styles: Default::default() };
         let edited = doc.apply(&Transaction::new("Edit", vec![Operation::NodePatch { id: id.clone(), patch }])).unwrap();
-        let saved = Document::parse(&edited.document.to_json()).unwrap();
+        let saved = Document::parse(edited.document.to_json()).unwrap();
         assert_eq!(saved.nodes.len(), 1);
         assert_eq!(saved.element(&id).unwrap().styles, before.styles);
         assert_eq!(saved.to_html(), doc.to_html());
@@ -7235,7 +7274,7 @@ mod component_packs {
         let edited = first.document.apply(&Transaction::new("Rename", vec![Operation::ComponentRename {
             id: id.clone(), name: "My badge".into(),
         }])).unwrap().document;
-        let edited = Document::parse(&edited.to_json()).unwrap();
+        let edited = Document::parse(edited.to_json()).unwrap();
         let (same_id, mut ops) = snapshot.plan(&edited).unwrap();
         assert_eq!(same_id, id);
         assert!(ops.is_empty());
@@ -7478,7 +7517,7 @@ mod component_packs {
         let (id, mut ops) = snapshot.plan(&dest).unwrap();
         ops.push(insert(id, "placed", &[]));
         let placed = dest.apply(&Transaction::new("Place", ops)).unwrap().document;
-        let doc = Document::parse(&placed.to_json()).unwrap();
+        let doc = Document::parse(placed.to_json()).unwrap();
         let index = doc.index();
         let vars = doc.variables();
         let swatches = index.children("placed");
@@ -7559,7 +7598,7 @@ fn a_picked_rule_outlives_its_layers_and_a_picked_deletion_stays() {
                     let merged = merge(base, main, branch, &picks).expect("merge");
                     assert!(merged.unresolved.is_empty() && merged.conflicts == review.conflicts);
                     assert_eq!(padding(&merged.document).as_deref(), if pick == editor { Some("9px") } else { left }, "{pick:?} of {:?}", review.conflicts);
-                    assert_eq!(Document::parse(&merged.document.to_json()).expect("reopens"), merged.document);
+                    assert_eq!(Document::parse(merged.document.to_json()).expect("reopens"), merged.document);
                 }
             }
         }

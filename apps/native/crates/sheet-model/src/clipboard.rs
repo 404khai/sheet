@@ -302,10 +302,11 @@ pub(crate) fn insert(
         let users = doc.materialized_instances(&owner);
         if users.is_empty() { continue }
         let layers = Layers::capture(doc, &[root.into()]);
-        if doc.nodes.len() + layers.nodes.len() * users.len() > crate::MAX_NODES {
+        // Check the space per copy. The total can overflow usize in the web editor.
+        if layers.nodes.len() > crate::MAX_NODES.saturating_sub(doc.nodes.len()) / users.len() {
             return Err(ApplyError::TooManyNodes);
         }
-        if doc.instances.len() + layers.instances.len() * users.len() > MAX_INSTANCES {
+        if layers.instances.len() > MAX_INSTANCES.saturating_sub(doc.instances.len()) / users.len() {
             return Err(invalid("The design has too many instances"));
         }
         for user in users {

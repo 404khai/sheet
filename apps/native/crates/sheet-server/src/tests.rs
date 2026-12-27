@@ -666,6 +666,33 @@ fn dry_runs_check_freshness_without_claiming_ids_and_retries_compare_typed_bodie
 }
 
 #[test]
+fn design_materials_are_writable_and_inspectable_through_the_existing_mcp_tools() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "build".into(), kind: crate::AgentKind::Codex, name: "Builder".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &Default::default() };
+    let design = db.create("Materials").expect("design").id;
+    let tool = |name, mut args: Value| {
+        args["designId"] = json!(design);
+        ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0))
+    };
+    let written = tool("writeHtml", json!({"html":"<style>.glass{-sheet-material:liquid-glass}</style><nav class='glass' data-name='Toolbar'>Edit</nav>"}));
+    let bar = &written["namedIds"]["Toolbar"];
+    let inspect = || tool("getComputedStyles", json!({"nodeIds":[bar],"includeSources":true}))["nodes"][bar.as_str().expect("id")].clone();
+    assert_eq!(inspect()["effective"]["-sheet-material"], "liquid-glass");
+    assert_eq!(inspect()["effective"]["backdrop-filter"], "blur(6px) saturate(1.35)");
+    assert_eq!(inspect()["sources"]["-sheet-material"]["selector"], ".glass");
+    let patch = |id, rev, value: Value| tool("applyWebTransaction", json!({"expectedRevision":rev, "transaction":{
+        "id":id, "label":"Edit material", "operations":[{"type":"node.patch","id":bar,
+            "patch":{"kind":"element","styles":{"-sheet-material":value}}}]
+    }}));
+    let update = patch("dark", &written["revision"], json!("vibrancy-popover dark"));
+    assert_eq!(inspect()["effective"]["-sheet-material"], "vibrancy-popover dark");
+    assert_eq!(inspect()["effective"]["backdrop-filter"], "blur(22px) saturate(1.5)");
+    patch("reset", &update["revision"], Value::Null);
+    assert_eq!(inspect()["effective"]["-sheet-material"], "liquid-glass");
+}
+
+#[test]
 fn computed_styles_and_exports_distinguish_local_global_and_inherited_type() {
     let db = sheet_db::Db::in_memory().expect("db");
     let agent = crate::Agent { session: "read".into(), kind: crate::AgentKind::Codex, name: "Reader".into() };

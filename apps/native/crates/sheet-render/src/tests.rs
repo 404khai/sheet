@@ -83,7 +83,7 @@ fn frame_pipeline() {
         let start = Instant::now();
         let (styled, layout, mut lists) = lay_out_recorded(&doc, &None, images);
         let prepared = start.elapsed().as_micros();
-        let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images, scale: 2., skip: None };
+        let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images, scale: 2., skip: None };
         let view = paint.world_in(None, &|_| None, None, &mut lists, &|_, _, _, e| e);
         std::hint::black_box(&view);
         let elapsed = start.elapsed().as_micros();
@@ -124,7 +124,7 @@ fn recorded_frames_match_one_cascade_layout_and_paint_in_z_order() {
         assert_eq!((a.styled, a.rect, &a.children, &a.content), (b.styled, b.rect, &b.children, &b.content));
         assert_eq!((a.hit_bounds, a.paint_bounds), (b.hit_bounds, b.paint_bounds));
     }
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, scale: 1.75, skip: None, media: &NoMedia, images: no_images() };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, scale: 1.75, skip: None, media: &NoMedia, images: no_images() };
     assert_eq!(paint.roots()[0], layout.by_node[roots.last().expect("last")]);
     for &root in paint.roots().iter() {
         let sequence = std::cell::RefCell::new(Vec::new());
@@ -153,7 +153,7 @@ fn recorded_paint_follows_descendant_changes_with_unchanged_synthetic_roots() {
         lists
     };
     let draw = |styled: &StyledTree, layout: &Layout, mut lists: DisplayLists| {
-        let paint = Paint { doc: &doc, styled, layout, scale: 1., media: &NoMedia, images: no_images(), skip: None };
+        let paint = Paint { blur_allowed: true, doc: &doc, styled, layout, scale: 1., media: &NoMedia, images: no_images(), skip: None };
         let direct = paint.boxed_with(root, [0.; 2], &|_| None, &|_, _, _, e| e).expect("direct");
         let replay = lists.paint(&paint, root, [0.; 2], &|_| None, &|_, _, _, e| e).expect("replay");
         assert_eq!(replay.children[0].vis.fill, direct.children[0].vis.fill);
@@ -179,7 +179,7 @@ fn recording_culls_only_paint_and_replays_after_the_view_moves() {
     let doc = multi_frame("", "");
     let bounds = [1., 1., 50., 50.];
     let (styled, layout, mut lists) = lay_out_visible(&doc, &None, no_images(), Some(bounds));
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1. };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1. };
     let roots = paint.roots();
     assert_eq!(roots.len(), 12);
     let visible = roots.iter().filter(|&&r| !paint.clipped_outside(r, bounds)).count();
@@ -328,7 +328,7 @@ fn foreground_blur_cache_requires_children_to_fit_the_group() {
         let images = no_images();
         let (styled, layout) = lay_out(&doc, &None, images);
         let frames = Frames::default();
-        let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
+        let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
         let root = layout.boxes[0].children[0];
         let mut deepest = root;
         while let Some(&child) = layout.boxes[deepest].children.first() { deepest = child; }
@@ -363,6 +363,391 @@ fn box_pixels_draws_only_the_requested_box_at_its_own_origin() {
     let rgba = raster.rgba();
     assert!(near(&image::Rgba(rgba[..4].try_into().unwrap()), [255, 0, 0]));
     assert!(rgba[3].abs_diff(128) <= 1);
+}
+
+#[test]
+fn design_materials_sample_the_artwork_but_leave_corners_and_content_sharp() {
+    let shot = |css: &str| capture_or_skip(material_frame(css), &opts(None, 1.));
+    let Some(capture) = shot("-sheet-material:vibrancy-sidebar") else { return };
+    let light = decode(&capture);
+    assert_eq!(light.dimensions(), (168, 112));
+    assert!(near(light.get_pixel(17, 17), [16, 32, 96]), "the rounded corner still shows the stage");
+    for x in [76, 91] {
+        assert!(near(light.get_pixel(x, 50), [0, 255, 0]), "a child is never blurred into its backdrop");
+    }
+    let Some(dark) = shot("-sheet-material:vibrancy-sidebar dark") else { return };
+    let dark = decode(&dark);
+    assert!(light.get_pixel(55, 55)[0].saturating_sub(dark.get_pixel(55, 55)[0]) > 30);
+    if !capture.gpu_limited {
+        // The red and blue halves meet under the pane. A solid tint would retain
+        // their hard seam, a background blur softens it in both directions.
+        let a = light.get_pixel(83, 36);
+        let b = light.get_pixel(84, 36);
+        assert!(a[0].abs_diff(b[0]) < 12 && a[2].abs_diff(b[2]) < 12, "{a:?} {b:?}");
+        assert!(light.get_pixel(50, 56)[0] < light.get_pixel(118, 56)[0]);
+    }
+}
+
+fn material_frame(css: &str) -> Document {
+    let markup = format!("<main style='position:relative;width:168px;height:112px;background:#102060'>\
+        <div style='position:absolute;left:84px;top:0;width:84px;height:112px;background:#ec3020'></div>\
+        <div style='position:absolute;left:23px;top:0;width:4px;height:112px;background:white'></div>\
+        <aside style='position:absolute;left:16px;top:16px;width:136px;height:80px;border-radius:24px;{css}'>\
+        <div style='position:absolute;left:60px;top:28px;width:16px;height:16px;background:#0f0'></div></aside></main>");
+    let empty = Document::empty("material", "Material", 0.);
+    let plan = empty.import_html(&markup, sheet_model::html::Target::Append { parent: None }).expect("import");
+    empty.apply(&sheet_model::Transaction::new("Material", plan.operations)).expect("apply").document
+}
+
+#[test]
+fn design_materials_svg_reports_which_backdrop_effect_was_omitted() {
+    for (css, expected) in [
+        ("backdrop-filter:blur(4px)", "Backdrop blur was left out"),
+        ("backdrop-filter:brightness(.5)", "Backdrop color filters were left out"),
+        ("-sheet-material:liquid-glass", "Native materials retain their tint"),
+    ] {
+        let export = crate::vector::svg(Arc::new(material_frame(css)), &opts(None, 1.)).expect("SVG");
+        assert!(export.notes.iter().any(|n| n.starts_with(expected)), "{css}: {:?}", export.notes);
+    }
+}
+
+#[test]
+fn design_materials_shaders_validate_as_webgpu_wgsl() {
+    for source in [
+        crate::glass::shader_source(false),
+        crate::glass::shader_source(true),
+        format!("{}{}", rune::ELEMENT_SHADER_PRELUDE_WGSL, crate::paint::effect::SUBTREE),
+    ] {
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module).expect("WebGPU filter shader");
+    }
+}
+
+#[test]
+fn design_materials_color_only_backdrops_keep_sharp_edges_and_foreground() {
+    for scale in [1, 2] {
+        let doc = material_frame("backdrop-filter:brightness(.5)");
+        let Some(shot) = capture_or_skip(doc, &opts(None, scale as f32)) else { return };
+        if shot.gpu_limited { return; }
+        let image = decode(&shot);
+        for (x, y, expected) in [(17, 17, [16, 32, 96]), (83, 36, [8, 16, 48]), (84, 36, [118, 24, 16]), (80, 50, [0, 255, 0])] {
+            let pixel = image.get_pixel(x * scale, y * scale);
+            assert!(near(pixel, expected), "{scale}x ({x}, {y}): {pixel:?}");
+        }
+    }
+}
+
+#[test]
+fn design_materials_composite_color_runs_at_element_opacity_once() {
+    let doc = Document::empty("translucent", "Tint", 0.);
+    let html = "<main style='position:relative;width:160px;height:60px;background:#ccc'>\
+        <div style='position:absolute;left:8px;top:8px;width:40px;height:40px;opacity:.5;backdrop-filter:brightness(.5) brightness(.5)'></div>\
+        <div style='position:absolute;left:56px;top:8px;width:40px;height:40px;opacity:.5;backdrop-filter:brightness(2) brightness(.5)'></div>\
+        <div style='position:absolute;left:104px;top:8px;width:40px;height:40px;opacity:.5;backdrop-filter:brightness(2) invert(1) brightness(.5)'></div></main>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Tint", plan.operations)).expect("apply").document;
+    let Some(shot) = capture_or_skip(doc, &opts(None, 1.)) else { return };
+    if shot.gpu_limited { return; }
+    let image = decode(&shot);
+    // At 50% opacity, mix the original 204 with 51, 127.5 (clamped before
+    // the second brightness), or 0 (invert the clamped white).
+    for (x, expected) in [(28, 128), (76, 166), (124, 102)] {
+        let pixel = image.get_pixel(x, 28);
+        assert!(near(pixel, [expected; 3]), "x={x}: {pixel:?}");
+    }
+}
+
+#[test]
+fn design_materials_filter_the_original_backdrop_before_applying_element_opacity() {
+    // On flat #ccc (204), each blur leaves the input unchanged. The two
+    // brightness steps give 51, or 127.5 after clamping an initial doubling.
+    let cases = [
+        ("brightness(.5) blur(4px) brightness(.5)", 128),
+        ("brightness(2) blur(4px) brightness(.5)", 166),
+        ("brightness(2) blur(4px) invert(1) brightness(.5)", 102),
+        ("blur(3px) brightness(.5) blur(2px) brightness(.5)", 128),
+        ("blur(4px) brightness(2) brightness(.5)", 166),
+    ];
+    let mut html = String::from("<main style='position:relative;width:500px;height:100px;background:#ccc'>");
+    for (i, (filter, _)) in cases.iter().enumerate() {
+        html.push_str(&format!("<div style='position:absolute;left:{}px;top:8px;width:84px;height:84px;opacity:.5;backdrop-filter:{filter}'></div>", 100 * i + 8));
+    }
+    html.push_str("</main>");
+    let doc = Document::empty("opacity", "Opacity", 0.);
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Filters", plan.operations)).expect("apply").document;
+    for scale in [1, 2] {
+        let Some(shot) = capture_or_skip(doc.clone(), &opts(None, scale as f32)) else { return };
+        if shot.gpu_limited { return eprintln!("skipping mixed backdrop filters on the CPU renderer"); }
+        let image = decode(&shot);
+        for (i, (filter, expected)) in cases.iter().enumerate() {
+            let pixel = image.get_pixel((100 * i as u32 + 50) * scale, 50 * scale);
+            assert!(near(pixel, [*expected; 3]), "{filter} at {scale}×: {pixel:?}, expected {expected}");
+        }
+    }
+}
+
+#[test]
+fn design_materials_filter_neighbors_outside_the_box_without_painting_over_them() {
+    let doc = Document::empty("edge", "Backdrop edge", 0.);
+    let html = "<main style='position:relative;width:200px;height:110px;background:#c0c0c0'>\
+        <div style='position:absolute;width:72px;height:110px;left:0;top:0;background:#404040'></div>\
+        <div style='position:absolute;left:72px;top:12px;width:100px;height:82px;opacity:.5;\
+            backdrop-filter:brightness(2) blur(4px) brightness(.5)'>\
+            <div style='position:absolute;left:48px;top:20px;width:20px;height:20px;background:lime'></div>\
+            <div style='position:absolute;left:72px;top:20px;width:20px;height:20px;background:#00ff0080'></div>\
+        </div></main>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Filter", plan.operations)).expect("apply").document;
+    for scale in [1, 2] {
+        let Some(shot) = capture_or_skip(doc.clone(), &opts(None, scale as f32)) else { return };
+        if shot.gpu_limited { return eprintln!("skipping layered filters on the CPU renderer"); }
+        let image = decode(&shot);
+        assert!(near(image.get_pixel(72 * scale - 1, 50 * scale), [64; 3]));
+        assert!(near(image.get_pixel(173 * scale, 50 * scale), [192; 3]));
+        let sigma = (4 * scale) as f64;
+        // Evaluate the step edge independently. Its left half doubles to
+        // 128, the right half clamps to 255 before Gaussian filtering.
+        for offset in [0, 1, 4, 8, 24] {
+            let (mut value, mut total) = (0., 0.);
+            for dx in -32..=32 {
+                let weight = (-0.5 * (dx as f64 / sigma).powi(2)).exp();
+                value += weight * if dx + offset * (scale as i32) < 0 { 128. } else { 255. };
+                total += weight;
+            }
+            let expected = (0.5 * 192. + 0.25 * value / total).round() as u8;
+            let pixel = image.get_pixel((72 + offset as u32) * scale, 50 * scale);
+            assert!(pixel.0[..3].iter().all(|c| c.abs_diff(expected) <= 3), "{scale}x offset={offset}: {pixel:?}, expected {expected}");
+        }
+        let child = image.get_pixel(130 * scale, 42 * scale);
+        assert!(near(child, [96, 224, 96]), "opaque foreground fades once with the box: {child:?}");
+        let translucent = image.get_pixel(154 * scale, 42 * scale);
+        assert!(near(translucent, [128, 192, 128]), "translucent foreground fades once: {translucent:?}");
+    }
+}
+
+#[test]
+fn design_materials_fade_the_finished_surface_and_children_together() {
+    let shot = |css: &str| capture_or_skip(material_frame(css), &opts(None, 1.));
+    let Some(clear) = shot("opacity:0") else { return };
+    if clear.gpu_limited { return eprintln!("skipping material opacity: CPU-only capture"); }
+    let clear = decode(&clear);
+    for kind in ["vibrancy-sidebar", "liquid-glass-clear"] {
+        let css = format!("-sheet-material:{kind};backdrop-filter:brightness(.5) blur(4px) brightness(.5) saturate(1)");
+        let full = decode(&shot(&css).expect("opaque panel"));
+        let half = decode(&shot(&format!("{css};opacity:.5")).expect("half-opacity panel"));
+        for (x, y) in [(50, 36), (118, 36), (76, 50), (86, 50), (84, 36), (20, 50)] {
+            let shown = full.get_pixel(x, y);
+            let original = clear.get_pixel(x, y);
+            let expected = std::array::from_fn(|i| ((shown[i] as u16 + original[i] as u16) / 2) as u8);
+            let pixel = half.get_pixel(x, y);
+            assert!(near(pixel, expected), "{kind} ({x},{y}) got {pixel:?}, expected {expected:?}");
+        }
+    }
+}
+
+#[test]
+fn design_materials_blend_a_mixed_chain_in_premultiplied_space() {
+    let doc = Document::empty("alpha", "Alpha", 0.);
+    let html = "<main style='position:relative;width:120px;height:60px;background:#a0402080'>\
+        <div style='position:absolute;inset:10px;opacity:.5;backdrop-filter:opacity(.5) brightness(.5) blur(2px) brightness(.5)'></div></main>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let root = plan.roots[0].clone();
+    let doc = doc.apply(&sheet_model::Transaction::new("Filter", plan.operations)).expect("apply").document;
+    let Some(shot) = capture_or_skip(doc, &opts(Some(&root), 1.)) else { return };
+    if shot.gpu_limited { return eprintln!("skipping translucent backdrop on the CPU renderer"); }
+    let image = decode(&shot);
+    let p = image.get_pixel(60, 30);
+    assert!(near(p, [120, 48, 24]) && p[3].abs_diff(96) <= 1, "{p:?}");
+}
+
+#[test]
+fn design_materials_keep_intermediate_clamps_in_long_color_runs() {
+    let doc = Document::empty("translucent", "Tint", 0.);
+    let html = format!("<main style='position:relative;width:80px;height:60px;background:#ccc'>\
+        <div style='position:absolute;inset:8px;opacity:.5;backdrop-filter:{}brightness(.25)'></div></main>",
+        "brightness(2) ".repeat(70));
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Tint", plan.operations)).expect("apply").document;
+    let Some(shot) = capture_or_skip(doc, &opts(None, 1.)) else { return };
+    if shot.gpu_limited { return; }
+    // Every doubling clamps to white. The final quarter brightness gives 64,
+    // mixed once at 50% opacity with the original 204.
+    let image = decode(&shot);
+    let pixel = image.get_pixel(40, 30);
+    assert!(near(pixel, [134; 3]), "{pixel:?}");
+}
+
+#[test]
+fn design_materials_filter_straight_color_and_alpha_once_in_layer_exports() {
+    let doc = Document::empty("translucent", "Tint", 0.);
+    let html = "<main style='position:relative;width:120px;height:60px;background:#a0402080'>\
+        <div style='position:absolute;inset:10px;backdrop-filter:brightness(.5) opacity(.5)'></div></main>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let root = plan.roots[0].clone();
+    let doc = doc.apply(&sheet_model::Transaction::new("Tint", plan.operations)).expect("apply").document;
+    let Some(shot) = capture_or_skip(doc, &opts(Some(&root), 1.)) else { return };
+    if shot.gpu_limited { return; }
+    let image = decode(&shot);
+    let original = image.get_pixel(4, 4);
+    assert!(near(original, [160, 64, 32]) && original[3].abs_diff(128) <= 1, "{original:?}");
+    let filtered = image.get_pixel(60, 30);
+    assert!(near(filtered, [80, 32, 16]) && filtered[3].abs_diff(64) <= 1, "{filtered:?}");
+}
+
+#[test]
+fn design_materials_apply_brightness_under_a_zero_blur_lens() {
+    let panel = "-sheet-material:liquid-glass-clear;backdrop-filter:blur(0px)";
+    let Some(light) = capture_or_skip(material_frame(panel), &opts(None, 1.)) else { return };
+    let Some(dark) = capture_or_skip(material_frame(&format!("{panel} brightness(.5)")), &opts(None, 1.)) else { return };
+    if light.gpu_limited || dark.gpu_limited { return; }
+    let (light, dark) = (decode(&light), decode(&dark));
+    let red = |pane: &image::RgbaImage, x| i32::from(pane.get_pixel(x, 36)[0]);
+    assert!(red(&light, 84) > red(&dark, 84) + 60);
+    assert!(red(&dark, 84) > red(&dark, 83) + 70);
+    assert!(near(dark.get_pixel(80, 50), [0, 255, 0]));
+    assert!(near(dark.get_pixel(17, 17), [16, 32, 96]));
+}
+
+#[test]
+fn design_materials_clamp_brightness_before_an_authored_later_blur() {
+    let panel = |filter| material_frame(&format!("-sheet-material:vibrancy;backdrop-filter:{filter} saturate(1)"));
+    let Some(first) = capture_or_skip(panel("brightness(2) blur(4px)"), &opts(None, 1.)) else { return };
+    let Some(last) = capture_or_skip(panel("blur(4px) brightness(2)"), &opts(None, 1.)) else { return };
+    if first.gpu_limited || last.gpu_limited { return; }
+    let red = |c: &Captured| i32::from(decode(c).get_pixel(83, 36)[0]);
+    let (first, last) = (red(&first), red(&last));
+    assert!(last > first + 30, "brightness before blur: {first}, after blur: {last}");
+}
+
+#[test]
+fn design_materials_refract_a_stripe_inside_the_glass_only() {
+    let doc = material_frame("-sheet-material:liquid-glass-clear;backdrop-filter:blur(0px)");
+    let Some(shot) = capture_or_skip(doc, &opts(None, 1.)) else { return };
+    let image = decode(&shot);
+    assert!(near(image.get_pixel(25, 8), [255, 255, 255]));
+    assert!(near(image.get_pixel(17, 17), [16, 32, 96]));
+    assert!(near(image.get_pixel(76, 50), [0, 255, 0]));
+    if shot.gpu_limited { return; }
+    // At the left bevel the lens samples further into the box. Find the
+    // refracted white stripe well away from the single-pixel specular edge.
+    let stripe = (19..23).map(|x| image.get_pixel(x, 56)[1]).max().expect("stripe");
+    assert!(stripe > 148, "the glass must displace the stripe, brightest green was {stripe}");
+    assert!(image.get_pixel(20, 8)[1] < 48);
+}
+
+#[test]
+fn design_materials_keep_an_isolated_glass_export_transparent_at_retina_scale() {
+    let doc = Document::empty("glass", "Toolbar", 0.);
+    let html = "<aside style='position:relative;width:136px;height:80px;border-radius:24px;-sheet-material:liquid-glass'>\
+        <div style='position:absolute;left:60px;top:28px;width:16px;height:16px;background:#0f0'></div></aside>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let pane = plan.roots[0].clone();
+    let doc = doc.apply(&sheet_model::Transaction::new("Toolbar", plan.operations)).expect("apply").document;
+    let Some(shot) = capture_or_skip(doc, &opts(Some(&pane), 2.)) else { return };
+    let image = decode(&shot);
+    assert_eq!(image.dimensions(), (272, 160));
+    assert_eq!(image.get_pixel(2, 2)[3], 0);
+    let tint = image.get_pixel(70, 80);
+    assert!(near(tint, [255, 255, 255]) && tint[3].abs_diff(58) < 3, "{tint:?}");
+    assert_eq!(image.get_pixel(128, 64).0, [0, 255, 0, 255]);
+}
+
+#[test]
+fn design_materials_frost_on_a_gpu_with_automatic_blur_disabled() {
+    check_material_frost(false);
+}
+
+#[test]
+fn design_materials_frost_without_storage_buffers() {
+    check_material_frost(true);
+}
+
+fn check_material_frost(without_storage: bool) {
+    struct WebGlLimits;
+    impl<S: 'static> rune::compose::Compositor<S> for WebGlLimits {
+        fn animating(&self) -> bool { false }
+        fn render(&mut self, frame: &mut rune::compose::Frame<'_, S>) {
+            let limits = rune::wgpu::Limits::downlevel_webgl2_defaults();
+            assert_eq!(limits.max_storage_buffers_per_shader_stage, 0);
+            assert!(rune_fx::fx_support(&limits).is_err());
+            crate::glass::GlassCompositor::default().render_with_limits(frame, &limits);
+        }
+    }
+    let gpu = match capture::gpu() {
+        Ok(gpu) => gpu,
+        Err(e) if std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() => return eprintln!("skipping material frost: no GPU ({e})"),
+        Err(e) => panic!("gpu: {e}"),
+    };
+    if sheet_shaders::gpu::is_warp(&gpu) { return eprintln!("skipping material frost: captures on WARP use CPU painting"); }
+    let panel_with = |css: &str| {
+        let doc = material_frame(css);
+        let (styled, layout) = lay_out(&doc, &None, no_images());
+        let paint = Paint { blur_allowed: false, doc: &doc, styled: &styled, layout: &layout,
+            media: &NoMedia, images: no_images(), skip: None, scale: 1. };
+        let root = layout.boxes[0].children[0];
+        let [x, y, w, h] = layout.boxes[root].rect;
+        let view = rune::el().size(w, h).child(paint.boxed(root, [x, y], &|_| None).expect("frame"));
+        let mut rt = rune::Runtime::new(view, |view, _| view.clone(), (168., 112.), rune::Env::new(false, 1.));
+        rt.set_blur_policy(rune::BlurPolicy::Disabled);
+        let pixels = if without_storage {
+            capture::draw_gpu_pixels_with(&gpu, 168, 112, &mut rt, WebGlLimits)
+        } else {
+            capture::draw_gpu_pixels(&gpu, 168, 112, &mut rt)
+        }.expect("GPU frost");
+        image::RgbaImage::from_raw(168, 112, pixels).expect("an RGBA frame")
+    };
+    let draw = |filter: &str| panel_with(&format!("-sheet-material:vibrancy-sidebar;backdrop-filter:blur(36px) {filter}"));
+    let pane = draw("saturate(1.8)");
+    let almost = draw("saturate(1.79)");
+    let gray = draw("saturate(0)");
+    let mut difference = 0;
+    for x in 44..124 {
+        let a = pane.get_pixel(x, 36);
+        let b = almost.get_pixel(x, 36);
+        let c = gray.get_pixel(x, 36);
+        for i in 0..3 {
+            assert!(a[i].abs_diff(b[i]) <= 3, "saturation jumped at x={x}: {a:?} {b:?}");
+            difference = difference.max(a[i].abs_diff(c[i]));
+        }
+    }
+    assert!(difference > 15, "saturation must affect the blurred artwork");
+    assert!(near(pane.get_pixel(17, 17), [16, 32, 96]), "{:?}", pane.get_pixel(17, 17));
+    assert!(near(pane.get_pixel(76, 50), [0, 255, 0]));
+    let red = |x| pane.get_pixel(x, 36)[0];
+    assert!(red(83).abs_diff(red(84)) < 12, "the GPU should soften the seam: {} to {}", red(83), red(84));
+    assert!(red(50) < red(118), "the panel should pick up the artwork");
+    // The identity saturation produces no color slot. Frost must still run
+    // on its own and respect different corner radii.
+    let panel = draw("saturate(1);border-radius:24px 0 0 24px");
+    assert!(panel.get_pixel(83, 36)[0].abs_diff(panel.get_pixel(84, 36)[0]) < 12);
+    assert!(near(panel.get_pixel(17, 17), [16, 32, 96]));
+    assert!(!near(panel.get_pixel(150, 17), [236, 48, 32]));
+
+    // Cross both sides of the WebGL uniform limit and then overflow twice.
+    // Every channel saturates before the last multiplication by .25. The
+    // result (64) is then mixed once with the blue or red backdrop.
+    for n in [337, 339, 680] {
+        let panel = panel_with(&format!("opacity:.5;backdrop-filter:{}brightness(.25)", "brightness(2) ".repeat(n)));
+        for (x, expected) in [(50, [40, 48, 80]), (118, [150, 56, 48])] {
+            let pixel = panel.get_pixel(x, 36);
+            assert!(near(pixel, expected), "{n} doublings, without_storage={without_storage}: {pixel:?}");
+        }
+    }
+}
+
+#[test]
+fn design_materials_retain_a_translucent_tint_and_content_in_software() {
+    let doc = material_frame("background:white;-sheet-material:liquid-glass");
+    let scene = capture::scene(Arc::new(doc), &opts(None, 1.), true).expect("scene");
+    let (shot, ()) = capture::draw_with(Err(CaptureError::Gpu("no adapter".into())), scene, 1., ImageFormat::Png, false, |_, _| ())
+        .expect("software fallback");
+    assert!(shot.approximate, "missing refraction should be reported");
+    let image = decode(&shot);
+    assert!(near(image.get_pixel(76, 50), [0, 255, 0]));
+    let under = image.get_pixel(50, 55);
+    assert!(under[0] > 45 && under[0] < 240 && under[2] > under[0], "{under:?}");
 }
 
 #[test]
@@ -1032,6 +1417,26 @@ fn assert_inked(page: &image::RgbaImage, ink: [u8; 3], case: &str, past: impl Fn
 }
 
 #[test]
+fn svg_paths_share_gradient_stops_and_leave_cycles_to_the_fallback() {
+    let base = Document::empty("g", "Gradients", 0.);
+    let html = "<svg width='30' height='10'><defs>\
+        <linearGradient id='copy' href='#other'/><radialGradient id='other' href='#original'/>\
+        <linearGradient id='original'><stop stop-color='#f00' stop-opacity='50%'/><stop stop-color='#00f'/></linearGradient>\
+        <linearGradient id='a' href='#b'/><linearGradient id='b' href='#a'/></defs>\
+        <rect width='10' height='10' fill='url(#copy)'/><rect x='10' width='10' height='10' fill='url(#other)'/>\
+        <rect x='20' width='10' height='10' fill='url(#a) #0f0'/></svg>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = base.apply(&sheet_model::Transaction::new("SVG", plan.operations)).expect("insert").document;
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let at = layout.boxes.iter().find(|b| b.content == sheet_layout::Content::Svg).expect("SVG");
+    let mut fills = Vec::new();
+    crate::paint::svg_paths(&styled, at.styled, &mut |path| fills.push(path.fill));
+    let purple = Some(sheet_css::Rgba { r: 0.5, g: 0., b: 0.5, a: 0.75 });
+    let green = Some(sheet_css::Rgba { r: 0., g: 1., b: 0., a: 1. });
+    assert_eq!(fills, [purple, purple, green]);
+}
+
+#[test]
 fn svg_stops_joins_and_steady_lines_follow_css() {
     let stops = "<defs><linearGradient id='own'><stop style='stop-color:#f00;stop-opacity:.5'/></linearGradient>\
         <linearGradient id='rule'><stop class='cool'/></linearGradient>\
@@ -1571,7 +1976,7 @@ fn zoomed_out_rows_keep_controls_and_a_hint_of_their_text() {
     let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
     let doc = doc.apply(&sheet_model::Transaction::new("Rows", plan.operations)).expect("insert").document;
     let (styled, layout) = lay_out(&doc, &None, no_images());
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
     let frame = paint.boxed_lod(paint.roots()[0], [0., 0.], 0.12, &|_| None, &|_, _, _, e| e).expect("preview");
     let mut rt = rune::Runtime::new(frame, |el, _| el.clone(), (900., 600.), rune::Env::default());
     rt.frame(0.);
@@ -1595,7 +2000,7 @@ fn lod_paint_prunes_subpixel_text_and_keeps_frame_structure() {
     let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
     let doc = doc.apply(&sheet_model::Transaction::new("seed", plan.operations)).unwrap().document;
     let (styled, layout) = lay_out(&doc, &None, no_images());
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
     let root = paint.roots()[0];
 
     let full = paint.boxed_with(root, [0.0, 0.0], &|_| None, &|_, _, _, e| e).expect("full");
@@ -1612,6 +2017,13 @@ fn lod_paint_prunes_subpixel_text_and_keeps_frame_structure() {
     assert!(lod_els.iter().any(|e| e.text.as_deref() == Some("Hero")), "large 48px display text stays visible at 0.12 LOD");
     assert!(!lod_els.iter().any(|e| e.text.as_deref() == Some("Card heading")), "sub-pixel 14px text is pruned at 0.12 LOD");
     assert!(!lod_els.iter().any(|e| e.text.as_deref() == Some("Body copy")), "sub-pixel 11px text is pruned at 0.12 LOD");
+
+    let tier = canvas_lod(0.093, 500).expect("overview");
+    let overview = paint.boxed_lod(root, [0.; 2], tier, &|_| None, &|_, _, _, e| e).expect("overview frame");
+    let mut rt = rune::Runtime::new(overview, |el, _| el.clone(), (400., 320.), rune::Env::default());
+    rt.frame(0.);
+    assert!(rt.elements().len() < lod_els.len(), "skip tiny text hints in the full-page overview");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Hero")));
 }
 
 #[test]
@@ -1783,7 +2195,7 @@ fn background_tiles(extra: &str, images: &Images) -> Vec<[f32; 4]> {
     let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
     let doc = doc.apply(&sheet_model::Transaction::new("seed", plan.operations)).expect("insert").document;
     let (styled, layout) = lay_out(&doc, &None, no_images());
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images, skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images, skip: None, scale: 1.0 };
     let root = paint.roots()[0];
     let box_el = paint.boxed_with(root, [0.0, 0.0], &|_| None, &|_, _, _, e| e).expect("painted box");
     let layer = box_el.children.first().expect("a background layer");
@@ -2353,7 +2765,7 @@ fn a_line_limit_keeps_blank_lines_taller_lines_and_the_whole_text_for_screen_rea
     let (.., [_, _, _, two]) = lay("", "<span style='font-size:60px'>Tall</span><br>b<br>c");
     assert_eq!(two, 95.0, "a 75px line and a 20px one");
     let (doc, styled, layout, run, _) = lay("width:120px", "One two three four internationalization and more");
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
     let painted = paint.boxed_with(paint.roots()[0], [0.0, 0.0], &|_| None, &|_, _, _, e| e).expect("painted");
     let mut runtime = rune::Runtime::new(painted, |el, _| el.clone(), (400., 100.), rune::Env::default());
     runtime.frame(0.0);
@@ -2798,6 +3210,7 @@ fn color_filters_clamp_one_after_another() {
     let filters = [
         ("brightness(2) brightness(.5)", [128; 3]), ("brightness(.5) brightness(2)", [255; 3]), ("invert(1) brightness(.5)", [0; 3]),
         ("brightness(2) opacity(.5) brightness(.5) contrast(3) brightness(2) contrast(2) brightness(.5)", [192; 3]),
+        ("brightness(2) brightness(2) brightness(2) brightness(2) brightness(2) brightness(2) brightness(.25)", [64; 3]),
     ];
     let html: Vec<_> = filters.iter().map(|(filter, _)| tile(filter)).collect();
     let Some(at) = tiles_or_skip(&html.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
@@ -2834,7 +3247,7 @@ fn frames_at(zoom: f32, boxes: &[&str]) -> Vec<rune::El> {
     let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
     let doc = base.apply(&sheet_model::Transaction::new("Frames", plan.operations)).expect("insert").document;
     let (styled, layout) = lay_out(&doc, &None, no_images());
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images: no_images(), media: &NoMedia, skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, images: no_images(), media: &NoMedia, skip: None, scale: 1.0 };
     let roots = paint.roots();
     assert_eq!(roots.len(), boxes.len());
     let lod = canvas_lod(zoom, roots.len());
@@ -3899,7 +4312,7 @@ fn letters_in_a_later_frame_are_filled_with_their_own_background() {
     // Frames without anything in common are recorded apart, then joined as one page.
     let doc = multi_frame("", text);
     let (styled, layout, mut lists) = lay_out_recorded(&doc, &None, no_images());
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1. };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1. };
     let holds = |b: &sheet_layout::LaidBox| matches!(&b.content, sheet_layout::Content::Text(run) if run.text == "H");
     let at = layout.boxes.iter().position(|b| holds(b)).expect("text");
     let root = *layout.boxes[0].children.iter().rfind(|&&root| root < at).expect("frame");
@@ -3986,7 +4399,7 @@ fn painted_tile(box_: &str) -> rune::El {
     let images = no_images();
     let (styled, layout) = lay_out(&doc, &None, images);
     let frames = Frames::default();
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
     let root = layout.boxes[0].children[0];
     let [x, y, ..] = layout.boxes[root].rect;
     paint.boxed(root, [x, y], &|_| None).expect("the tile draws")
@@ -4355,7 +4768,7 @@ fn three_hidden_layers_do_not_warm_the_still_cache() {
         let doc = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("insert").document;
         let images = Images::default();
         let (styled, layout) = lay_out(&doc, &None, &images);
-        let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: &images, scale: 1., skip: None };
+        let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: &images, scale: 1., skip: None };
         assert!(paint.boxed(paint.roots()[0], [0., 0.], &|_| None).is_none());
         assert!(images.three.get().is_none(), "{rule}");
     }

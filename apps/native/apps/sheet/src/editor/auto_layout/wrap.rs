@@ -174,7 +174,7 @@ impl Editor {
         if !wrapper.display.is_flex() || !wrapper.transforms().is_empty() || !wrapper.visible || wrapper.opacity != 1.0
             || wrapper.background_color.a != 0.0 || !wrapper.background_images().is_empty()
             || !wrapper.shadows().is_empty() || !wrapper.drop_shadows().is_empty()
-            || wrapper.filter_blur() != 0.0 || wrapper.backdrop_blur() != 0.0 || wrapper.brightness() != 1.0
+            || wrapper.filter_blur() != 0.0 || wrapper.has_backdrop() || wrapper.brightness() != 1.0
         {
             return Err("A CSS rule changes the new frame. Check styles on divs before wrapping.".into());
         }

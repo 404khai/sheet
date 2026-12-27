@@ -481,7 +481,7 @@ fn compound_matches<E: Element>(c: &Compound, e: E, budget: &mut usize) -> bool 
     c.pseudos.iter().all(|p| pseudo_matches(p, e, budget))
 }
 
-const MAX_MATCH_STEPS: usize = 16_384;
+pub(crate) const MAX_MATCH_STEPS: usize = 16_384;
 
 fn position<E: Element>(e: E, from_end: bool, same_type: bool) -> i32 {
     let mut n = 1;
@@ -548,7 +548,11 @@ fn pseudo_matches<E: Element>(p: &Pseudo, e: E, budget: &mut usize) -> bool {
 
 pub fn matches<E: Element>(sel: &Selector, e: E) -> bool {
     let mut budget = MAX_MATCH_STEPS;
-    match_from(&sel.parts, 0, e, &mut budget)
+    matches_with_budget(sel, e, &mut budget)
+}
+
+pub(crate) fn matches_with_budget<E: Element>(sel: &Selector, e: E, budget: &mut usize) -> bool {
+    match_from(&sel.parts, 0, e, budget)
 }
 
 fn match_from<E: Element>(parts: &[(Compound, Option<Combinator>)], i: usize, e: E, budget: &mut usize) -> bool {
