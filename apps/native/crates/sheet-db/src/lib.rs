@@ -239,7 +239,7 @@ fn migrate_asset_scope(conn: &Connection) -> Result<(), DbError> {
         let mut rows = designs.query([]).map_err(sql("read designs for asset migration"))?;
         while let Some(row) = rows.next().map_err(sql("read design for asset migration"))? {
             let raw: String = row.get(2).map_err(sql("read canvas document"))?;
-            let Ok(doc) = Document::parse_for_inspection(&raw) else { continue };
+            let Ok(doc) = Document::parse_for_inspection(raw) else { continue };
             let design: String = row.get(0).map_err(sql("read design ID"))?;
             let user: String = row.get(1).map_err(sql("read design owner"))?;
             for id in sheet_model::assets::references(&doc) {
@@ -594,7 +594,7 @@ impl Db {
 
     /// Check the candidate and read the row in one SQLite snapshot. CASE keeps
     /// SQLite from materializing the canvas JSON on a hit, even on large designs.
-    fn read_design(&self, id: &str, cached: Option<(i64, Arc<Document>)>, parse: fn(&str) -> Result<Document, sheet_model::ParseError>) -> Result<(DesignSummary, Arc<Document>), DbError> {
+    fn read_design(&self, id: &str, cached: Option<(i64, Arc<Document>)>, parse: fn(String) -> Result<Document, sheet_model::ParseError>) -> Result<(DesignSummary, Arc<Document>), DbError> {
         let candidate = cached.as_ref().map(|(rev, _)| *rev);
         let row = self.conn.prepare_cached(
             "SELECT name, revision, archived_at, created_at, updated_at,
@@ -611,7 +611,7 @@ impl Db {
             Some((rev, doc)) if rev == revision => doc,
             _ => {
                 let json = json.ok_or_else(|| DbError::NoDocument { design: id.into() })?;
-                Arc::new(parse(&json).map_err(|source| DbError::Document { design: id.into(), source })?)
+                Arc::new(parse(json).map_err(|source| DbError::Document { design: id.into(), source })?)
             }
         };
         // Renaming is metadata-only and does not advance the canvas revision.
@@ -644,6 +644,10 @@ impl Db {
 
     /// Saves `doc` if the stored revision is still `expected`; returns the new revision.
     pub fn save(&self, id: &str, doc: &Document, expected: i64) -> Result<i64, DbError> {
+        // A direct save must never persist more nodes than a cold open accepts.
+        if doc.node_count() > sheet_model::MAX_NODES {
+            return Err(DbError::Apply { design: id.into(), operation: None, source: sheet_model::ApplyError::TooManyNodes });
+        }
         let now = now_ms();
         let changed = self
             .conn
@@ -1742,6 +1746,37 @@ mod tests {
         db.take_list(listed.clone());
         db.rename(&design.id, "Local rename").expect("rename local copy");
         assert!(matches!(db.lookup_design("Board"), Ok(DesignLookup::List(rows)) if rows == listed));
+    }
+
+    #[test]
+    #[ignore = "million-node SQLite round trip"]
+    fn large_design_reopens_at_the_limit_and_rejects_an_oversized_save() {
+        use sheet_model::{MAX_NODES, Node, TextNode, frames::{PageSpec, page_node}};
+
+        let dir = tempfile::tempdir().expect("folder");
+        let path = dir.path().join("sheet.db");
+        let db = Db::open(&path).expect("database");
+        let id = db.create("Large design").expect("design").id;
+        let mut doc = db.get(&id).expect("read").document;
+        for i in 0..50 {
+            let page = page_node(PageSpec { name: "Screens", order: i as f64, width: 1440., height: 900., open: true, background: None });
+            doc.roots.push(page.id().to_owned());
+            doc.nodes.insert(page.id().to_owned(), page);
+        }
+        let add = |doc: &mut Document, i: usize| {
+            let parent_id = Some(doc.roots[i % doc.roots.len()].clone());
+            let id = format!("text-{i}");
+            doc.nodes.insert(id.clone(), Node::Text(TextNode { id, parent_id, order: i as f64, text: "Title".into() }));
+        };
+        for i in doc.roots.len()..MAX_NODES { add(&mut doc, i); }
+        let revision = db.save(&id, &doc, 0).expect("last layer");
+        add(&mut doc, MAX_NODES);
+        assert!(matches!(db.save(&id, &doc, revision), Err(DbError::Apply { source: sheet_model::ApplyError::TooManyNodes, .. })));
+        drop(doc);
+        drop(db);
+        let reopened = Db::open_existing(&path).expect("cold open").get(&id).expect("read");
+        assert_eq!(reopened.summary.revision, revision);
+        assert_eq!(reopened.document.node_count(), MAX_NODES);
     }
 
     #[test]

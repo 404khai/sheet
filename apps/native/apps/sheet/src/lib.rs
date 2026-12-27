@@ -122,6 +122,7 @@ pub struct App {
     /// Where agents reach Sheet, or why the server isn't running here.
     pub server: Result<std::net::SocketAddr, String>,
     last_home_poll: f64,
+    store_poll_at: f64,
     refresh_pending: bool,
     agent_working: bool,
     #[cfg(target_os = "macos")]
@@ -307,6 +308,7 @@ impl App {
             presence,
             server,
             last_home_poll: 0.0,
+            store_poll_at: 0.0,
             refresh_pending: true,
             agent_working: false,
             #[cfg(target_os = "macos")]
@@ -794,8 +796,15 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     #[cfg(not(target_os = "macos"))]
     let event: Option<bool> = None;
     if event.is_none() && !s.headless && s.db.is_ok() {
-        let every = if matches!(s.screen, Screen::Editor(_)) { 400 } else { 1000 };
-        tx.wake_after(Duration::from_millis(every));
+        // A gesture can poll once per input frame. Keep one fallback check
+        // on its original cadence instead of perpetuating each of those
+        // frames as a separate timer after the camera stops.
+        const STORE_POLL: rune::WakeKey = rune::WakeKey::new(1);
+        let every = if matches!(s.screen, Screen::Editor(_)) { 0.4 } else { 1.0 };
+        if s.store_poll_at <= clock || s.store_poll_at > clock + every {
+            s.store_poll_at = clock + every;
+        }
+        tx.wake_at_key(STORE_POLL, s.store_poll_at);
     }
     if event == Some(true) {
         s.external_edits.invalidate();

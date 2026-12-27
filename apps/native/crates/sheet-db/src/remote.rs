@@ -350,7 +350,7 @@ fn named(conn: &Connection, src: &str, except: Option<&str>) -> rusqlite::Result
     let mut found = conn.prepare("SELECT canvas_document FROM design WHERE id IS NOT ?2 AND instr(canvas_document, ?1)")?;
     let mut rows = found.query((&quoted[1..quoted.len() - 1], except))?;
     while let Some(row) = rows.next()? {
-        if Document::parse(&row.get::<_, String>(0)?).is_ok_and(|doc| assets::outside(&doc).contains(src)) { return Ok(true); }
+        if Document::parse(row.get::<_, String>(0)?).is_ok_and(|doc| assets::outside(&doc).contains(src)) { return Ok(true); }
     }
     Ok(false)
 }

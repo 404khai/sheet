@@ -924,7 +924,6 @@ fn toolbar(t: &Theme, ed: &Editor, keys: &Bindings, frames_open: bool) -> El {
 }
 
 fn zoom_pill(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
-    let pct = format!("{}%", (ed.zoom * 100.0).round() as i32);
     let stepper = |key, glyph, help| {
         if cfg!(target_os = "macos") { bar_icon(t, key, glyph, false, help) } else { icon_button(t, key, glyph, help) }
     };
@@ -943,7 +942,8 @@ fn zoom_pill(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
         .child(
             row().key("zoom/menu").h(28.0).w(52.0).radius(6.0).center().hover(t.hover).focusable(true).felt().motion(mo::HOVER)
                 .label(tr!("Zoom"))
-                .child(label(pct, if cfg!(target_os = "macos") { ty::MEDIUM } else { ty::MONO_SM }, t.ink))
+                .child(label("100%", if cfg!(target_os = "macos") { ty::MEDIUM } else { ty::MONO_SM }, t.ink)
+                    .w(52.).align(rune::Align::Center).live_text(&ed.zoom_label))
                 .on_press(|s: &mut App| {
                     let Some(ed) = s.editor() else { return };
                     let percent = (ed.zoom * 100.0).round() as i32;
@@ -1402,6 +1402,8 @@ fn overview_title(name: &str, width: f32) -> Option<String> {
     (width >= 80.).then(|| name.to_owned())
 }
 
+const MIN_TITLE_WIDTH: f32 = 44.;
+
 /// Selection and hover outlines, drawn in screen space over the canvas.
 fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     // Laid out in zoomed page points and shifted by the live pan, so panning moves it
@@ -1425,10 +1427,12 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     // Each top-level frame's name above it, as the editor labels frames.
     // During an active corner resize drag, skip shaping unrelated frame titles so every
     // pointer move stays strictly inside the sub-frame budget.
-    let view = ed.padded_view();
+    // Keep titles mounted over the same area as the artwork. If no frames
+    // were culled, live panning can reveal any title without rebuilding.
+    let view = ed.paint_bounds.get();
     let busy = ed.agent_frames(sheet_db::now_ms());
     let dither_frame = (!busy.is_empty()).then(|| crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()));
-    let view_key = view.map(|v| v.map(|c| (c * 0.25).round() as i32));
+    let view_key = view.map(|v| v.map(f32::to_bits));
     let overview = ed.zoom < sheet_render::DETAIL_ZOOM;
     // A page can override the stage independently of the app's light or dark theme.
     let stage = ed.stage_fill(t.canvas);
@@ -1444,43 +1448,44 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         (ed.zoom.to_bits(), &ed.selected, ed.tool == Tool::Select, resizing),
         (t.dark, bg.to_bits(), view_key, dither_frame, &busy),
     );
-    let paint_bounds = &ed.paint_bounds;
     layer = layer.child(memo("overlay/frame-labels", labels_version, || {
         let mut group = el().key("overlay/frame-labels").absolute(0.0, 0.0).w_full().h_full();
-        if resizing {
+        if resizing || ed.widest_frame.get() * ed.zoom < MIN_TITLE_WIDTH {
             return group;
         }
-        let frames: Vec<NodeId> = match &ed.page {
-            Some(p) => ed.index.children(p).to_vec(),
-            None => ed.doc.visible_roots(&None),
-        };
-        let mut culled_title = false;
+        // Check the layout geometry first. On a flat page most frames are
+        // outside the viewport and need no ID, style or device lookup.
+        let parent = ed.page.as_ref().and_then(|p| ed.layout.by_node.get(p)).copied().unwrap_or(0);
+        let frames = &ed.layout.boxes[parent];
         let zoom = ed.zoom.max(0.001);
-        let mut candidates: Vec<(NodeId, f32, f32, f32)> = frames.into_iter().rev().filter_map(|id| {
-            if !matches!(ed.doc.nodes.get(&id), Some(Node::Element(_))) {
+        let near = view.and_then(|[l, t, r, b]| ed.frame_candidates(parent, [l - 160. / zoom, t - 4. / zoom, r, b + 20. / zoom]));
+        let titles = near.as_deref().unwrap_or(&frames.children);
+        let mut candidates: Vec<(NodeId, f32, f32, f32)> = titles.iter().rev().filter_map(|&i| {
+            let b = &ed.layout.boxes[i];
+            if b.anonymous { return None; }
+            let frame = &ed.styled.nodes[b.styled];
+            let raw = if ed.motion_frame.is_some() { ed.displayed_rect(frame.node_id()?)? } else { b.rect };
+            let [x, y, w, h] = raw.map(|v| v * ed.zoom);
+            if w < MIN_TITLE_WIDTH || h < 20.0 {
                 return None;
             }
-            let raw = ed.displayed_rect(&id)?;
-            let [x, y, w, h] = [raw[0] * ed.zoom, raw[1] * ed.zoom, raw[2] * ed.zoom, raw[3] * ed.zoom];
-            // Skip labels on deeply zoomed-out tiny frames where titles would overlap neighbours.
-            if w < 44.0 || h < 20.0 {
-                return None;
-            }
-            let [_, outset, _] = device_outsets(&id, w.into(), h.into());
             if let Some([vl, vt, vr, vb]) = view {
-                let title_top = raw[1] - (20.0 + outset) / zoom;
                 let title_bottom = raw[1] + 4.0 / zoom;
-                let title_right = raw[0] + raw[2].max(0.0).max(160.0 / zoom);
-                if title_right < vl || raw[0] > vr || title_top > vb || title_bottom < vt {
-                    culled_title = true;
+                let title_right = raw[0] + raw[2].max(160.0 / zoom);
+                if title_right < vl || raw[0] > vr || title_bottom < vt
+                    || (raw[1].min(b.paint_bounds[1]) > vb + 20.0 / zoom && frame.style.transforms().is_empty())
+                {
                     return None;
                 }
             }
-            Some((id, x, y - 17.0 - outset, w))
+            // A display:contents wrapper can put a grandchild here. Titles
+            // still belong only to the page's own children.
+            if frame.parent != Some(frames.styled) || frame.tag().is_none() { return None; }
+            let id = frame.node_id()?;
+            let [_, outset, _] = device_outsets(id, w.into(), h.into());
+            if view.is_some_and(|[_, _, _, vb]| raw[1] - (20.0 + outset) / zoom > vb) { return None; }
+            Some((id.to_owned(), x, y - 17.0 - outset, w))
         }).collect();
-        if culled_title && paint_bounds.get().is_none() {
-            paint_bounds.set(view);
-        }
         if !busy.is_empty() && let Some(frame) = dither_frame {
             for (id, x, y, w) in candidates.iter().filter(|(id, ..)| busy.contains(id)) {
                 use crate::agent_motion::dither;
@@ -1519,6 +1524,8 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             } else {
                 w.max(160.0)
             };
+            // Candidates are ordered by x, so these labels cannot overlap any later title.
+            titles.retain(|[left, _, used]| left + used + 4.0 > *x);
             let mut width = titles.iter().filter(|[_, top, _]| (y - top).abs() < 17.0)
                 .fold(room, |available, &[left, _, used]| {
                     if left <= *x && *x < left + used + 4.0 { 0.0 }
@@ -1707,10 +1714,12 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     }
     if let Some(h) = &ed.hovered
         && !ed.is_selected(h)
-        && let Some([x, y, w, hh]) = rect_of(h)
+        && let Some([x, y, w, hh]) = ed.displayed_rect(h)
     {
         let tint = if ed.in_instance.contains(h) { t.component } else { t.selection };
-        layer = layer.child(el().absolute(x, y).size(w.max(1.0), hh.max(1.0)).border(1.0, tint.alpha(0.6)));
+        layer = layer.child(el().absolute(0., 0.).w_full().h_full().origin(0., 0.)
+            .live_scale(&ed.live_zoom).non_scaling_strokes(true)
+            .child(el().absolute(x, y).size(w.max(1.), hh.max(1.)).border(1., tint.alpha(0.6))));
     }
     if let Some(sel) = &ed.selected
         && ed.canvas_text.is_none()
@@ -1984,25 +1993,30 @@ pub fn ruler_label(v: f32) -> String {
     if (k - k.round()).abs() < 0.05 { format!("{:.0}k", k) } else { format!("{:.1}k", k) }
 }
 
-/// Whether a zoom step can be served purely by `live_pan` / `live_zoom` without rebuilding
-/// the view tree (no screen-space selection/hover outline, same LOD and raster tier, same zoom %,
-/// same dot pitch, and all newly visible frames already mounted).
-fn can_live_zoom(ed: &Editor, prev_zoom: f32) -> bool {
-    if ed.zoom == prev_zoom { return true; }
-    if ed.selected.is_some() || ed.hovered.is_some() || ed.rulers
+/// Within a mounted area and detail tier the artwork moves via live values.
+/// The zoom percentage, dots and hover stroke also follow the live camera.
+fn zoom_changed(ed: &Editor, prev_zoom: f32, tx: &mut Tx) {
+    if ed.zoom == prev_zoom { return tx.live_only(); }
+    if !ed.gesture.is_idle() || ed.rulers || ed.canvas_text.is_some()
         || (ed.pixel_grid && (ed.zoom >= PIXEL_GRID_ZOOM || prev_zoom >= PIXEL_GRID_ZOOM))
-        || ed.prototype.is_some() || !ed.pan_is_covered()
+        || ed.prototype.is_some() || ed.motion_frame.is_some() || !ed.pan_is_covered()
+        || (ed.layout_grids && !ed.frame_grids.is_empty())
     {
-        return false;
+        return;
     }
-    let same_pct = (prev_zoom * 100.0).round() as i32 == (ed.zoom * 100.0).round() as i32;
-    let same_lod = sheet_render::canvas_lod(prev_zoom, 999).map(f32::to_bits) == sheet_render::canvas_lod(ed.zoom, 999).map(f32::to_bits);
-    let same_raster = !ed.frame_cache.enabled() || frame_cache::zoom_tier(prev_zoom) == frame_cache::zoom_tier(ed.zoom);
-    #[cfg(target_os = "macos")]
-    let same_dots = prev_zoom.log2().round() == ed.zoom.log2().round();
-    #[cfg(not(target_os = "macos"))]
-    let same_dots = true;
-    same_pct && same_lod && same_raster && same_dots
+    if sheet_render::canvas_lod(prev_zoom, 999) != sheet_render::canvas_lod(ed.zoom, 999)
+        || (ed.frame_cache.enabled() && frame_cache::zoom_tier(prev_zoom) != frame_cache::zoom_tier(ed.zoom))
+    {
+        return;
+    }
+    if ed.widest_frame.get() * prev_zoom.max(ed.zoom) < MIN_TITLE_WIDTH
+        && ed.selected.is_none() && ed.comments.is_empty() && ed.comment_ui.pending.is_none()
+        && ed.slots.is_empty() && ed.pen.is_empty() && ed.component_drag.is_none() && ed.kit_drag.is_none()
+    {
+        tx.live_only();
+    } else if let Some(overlay) = ed.overlay_region.mount_token() {
+        tx.retained_only(overlay);
+    }
 }
 
 fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, raster_allowed: bool) -> El {
@@ -2020,41 +2034,77 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let dragged = if ed.prototype.is_some() { Vec::new() } else { ed.dragged() };
     // The text being edited is drawn by its field, over whatever is behind it.
     let edited = if ed.prototype.is_some() || ed.motion_frame.is_some() { Vec::new() } else { edited_text(ed) };
-    let edited_root = ed.canvas_text.as_ref().filter(|_| !edited.is_empty()).and_then(|ct| ed.top_root(&layout, &ct.owner));
     let skip = lifted.map(Skip::Layer).or((!edited.is_empty()).then_some(Skip::Text(&edited)));
     let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: ed, images: &ed.images, skip, scale };
-    let dragged_roots: Vec<NodeId> = dragged.iter().filter_map(|id| ed.top_root(&layout, id)).collect();
-    let lifted_root = lifted.and_then(|id| ed.top_root(&layout, id));
     let playing = ed.prototype.as_ref().map(|play| ed.top_root(&layout, &play.current));
+    // Page 1's frames are layout roots. Keep any surrounding page and
+    // section boxes while mounting their visible frames independently.
+    let mut containers = Vec::new();
+    let mut parent = 0;
+    let mut origin = [0.; 2];
+    let preview = playing.is_some() || ed.motion_frame.is_some();
+    while !preview && let Some(i) = paint.canvas_container(parent) {
+        let id = styled.nodes[layout.boxes[i].styled].node_id();
+        if id.is_some_and(|id| dragged.iter().any(|d| d == id) || Some(id) == lifted) {
+            break; // The whole group must move with the pointer.
+        }
+        containers.push((i, origin));
+        parent = i;
+        let [x, y, ..] = layout.boxes[i].rect;
+        origin = [x, y];
+    }
+    let outer = containers.first().and_then(|&(i, _)| styled.nodes[layout.boxes[i].styled].node_id());
+    let frame_of = |id: &str| ed.root_in(&layout, parent, id).map(|(i, _)| i);
+    let edited_root = ed.canvas_text.as_ref().filter(|_| !edited.is_empty()).and_then(|ct| frame_of(&ct.owner));
+    let mut dragged_roots: Vec<usize> = dragged.iter().filter_map(|id| frame_of(id)).collect();
+    dragged_roots.sort_unstable();
+    dragged_roots.dedup();
+    let lifted_root = lifted.and_then(frame_of);
     // Keep selected and lifted subtrees mounted throughout live drags. Prototype and
     // animation previews have their own transforms and may move without another view.
-    let view = if playing.is_none() && ed.motion_frame.is_none() { ed.padded_view() } else { None };
-    let roots = paint.roots();
-    let mut culled = false;
-    let mut visible: Vec<(usize, usize)> = Vec::with_capacity(roots.len());
+    let view = if preview { None } else { ed.padded_view() };
+    let mut near = view.and_then(|bounds| ed.frame_candidates(parent, bounds));
+    if let Some(near) = &mut near && (!dragged_roots.is_empty() || lifted_root.is_some()) {
+        // Pin a distant selection without scanning the entire page. Layout
+        // indices restore sibling order before the stable z-index sort.
+        near.extend_from_slice(&dragged_roots);
+        near.extend(lifted_root);
+        near.sort_unstable();
+        near.dedup();
+    }
+    let roots = near.as_deref().unwrap_or(&layout.boxes[parent].children);
+    let mut culled = near.is_some();
+    let mut visible = Vec::with_capacity(roots.len().min(64));
+    let mut widest: f32 = 0.;
     let mut visible_hash: u64 = 0xcbf29ce484222325;
-    for (n, &r) in roots.iter().enumerate() {
-        let id = styled.nodes[layout.boxes[r].styled].node_id();
-        if playing.as_ref().is_some_and(|root| root.as_deref() != id) {
-            continue;
+    for &r in roots {
+        widest = widest.max(layout.boxes[r].rect[2]);
+        let id = || styled.nodes[layout.boxes[r].styled].node_id();
+        if playing.as_ref().is_some_and(|root| root.as_deref() != id()) { continue; }
+        if view.is_some_and(|bounds| paint.clipped_outside(r, bounds)) {
+            let pinned = dragged_roots.binary_search(&r).is_ok() || Some(r) == lifted_root;
+            if !pinned {
+                culled = true;
+                continue;
+            }
         }
-        let holds_selection = id.is_some_and(|id| dragged_roots.iter().any(|root| root == id));
-        let lifting = id.is_some() && id == lifted_root.as_deref();
-        if !holds_selection && !lifting && view.is_some_and(|bounds| paint.clipped_outside(r, bounds)) {
-            culled = true;
-            continue;
-        }
-        visible.push((n, r));
+        visible.push(r);
         visible_hash = (visible_hash ^ (r as u64)).wrapping_mul(0x100000001b3);
     }
     ed.paint_bounds.set(if culled { view } else { None });
+    // Titles belong to the page's direct children, even when a large
+    // section is split into smaller paint units.
+    let title_parent = ed.page.as_ref().and_then(|id| layout.by_node.get(id)).copied().unwrap_or(0);
+    ed.widest_frame.set(if parent != title_parent { f32::INFINITY }
+        else if near.is_some() { ed.indexed_width(parent).unwrap_or(widest) }
+        else { widest });
     let effective_zoom = if !ed.fitted && ed.viewport[2] <= 0.0 && visible.len() > 24 {
-        let bounds = sheet_render::content_bounds(&layout).unwrap_or([0.0, 0.0, layout.size.0, layout.size.1]);
+        let bounds = sheet_render::paint::content_bounds_in(&layout, parent).unwrap_or([0.0, 0.0, layout.size.0, layout.size.1]);
         ((1280.0 / bounds[2].max(1.0)).min(760.0 / bounds[3].max(1.0))).clamp(crate::editor::MIN_ZOOM, 1.0)
     } else {
         ed.zoom
     };
-    let lod = if playing.is_some() || ed.motion_frame.is_some() {
+    let lod = if preview {
         None
     } else {
         sheet_render::canvas_lod(effective_zoom, visible.len())
@@ -2063,7 +2113,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     // layer cache budget; caching hundreds of zoomed-out frames thrashes GPU memory.
     let allow_cache = lod.is_none() && visible.len() <= 24;
     let raster_tier = frame_cache::zoom_tier(effective_zoom).filter(|_| raster_allowed && ed.frame_cache.enabled()
-        && allow_cache && playing.is_none() && ed.motion_frame.is_none());
+        && allow_cache && parent == 0 && !preview);
     let allow_raster = raster_tier.is_some();
     let raster_scale = raster_tier.unwrap_or(1.0) * scale;
     let raster_gen = ed.frame_cache.generation();
@@ -2071,7 +2121,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let stage_bits = [raster_stage.r, raster_stage.g, raster_stage.b].map(f32::to_bits);
     let frame_gens_sum = ed.frame_gens.values().copied().fold(0u64, u64::wrapping_add);
     let world_version = (
-        (&ed.design.id, &ed.page, ed.canvas_gen, frame_gens_sum, ed.layout_grids),
+        (&ed.design.id, &ed.page, ed.canvas_gen, frame_gens_sum, ed.layout_grids, parent),
         (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen),
         (selected.as_deref(), &dragged, lifted, &edited, playing.as_ref().and_then(|p| p.as_deref())),
         (lod.map(f32::to_bits), allow_cache, visible_hash, visible.len(), t.dark, scale.to_bits(), ed.agent_motion.has_reveal()),
@@ -2093,25 +2143,45 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             paint.with_device(id, rect, clips, content, (selected.as_deref() == Some(id)).then_some(t.selection))
         };
         let mut world = el().key("canvas/world").size(layout.size.0, layout.size.1);
+        let mut mounted = Vec::new();
         let mut raster_budget = frame_cache::PIXEL_BUDGET;
-        for &(n, r) in &visible {
-            let id = styled.nodes[layout.boxes[r].styled].node_id();
-            let holds_selection = id.is_some_and(|id| dragged_roots.iter().any(|root| root == id));
-            let editing = (id.is_some() && id == edited_root.as_deref()).then_some(&edited);
-            let lifting = if id.is_some() && id == lifted_root.as_deref() { lifted } else { None };
-            let live_gen = if id.is_some() && id == ed.live_root.as_deref() { ed.live_gen } else { 0 };
-            let motion_gen = if id.is_some() && id == ed.motion_root.as_deref() { ed.motion_gen } else { 0 };
+        // Only sort the mounted subset. Filtering preserves sibling order
+        // among equal z-indices.
+        let order = sheet_render::paint::in_paint_order(&layout, &styled, &visible);
+        let mut remaining = order.as_ref();
+        let batch = lod.filter(|_| visible.len() >= 1024 && !ed.agent_motion.has_reveal()
+            && (!ed.layout_grids || ed.frame_grids.is_empty()));
+        while let Some((&r, rest)) = remaining.split_first() {
+            if let Some(lod) = batch
+                && let Some((count, shape)) = paint.overview_batch(remaining, origin, lod, visible.len(), |i| {
+                    dragged_roots.binary_search(&i).is_ok() || Some(i) == lifted_root || Some(i) == edited_root
+                })
+            {
+                if parent == 0 { world = world.child(shape); } else { mounted.push((r, shape)); }
+                remaining = &remaining[count..];
+                continue;
+            }
+            remaining = rest;
+            let id = styled.nodes[layout.boxes[r].styled].node_id().filter(|_| !layout.boxes[r].anonymous);
+            // Layout splices, frame grids and agent reveals are still keyed
+            // by the outer layout root, including the page box.
+            let root = outer.or(id);
+            let holds_selection = dragged_roots.binary_search(&r).is_ok();
+            let editing = (Some(r) == edited_root).then_some(&edited);
+            let lifting = if Some(r) == lifted_root { lifted } else { None };
+            let live_gen = if root.is_some() && root == ed.live_root.as_deref() { ed.live_gen } else { 0 };
+            let motion_gen = if root.is_some() && root == ed.motion_root.as_deref() { ed.motion_gen } else { 0 };
             let holds_selection = holds_selection.then_some((selected.as_deref(), &dragged));
             let key = match id {
                 Some(id) => format!("root/{id}"),
-                None => format!("root/{n}"),
+                None => format!("root/anonymous/{r}"),
             };
             let (paint, live, wrap) = (&paint, &live, &wrap);
             // Duplicated designs share node IDs, and Rune keeps these memos across tabs. A commit
             // inside one frame bumps that frame's generation only, so the rest keep their memo.
-            let frame_gen = id.and_then(|id| ed.frame_gens.get(id)).copied().unwrap_or(0);
+            let frame_gen = root.and_then(|id| ed.frame_gens.get(id)).copied().unwrap_or(0);
             // A cached texture would freeze its children's live reveal opacity.
-            let cache_frame = allow_cache && !id.is_some_and(|id| ed.agent_motion.revealing_frame(id));
+            let cache_frame = allow_cache && !root.is_some_and(|id| ed.agent_motion.revealing_frame(id));
             let rect = layout.boxes[r].rect;
             let use_raster = allow_raster && cache_frame && live_gen == 0 && motion_gen == 0
                 && lifting.is_none() && editing.is_none()
@@ -2136,7 +2206,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             let source = || Source {
                 doc: doc.clone(), styled: styled.clone(), layout: layout.clone(), images: ed.images.clone(),
             };
-            world = world.child(memo(key.clone(), version, move || {
+            let frame = memo(key.clone(), version, move || {
                 if let Some(frame) = &raster_key
                     && let Some(px) = ed.frame_cache.get(frame, raster_scale)
                 {
@@ -2153,8 +2223,8 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                     return raster.key(key);
                 }
                 let ((painted, awaits), failed) = sheet_render::Images::failing(|| sheet_render::Images::awaiting(|| match lod {
-                    Some(lod) => paint.boxed_lod(r, [0.0, 0.0], lod, live, wrap),
-                    None => lists.paint(paint, r, [0.0, 0.0], live, wrap),
+                    Some(lod) => paint.boxed_lod(r, origin, lod, live, wrap),
+                    None => lists.paint(paint, r, origin, live, wrap),
                 }));
                 if awaits {
                     paint_awaits.set(true);
@@ -2168,12 +2238,23 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                 // Settled frames rasterize once and composite as a texture while the camera pans,
                 // zooms or another frame resizes; the frame being dragged draws live.
                 if cache_frame && live_gen == 0 && motion_gen == 0 && paint.layout.boxes[r].paints_inside() {
-                    painted.cache()
+                    frame_cache::cache_if_independent(painted)
                 } else {
                     painted
                 }
-            }));
+            });
+            if parent != 0 {
+                mounted.push((r, frame));
+            } else {
+                world = world.child(frame);
+            }
         }
+        for &(i, offset) in containers.iter().rev() {
+            let (shell, awaits) = sheet_render::Images::awaiting(|| paint.boxed_container(i, offset, mounted, &live, &wrap));
+            if awaits { ed.paint_awaits.set(true); }
+            mounted = shell.into_iter().map(|el| (i, el)).collect();
+        }
+        world = world.children(mounted.into_iter().map(|(_, el)| el));
         if let Some(i) = lifted.and_then(|id| layout.by_node.get(id))
             && let Some(preview) = (Paint { skip: None, ..paint }).boxed_with(*i, [0.0, 0.0], &|_| None, &wrap)
         {
@@ -2270,9 +2351,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                 let redraw = ed.agent_motion.camera_input(tx);
                 let prev_zoom = ed.zoom;
                 ed.zoom_about([e.x, e.y], crate::editor::wheel_zoom_factor(&e));
-                if !redraw && can_live_zoom(ed, prev_zoom) {
-                    tx.live_only();
-                }
+                if !redraw { zoom_changed(ed, prev_zoom, tx); }
             } else if ed.prototype.is_some() {
                 if !ed.prototype_wheel(ed.to_page([e.x, e.y]), [-e.dx / ed.zoom, -e.dy / ed.zoom], tx.clock()) {
                     tx.live_only();
@@ -2316,9 +2395,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             let redraw = ed.agent_motion.camera_input(tx);
             let prev_zoom = ed.zoom;
             ed.zoom_about([e.x, e.y], 1.0 + e.delta);
-            if !redraw && can_live_zoom(ed, prev_zoom) {
-                tx.live_only();
-            }
+            if !redraw { zoom_changed(ed, prev_zoom, tx); }
             true
         })
         .on_hover_change(|s: &mut App, inside, tx| {
@@ -2363,8 +2440,17 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let surface = surface.frame_motion(macos::SLIDE).children(macos::dots(t, ed));
     #[cfg(target_os = "macos")]
     let world = world.instant_changes();
-    surface.child(world)
-        .child(overlay(t, ed, scale))
+    // Resizing already retains the canvas. Keep the same element path so
+    // resize handles retain pointer capture without nesting retained regions.
+    let outlines = el().key("canvas/overlay").absolute(0., 0.).w_full().h_full();
+    let outlines = if matches!(ed.gesture, Gesture::Resizing { .. }) {
+        outlines.child(overlay(t, ed, scale))
+    } else {
+        outlines.retained(&ed.overlay_region, |s: &App, cx| {
+            s.editor().map_or_else(el, |ed| overlay(&s.view_theme.get(), ed, cx.env().scale))
+        })
+    };
+    surface.child(world).child(outlines)
 }
 
 /// Shift toggles at the selection's level, even over a child of the primary
@@ -2627,6 +2713,10 @@ fn drag_rect(a: [f32; 2], b: [f32; 2]) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
+    fn has_fill(rt: &rune::Runtime<crate::App>, expected: [f32; 4]) -> bool {
+        rt.instances().iter().any(|p| p.fill.iter().zip(expected).all(|(&a, b)| (a - b).abs() < 0.01))
+    }
+
     #[test]
     fn zoomed_out_titles_fit_their_frames_and_follow_the_stage_colour() {
         use super::Tool;
@@ -2668,6 +2758,270 @@ mod tests {
     }
 
     #[test]
+    fn overview_zoom_moves_the_artwork_without_rebuilding_until_titles_appear() {
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let mut key = String::new();
+        app.with_editor(|ed, db| {
+            ed.add_page(db);
+            let html: String = (0..12).map(|i| format!(
+                "<main style='position:absolute;left:{}px;top:800px;width:400px;height:320px;background:#ff00ff'></main>", i * 440
+            )).collect();
+            let plan = ed.doc.import_html(&html, sheet_model::html::Target::Append { parent: ed.page.as_deref() }).expect("frames");
+            key = plan.roots[1].clone();
+            ed.transact(db, sheet_model::Transaction::new("Overview", plan.operations));
+            ed.fitted = true;
+            ed.set_camera([0., 0.], 0.1);
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1180., 800.), rune::Env::default());
+        rt.check_live_only(false);
+        rt.frame(0.);
+        rt.frame(0.016);
+        let frame = format!("root/{key}");
+        let title = format!("frame-label/{key}");
+        let [x, y, ..] = rt.presented(&frame).expect("frame").0;
+        rt.pointer_move(x + 10., y + 10.);
+        rt.frame(0.016);
+        assert!(rt.state.editor().expect("editor").hovered.is_some());
+        let pinch = |rt: &mut rune::Runtime<crate::App>, delta| {
+            rt.magnify_event(rune::MagnifyEvent::new(delta).at(x + 10., y + 10.));
+            rt.frame(0.016);
+        };
+        pinch(&mut rt, -0.02);
+        let commits = rt.stats.commits;
+        pinch(&mut rt, 0.08);
+        assert_eq!(rt.stats.commits, commits, "the live camera should be enough");
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("11%")));
+        assert!(rt.presented(&frame).expect("zoomed frame").0[2] > 41.);
+        assert!(rt.presented(&title).is_none());
+        pinch(&mut rt, 0.2);
+        assert!(rt.presented(&title).is_some(), "crossing the label threshold must refresh the overlay");
+    }
+
+    #[test]
+    fn pinch_updates_the_zoom_percentage_and_frame_title_together() {
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            ed.add_page(db);
+            ed.add_rect(db, [100., 100., 300., 200.]);
+            ed.select(None);
+            ed.fitted = true;
+            ed.set_camera([0., 0.], 1.);
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1180., 800.), rune::Env::default());
+        rt.frame(0.);
+        rt.frame(0.016);
+        let ed = rt.state.editor().expect("editor");
+        let frame = &ed.index.children(ed.page.as_deref().expect("page"))[0];
+        let key = format!("frame-label/{frame}");
+        let before = rt.presented(&key).expect("title").0;
+        rt.pointer_move(620., 350.);
+        rt.frame(0.016);
+        rt.magnify_event(rune::MagnifyEvent::new(-0.2).at(620., 350.));
+        rt.frame(0.016);
+        let after = rt.presented(&key).expect("title after zoom").0;
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("80%")));
+        assert!((after[0] - (620. + (before[0] - 620.) * 0.8)).abs() < 1.);
+        assert_eq!(after[3], before[3], "title text stays at its screen size");
+        rt.magnify_event(rune::MagnifyEvent::new(0.25).at(620., 350.));
+        rt.frame(0.016);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("100%")));
+        assert!((rt.presented(&key).expect("title").0[0] - before[0]).abs() < 1.);
+        assert!(rt.retained_stats().splices > 0, "{:?}", rt.retained_stats());
+    }
+
+    #[test]
+    fn added_page_mounts_visible_frames_and_pins_the_selected_subtree() {
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let mut roots = Vec::new();
+        app.with_editor(|ed, db| {
+            ed.add_page(db);
+            let html = "<main style='position:absolute;left:100px;top:100px;width:180px;height:120px;background:#00ffff'></main>
+                <main style='position:absolute;left:100px;top:4100px;width:180px;height:120px;background:#ff00ff'>
+                    <div style='width:32px;height:32px'></div>
+                </main>";
+            let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: ed.page.as_deref() }).expect("frames");
+            roots = plan.roots;
+            ed.transact(db, sheet_model::Transaction::new("Frames", plan.operations));
+            ed.fitted = true;
+            ed.set_camera([0., 0.], 1.);
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1180., 800.), rune::Env::default());
+        rt.frame(0.);
+        rt.frame(0.016);
+        for (i, dy) in [0., -4000., 4000.].into_iter().enumerate() {
+            rt.wheel_event(rune::WheelEvent::new(0., dy).at(600., 400.));
+            rt.frame(0.016);
+            let visible = i % 2;
+            let ed = rt.state.editor().expect("editor");
+            assert!(ed.paint_bounds.get().is_some() && ed.pan_is_covered());
+            assert_eq!(ed.hit(ed.to_page([200., 180.])).as_ref(), Some(&roots[visible]));
+            let mounted = |id: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(id));
+            assert!(mounted(&format!("root/{}", roots[visible])));
+            assert!(!mounted(&format!("root/{}", roots[1 - visible])));
+            assert!(mounted(&format!("frame-label/{}", roots[visible])));
+            let color = if visible == 0 { [0., 1., 1., 1.] } else { [1., 0., 1., 1.] };
+            assert!(has_fill(&rt, color), "missing artwork after panning on step {i}");
+        }
+        rt.update(|app, _| {
+            let ed = app.editor_mut().expect("editor");
+            let child = ed.index.children(&roots[1])[0].clone();
+            ed.select(Some(child));
+        });
+        rt.frame(0.016);
+        let ed = rt.state.editor().expect("editor");
+        assert!(ed.paint_bounds.get().is_none(), "a selected descendant keeps its offscreen frame mounted");
+    }
+
+    #[test]
+    fn dense_overview_batches_fills_but_keeps_effects_and_selected_layers_live() {
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let mut roots = Vec::new();
+        app.with_editor(|ed, db| {
+            ed.add_page(db);
+            let html: String = (0..1100).map(|i| {
+                let effect = if i == 10 { "backdrop-filter:blur(12px);-sheet-material:liquid-glass" } else { "" };
+                format!("<main style='position:absolute;left:{}px;top:{}px;width:128px;height:128px;background:#d62c24;{effect}'></main>",
+                    (i % 40) * 192, (i / 40) * 192)
+            }).collect();
+            let plan = ed.doc.import_html(&html, sheet_model::html::Target::Append { parent: ed.page.as_deref() }).expect("layers");
+            roots = plan.roots;
+            ed.transact(db, sheet_model::Transaction::new("Tiles", plan.operations));
+            ed.fitted = true;
+            ed.set_camera([40., 80.], 0.008);
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1180., 800.), rune::Env::default());
+        rt.frame(0.);
+        rt.frame(0.016);
+        let mounted = |rt: &rune::Runtime<crate::App>, i: usize| rt.find(&format!("root/{}", roots[i])).is_some();
+        assert!(mounted(&rt, 10));
+        assert!(!mounted(&rt, 0) && !mounted(&rt, 1099));
+        assert_eq!(rt.state.editor().expect("editor").hit([50., 50.]).as_ref(), Some(&roots[0]));
+        rt.update(|app, _| app.with_editor(|ed, _| ed.select(Some(roots[0].clone()))));
+        rt.frame(0.016);
+        assert!(mounted(&rt, 0) && !mounted(&rt, 1));
+        rt.update(|app, _| app.with_editor(|ed, _| ed.set_camera([0., 0.], 1.)));
+        rt.frame(0.016);
+        assert!(mounted(&rt, 0) && mounted(&rt, 1));
+        assert!(!mounted(&rt, 1099));
+    }
+
+    #[test]
+    fn backdrop_panels_follow_the_camera_and_regain_detail_after_zooming_in() {
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let mut panels = Vec::new();
+        app.with_editor(|ed, db| {
+            ed.add_page(db);
+            let html: String = (0..12).map(|i| format!(
+                "<aside style='position:absolute;left:100px;top:{}px;width:240px;height:120px;\
+                 background:#ffffff55;backdrop-filter:blur(12px);-sheet-material:liquid-glass'></aside>",
+                100 + i * 400,
+            )).collect();
+            let plan = ed.doc.import_html(&html, sheet_model::html::Target::Append { parent: ed.page.as_deref() }).expect("panels");
+            panels = plan.roots.into_iter().map(|id| format!("root/{id}")).collect();
+            ed.transact(db, sheet_model::Transaction::new("Panels", plan.operations));
+            ed.fitted = true;
+            ed.set_camera([0., 0.], 1.);
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1180., 800.), rune::Env::default());
+        rt.frame(0.);
+        rt.frame(0.016);
+        let blur = |rt: &rune::Runtime<crate::App>, i: usize| {
+            rt.elements().iter().find(|e| e.key.as_ref() == Some(&panels[i])).map(|e| e.backdrop_blur)
+        };
+        // Native glass adds a backdrop pass in addition to the CSS blur. The
+        // CSS fallback has no lens, and the overview must never issue one.
+        let lenses = |rt: &rune::Runtime<crate::App>| rt.effect_backdrops().iter().filter(|e| e.coalesce).count();
+        let detailed = lenses(&rt);
+        assert!(detailed <= 4, "distant panels requested backdrop passes");
+        assert_eq!(blur(&rt, 0), Some(12.));
+        assert_eq!(blur(&rt, 10), None);
+        rt.wheel_event(rune::WheelEvent::new(0., -4000.).at(600., 400.));
+        rt.frame(0.016);
+        assert_eq!(blur(&rt, 0), None);
+        assert_eq!(blur(&rt, 10), Some(12.));
+        assert!(lenses(&rt) <= 4);
+        assert_eq!(lenses(&rt) > 0, detailed > 0);
+        for (zoom, expected) in [(0.1, 0.), (1., 12.)] {
+            rt.update(|app, _| app.with_editor(|ed, _| ed.set_camera([0., 0.], zoom)));
+            rt.frame(0.016);
+            assert_eq!(blur(&rt, 0), Some(expected));
+            assert_eq!(lenses(&rt), if zoom == 0.1 { 0 } else { detailed });
+        }
+    }
+
+    #[test]
+    fn grouped_section_culls_individual_screens_and_keeps_the_parent_offset() {
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let mut section = String::new();
+        app.with_editor(|ed, db| {
+            ed.add_page(db);
+            let screens: String = (0..32).map(|i| format!(
+                "<main style='position:absolute;left:70px;top:{}px;width:180px;height:120px;background:#ff00ff'></main>",
+                i * 320 + 30
+            )).collect();
+            let html = format!("<section style='position:absolute;left:110px;top:80px;width:400px;height:10240px'>{screens}</section>");
+            let plan = ed.doc.import_html(&html, sheet_model::html::Target::Append { parent: ed.page.as_deref() }).expect("section");
+            section = plan.roots[0].clone();
+            ed.transact(db, sheet_model::Transaction::new("Group", plan.operations));
+            ed.fitted = true;
+            ed.set_camera([0., 0.], 1.);
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1180., 800.), rune::Env::default());
+        rt.frame(0.);
+        rt.frame(0.016);
+        for i in [0, 31] {
+            if i != 0 {
+                rt.wheel_event(rune::WheelEvent::new(0., -9920.).at(600., 400.));
+                rt.frame(0.016);
+            }
+            let ed = rt.state.editor().expect("editor");
+            let children = ed.index.children(&section);
+            assert!(ed.paint_bounds.get().is_some() && ed.pan_is_covered());
+            let [x, y, ..] = rt.presented(&format!("root/{}", children[i])).expect("visible screen").0;
+            let [left, top, ..] = rt.presented("canvas").expect("canvas").0;
+            assert!((x - left - 180.).abs() < 1. && (y - top - 110.).abs() < 1., "{x} {y} {left} {top}");
+            assert!(rt.find(&format!("root/{}", children[31 - i])).is_none());
+            assert!(has_fill(&rt, [1., 0., 1., 1.]));
+        }
+        rt.update(|app, _| app.editor_mut().expect("editor").select(Some(section.clone())));
+        rt.frame(0.016);
+        assert!(rt.find(&format!("root/{section}")).is_some(), "keep the entire section together for dragging");
+    }
+
+    #[test]
+    fn added_page_culling_preserves_overflow_and_page_transforms() {
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            ed.add_page(db);
+            let html = "<div style='position:absolute;left:4000px;top:100px;width:80px;height:80px;background:#00ffff'>
+                <div style='position:absolute;left:-3900px;width:50px;height:50px;background:#ff00ff'></div>
+                </div><div style='position:absolute;top:8000px;width:20px;height:20px'></div>";
+            let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: ed.page.as_deref() }).expect("overflow");
+            ed.transact(db, sheet_model::Transaction::new("Artwork", plan.operations));
+            ed.fitted = true;
+            ed.set_camera([0., 0.], 1.);
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1180., 800.), rune::Env::default());
+        rt.frame(0.);
+        rt.frame(0.016);
+        assert!(rt.state.editor().expect("editor").paint_bounds.get().is_some());
+        assert!(has_fill(&rt, [1., 0., 1., 1.]), "visible child outside an offscreen frame");
+        rt.update(|app, _| app.with_editor(|ed, db| {
+            let page = ed.page.clone().expect("page");
+            ed.patch_styles(db, &page, [("transform".into(), Some("translateX(-3900px)".into()))].into(), "Move page");
+        }));
+        rt.frame(0.016);
+        assert!(has_fill(&rt, [0., 1., 1., 1.]), "the page brings the distant box into view");
+    }
+
+    #[test]
     fn open_page_keeps_distant_artwork_visible_across_zoom_levels() {
         let mut app = crate::App::init_at(":memory:".into(), true);
         app.create();
@@ -2687,10 +3041,7 @@ mod tests {
                 ed.set_camera([320. - 5170. * zoom, 240. - 5170. * zoom], zoom);
             });
             rt.frame(i as f64);
-            assert!(rt.instances().iter().any(|p| {
-                let [r, g, b, a] = p.fill;
-                r > 0.99 && g < 0.01 && b > 0.99 && a > 0.99
-            }), "missing artwork at {zoom}×");
+            assert!(has_fill(&rt, [1., 0., 1., 1.]), "missing artwork at {zoom}×");
         }
     }
 

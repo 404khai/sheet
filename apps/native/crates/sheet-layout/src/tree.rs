@@ -118,7 +118,7 @@ struct Node<C> {
     gap: [f32; 2],
     children: Vec<NodeId>,
     context: Option<C>,
-    cache: Cache,
+    cache: Option<Box<Cache>>,
     unrounded: Layout,
     rounded: Layout,
     /// The absolute boxes this one contains, wherever they sit below it.
@@ -156,7 +156,7 @@ impl<C> Tree<C> {
             style,
             children,
             context,
-            cache: Cache::new(),
+            cache: None,
             unrounded: Layout::new(),
             rounded: Layout::new(),
             hoisted: Vec::new(),
@@ -203,7 +203,7 @@ impl<C> Tree<C> {
         let mut next = Some(id);
         while let Some(id) = next {
             let node = &mut self.nodes[usize::from(id)];
-            node.cache.clear();
+            if let Some(cache) = &mut node.cache { cache.clear(); }
             next = node.parent;
         }
     }
@@ -453,15 +453,20 @@ impl<C> LayoutContainingBlock for Pass<'_, C> {
 
 impl<C> CacheTree for Pass<'_, C> {
     fn cache_get(&mut self, id: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
-        self.node_mut(id).cache.get(input)
+        self.node_mut(id).cache.as_mut()?.get(input)
     }
 
     fn cache_store(&mut self, id: NodeId, input: &LayoutInput, output: LayoutOutput) {
-        self.node_mut(id).cache.store(input, output);
+        let node = self.node_mut(id);
+        // Absolute leaves without text or replaced content have no children
+        // to measure. A full Taffy cache per rectangle can cost hundreds of
+        // MiB on a flat page. Keep it for text, flow and container layout.
+        if node.context.is_none() && node.children.is_empty() && node.style.position.is_out_of_flow() { return; }
+        node.cache.get_or_insert_with(Default::default).store(input, output);
     }
 
     fn cache_clear(&mut self, id: NodeId) {
-        self.node_mut(id).cache.clear();
+        if let Some(cache) = &mut self.node_mut(id).cache { cache.clear(); }
     }
 }
 
@@ -559,6 +564,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn absolute_leaves_track_their_container_without_a_cache_per_rectangle() {
+        let mut tree = Tree::<()>::with_capacity(1025);
+        let rectangles: Vec<_> = (0..1024).map(|_| tree.add(Style {
+            position: Position::Absolute,
+            size: Size { width: Dimension::percent(0.5), height: Dimension::length(30.) },
+            ..Style::default()
+        }, None, Vec::new())).collect();
+        let last = rectangles[1023];
+        let root = tree.add(Style {
+            display: Display::Block,
+            size: Size { width: Dimension::length(800.), height: Dimension::length(600.) },
+            ..Style::default()
+        }, None, rectangles);
+        for width in [800., 480.] {
+            tree.nodes[usize::from(root)].style.size.width = Dimension::length(width);
+            tree.changed(last);
+            tree.compute(root, Size::MAX_CONTENT, &mut |_, _, _, _| Size::ZERO);
+            assert_eq!(tree.rounded(last).size.width, width / 2.);
+            assert_eq!(tree.nodes.iter().filter(|n| n.cache.is_some()).count(), 1);
+        }
+    }
+
+    #[test]
     fn a_change_reaches_the_root_past_a_box_with_nothing_to_forget() {
         let mut tree = Tree::with_capacity(4);
         let text = tree.add(Style::default(), Some(()), Vec::new());
@@ -571,7 +599,7 @@ mod tests {
         };
         assert_eq!(laid_out(&mut tree, 10.0), 10.0);
         assert_eq!(laid_out(&mut tree, 20.0), 10.0, "nothing says the text changed");
-        tree.nodes[usize::from(middle)].cache.clear();
+        tree.nodes[usize::from(middle)].cache = None;
         tree.changed(text);
         assert_eq!(laid_out(&mut tree, 20.0), 20.0);
     }

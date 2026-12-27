@@ -1,7 +1,110 @@
-use super::{Document, Editor, Gesture, HashSet, Node, NodeId, Operation, Transaction};
+use super::{Document, Editor, Gesture, HashMap, HashSet, Node, NodeId, Operation, Transaction};
 use sheet_db::Db;
+use std::sync::{Arc, Weak};
+
+/// One conservative rectangle per run of siblings. Keep the document's
+/// order, so narrowing the search cannot reorder equal z-indices.
+#[derive(Default)]
+pub(super) struct FrameBounds {
+    layout: Weak<sheet_layout::Layout>,
+    by_parent: HashMap<usize, Siblings>,
+}
+
+struct Siblings {
+    blocks: Vec<[f32; 4]>,
+    widest: f32,
+}
+
+impl Siblings {
+    const BLOCK: usize = 64;
+
+    fn new(ed: &Editor, parent: usize) -> Self {
+        let boxes = &ed.layout.boxes;
+        let mut widest = 0_f32;
+        let blocks = boxes[parent].children.chunks(Self::BLOCK).map(|indices| {
+            let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+            for &i in indices {
+                let b = &boxes[i];
+                widest = widest.max(b.rect[2]);
+                // SVG overflow is unbounded. Distance to a transformed
+                // frame is measured in its own coordinates when zooming.
+                if b.unclipped_svg || !ed.styled.nodes[b.styled].style.transforms().is_empty() {
+                    bounds = [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY];
+                    continue;
+                }
+                let [x, y, w, h] = b.rect;
+                for [left, top, right, bottom] in [b.paint_bounds, b.hit_bounds, [x, y, x + w, y + h]] {
+                    bounds[0] = bounds[0].min(left);
+                    bounds[1] = bounds[1].min(top);
+                    bounds[2] = bounds[2].max(right);
+                    bounds[3] = bounds[3].max(bottom);
+                }
+            }
+            bounds
+        }).collect();
+        Self { blocks, widest }
+    }
+
+    /// Leave the original slice in place if nothing was excluded.
+    fn filter(&self, frames: &[usize], include: impl Fn([f32; 4]) -> bool) -> Option<Vec<usize>> {
+        let mut out: Option<Vec<usize>> = None;
+        for (i, (&bounds, block)) in self.blocks.iter().zip(frames.chunks(Self::BLOCK)).enumerate() {
+            if !include(bounds) {
+                out.get_or_insert_with(|| frames[..i * Self::BLOCK].to_vec());
+            } else if let Some(out) = &mut out {
+                out.extend_from_slice(block);
+            }
+        }
+        out
+    }
+}
 
 impl Editor {
+    fn frame_blocks(&self, parent: usize) -> Option<std::cell::RefMut<'_, Siblings>> {
+        let frames = &self.layout.boxes[parent].children;
+        if frames.len() < 1024 { return None; }
+        let mut index = self.frame_bounds.borrow_mut();
+        // A layout replacement or an in-place Arc::make_mut invalidates
+        // the weak identity without keeping an old tree alive.
+        if index.layout.as_ptr() != Arc::as_ptr(&self.layout) {
+            index.layout = Arc::downgrade(&self.layout);
+            index.by_parent.clear();
+        }
+        Some(std::cell::RefMut::map(index, |index| {
+            index.by_parent.entry(parent).or_insert_with(|| Siblings::new(self, parent))
+        }))
+    }
+
+    pub(crate) fn indexed_width(&self, parent: usize) -> Option<f32> {
+        self.frame_blocks(parent).map(|index| index.widest)
+    }
+
+    pub(crate) fn frame_candidates(&self, parent: usize, [l, t, r, b]: [f32; 4]) -> Option<Vec<usize>> {
+        self.frame_blocks(parent)?.filter(&self.layout.boxes[parent].children, |[x0, y0, x1, y1]| {
+            x1 >= l && y1 >= t && x0 <= r && y0 <= b
+        })
+    }
+
+    /// The closest frame in any one block bounds the distance we need to
+    /// search. A screen-sized query would cover every frame at fit zoom.
+    pub(super) fn zoom_candidates(&self, parent: usize, [x, y]: [f32; 2]) -> Option<Vec<usize>> {
+        let index = self.frame_blocks(parent)?;
+        let frames = &self.layout.boxes[parent].children;
+        let distance = |[l, t, r, b]: [f32; 4]| {
+            let dx = (l - x).max(x - r).max(0.);
+            let dy = (t - y).max(y - b).max(0.);
+            dx * dx + dy * dy
+        };
+        let (block, _) = index.blocks.iter().enumerate()
+            .min_by(|(_, a), (_, b)| distance(**a).total_cmp(&distance(**b)))?;
+        let start = block * Siblings::BLOCK;
+        let sample = &frames[start..frames.len().min(start + Siblings::BLOCK)];
+        let (nearest, _) = self.nearest_zoom_limit([x, y], sample);
+        // Include ties and allow for rounding in the block's right/bottom edges.
+        let radius = nearest.sqrt() + 0.5;
+        index.filter(frames, |bounds| distance(bounds) <= radius * radius)
+    }
+
     pub fn layer_has_children(&self, id: &str) -> bool {
         match self.index.children(id) {
             [] => false,
