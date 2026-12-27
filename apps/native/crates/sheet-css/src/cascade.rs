@@ -1429,6 +1429,12 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &DeclMap, s: &mut C
         _ => {}
     }
     if matches!(tag.as_str(), "button" | "input" | "select" | "textarea") {
+        if !s.appearance_none && let Some(input) = sheet_model::controls::Input::of(&tag, &element.attributes) {
+            let [w, h] = input.size();
+            if !set("width") { s.width = Length::px(w); }
+            if !set("height") { s.height = Length::px(h); }
+            if !set("box-sizing") { s.box_sizing_border = true; }
+        }
         if !set("font-size") {
             s.font_size = 13.333;
             own.push("font-size");

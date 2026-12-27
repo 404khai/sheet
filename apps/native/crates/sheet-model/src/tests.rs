@@ -59,6 +59,23 @@ fn design_materials_round_trip_and_default_to_light() {
 }
 
 #[test]
+fn native_input_kinds_and_range_ticks_are_stable_across_renderers() {
+    use crate::controls::{Input, RangeInput};
+    let attrs = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).into(), (*v).to_owned())).collect::<crate::Props>();
+    let switch = attrs(&[("type", "checkbox"), ("role", "switch")]);
+    assert_eq!(Input::of("input", &switch), Some(Input::Switch));
+    assert_eq!(Input::of("button", &switch), None);
+    let parse = |pairs| RangeInput::from_attributes(&attrs(pairs));
+    let range = parse(&[("min", "-2"), ("max", "3"), ("step", "2"), ("value", "1")]);
+    assert_eq!(range.value, 2.);
+    assert_eq!((range.at(0.), range.at(1.)), (-2., 2.));
+    assert_eq!(parse(&[("max", "NaN"), ("value", "inf")]).value, 50.);
+    assert_eq!(parse(&[("min", "4"), ("max", "-5")]).fraction(), 0.);
+    assert_eq!(parse(&[("step", "any")]).at(0.125), 12.5);
+    assert!((parse(&[("min", "0.1"), ("max", "0.3"), ("step", "0.1")]).at(1.) - 0.3).abs() < 1e-8);
+}
+
+#[test]
 fn operation_progress_counts_successes_without_exposing_partial_failures() {
     let doc = sample();
     let patch = |id: &str| Operation::NodePatch { id: id.into(), patch: NodePatch::Text { text: "changed".into() } };

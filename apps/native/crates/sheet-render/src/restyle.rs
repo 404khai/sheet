@@ -12,6 +12,7 @@ pub fn paint_only(old: &ComputedStyle, new: &ComputedStyle) -> bool {
     let mut paint = old.clone();
     paint.opacity = new.opacity;
     paint.color = new.color;
+    paint.accent_color = new.accent_color;
     paint.background_color = new.background_color;
     paint.radius = new.radius.clone();
     let old_text_shadows = paint.text_shadows().to_vec();

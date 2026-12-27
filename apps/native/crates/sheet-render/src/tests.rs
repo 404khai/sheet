@@ -1203,6 +1203,36 @@ fn open_page_exports_crop_to_the_artwork_but_bounded_pages_keep_their_edges() {
 }
 
 #[test]
+fn native_form_controls_share_geometry_and_tint_with_vector_exports() {
+    let doc = Document::empty("d", "Controls", 0.);
+    let html = "<main style='display:flex;align-items:center;gap:12px;accent-color:#2468db'>\
+        <input type='checkbox' role='switch' checked><input type='range' value='75' style='width:180px'>\
+        <input type='radio' checked><input type='checkbox' checked value='private-value'>\
+        <input type='checkbox' style='appearance:none;width:32px;height:24px'></main>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let doc = doc.apply(&sheet_model::Transaction::new("Controls", import.operations)).unwrap().document;
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let index = doc.index();
+    let controls = index.children(&doc.roots[0]);
+    let part = |i: usize, expected: [f32; 2]| {
+        let b = &layout.boxes[layout.by_node[&controls[i]]];
+        let [_, _, w, h] = b.rect;
+        assert_eq!([w, h], expected);
+        crate::form::control(&styled.nodes[b.styled], w, h)
+    };
+    let switch = part(0, [51., 31.]).expect("switch");
+    assert_eq!(switch.parts[0].fill.to_hex(), "#2468db");
+    assert_eq!(switch.parts[1].rect, [22., 2., 27., 27.]);
+    let slider = part(1, [180., 32.]).expect("slider");
+    assert!(slider.parts[2].rect[0] > 110.);
+    assert_eq!(part(2, [20., 20.]).expect("radio").parts.len(), 2);
+    assert!(part(3, [20., 20.]).expect("check").check.is_some());
+    assert!(part(4, [32., 24.]).is_none());
+    let svg = crate::vector::svg(Arc::new(doc), &opts(None, 1.)).unwrap().svg;
+    assert!(svg.contains("#2468db") && !svg.contains("private-value"));
+}
+
+#[test]
 fn svg_export_draws_boxes_borders_gradients_and_wrapped_text_as_vectors() {
     let doc = Document::empty("d", "D", 0.0);
     let html = r#"<div style="position:absolute;left:0;top:0;width:240px;padding:12px;background:linear-gradient(90deg,#ff0000,#0000ff);border:2px solid #00ff00;border-radius:8px"><p style="margin:0;font-size:16px;color:#111111">A headline long enough to wrap onto a second line &amp; more</p></div>"#;

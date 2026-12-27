@@ -2254,7 +2254,8 @@ impl Paint<'_> {
         let has_image = matches!(b.content, Content::Image { .. });
         let has_svg = matches!(b.content, Content::Svg);
         let has_bg_layers = !b.anonymous && has_layers(s, b.padding);
-        let has_visual = fill.is_some() || border.is_some() || media.is_some() || has_image || has_svg || has_bg_layers;
+        let control = if matches!(b.content, Content::Field(_)) { crate::form::control(node, w, h) } else { None };
+        let has_visual = fill.is_some() || border.is_some() || media.is_some() || has_image || has_svg || has_bg_layers || control.is_some();
         if depth > 0 && !recurse && !has_visual {
             return None;
         }
@@ -2276,7 +2277,9 @@ impl Paint<'_> {
         let radii = corners_elliptical(s, w, h);
         let mut content = Vec::with_capacity(children.len() + 1);
         content.extend(media.map(|px| media_layer(px, w, h, &radii)));
-        if has_svg {
+        if let Some(control) = control {
+            content.push(control.draw(w, h));
+        } else if has_svg {
             let layer = el().absolute(0.0, 0.0).size(w, h);
             content.push(match svg(self.doc, self.styled, b) {
                 Leaf::Svg(shape) => layer.shape(shape),
@@ -2400,7 +2403,11 @@ impl Paint<'_> {
             Some(Leaf::Picture(px)) => content.push(el().absolute(0.0, 0.0).size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)),
             Some(Leaf::Field([left, top, inner, line], text)) => {
                 let Content::Field(run) = &b.content else { return None };
-                content.push(self.text(text, run, i, inner, line).absolute(left, top));
+                if let Some(control) = crate::form::control(node, w, h) {
+                    content.push(control.draw(w, h));
+                } else {
+                    content.push(self.text(text, run, i, inner, line).absolute(left, top));
+                }
             }
             None => if let Content::Image { src } = &b.content {
                 content.push(self.picture(src, s, w, h, b.padding));

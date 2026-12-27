@@ -407,7 +407,25 @@ impl Writer<'_> {
         match &b.content {
             Content::Svg => content.extend(self.svg(i, rect)),
             Content::Image { src } => content.extend(self.img(src, s, rect, b.padding, &radii)),
-            Content::Field(run) => content.extend(self.text(run, ink::field(run, s, rect, b.padding), s, (rect, b.padding), false)),
+            Content::Field(run) => {
+                if let Some(control) = crate::form::control(node, rect[2], rect[3]) {
+                    for part in control.parts {
+                        let [x, y, w, h] = part.rect;
+                        let geom = shape([rect[0] + x, rect[1] + y, w, h], [[part.radius; 2]; 4]);
+                        let color = part.fill.with_alpha(part.fill.a * control.opacity);
+                        content.push(painted(geom, Some(&Paint::Color(color))));
+                    }
+                    if let Some([x, y, size]) = control.check
+                        && let Some((_, rest)) = crate::form::CHECK.split_once(" d=\"")
+                        && let Some((d, _)) = rest.split_once('"')
+                    {
+                        content.push(Element::new("path").with("d", d).with("fill", "#ffffff").with("opacity", control.opacity)
+                            .with("transform", format!("translate({} {}) scale({})", rect[0] + x, rect[1] + y, size / 16.)));
+                    }
+                } else {
+                    content.extend(self.text(run, ink::field(run, s, rect, b.padding), s, (rect, b.padding), false));
+                }
+            }
             Content::Box | Content::Text(_) => {}
         }
         content.extend(self.children(i));

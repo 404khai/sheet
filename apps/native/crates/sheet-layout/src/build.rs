@@ -422,8 +422,10 @@ impl<'a> Builder<'a> {
             }
             "input" | "textarea" | "select" => {
                 let mut b = RunBuilder::new(s);
-                let value = attrs.get("value").cloned().filter(|v| !v.is_empty());
-                let placeholder = attrs.get("placeholder").cloned();
+                // A range or toggle's submitted value is not its visible label.
+                let field = sheet_model::controls::Input::of(tag, attrs).is_none();
+                let value = attrs.get("value").filter(|v| field && !v.is_empty()).cloned();
+                let placeholder = attrs.get("placeholder").filter(|_| field).cloned();
                 let mut run = match (value, placeholder) {
                     (Some(v), _) => {
                         b.push(&v, s, None);
