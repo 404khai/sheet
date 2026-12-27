@@ -1933,6 +1933,79 @@ fn copy_duplicate_and_delete_keep_sibling_subtrees_together() {
     });
 }
 
+/// An editor with " Hello" typed after "Members only" and the text field still open.
+fn typing_in_a_saved_design(path: &std::path::Path) -> (rune::Runtime<App>, String) {
+    let mut app = App::init_at(path.into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.drop_text(db, [80., 80.], "Members only");
+        let id = ed.selected.clone().expect("text layer");
+        assert!(ed.begin_canvas_text(&id));
+    });
+    let id = app.editor().expect("editor").design.id.clone();
+    let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    rt.update(|_, tx| tx.focus("canvas-text", false));
+    rt.frame(0.016);
+    for key in [rune::Key::End, rune::Key::Text(" Hello".into())] {
+        rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+        rt.frame(0.016);
+    }
+    assert_eq!(rt.state.editor().expect("editor").canvas_text.as_ref().expect("editing").edit.text, "Members only Hello");
+    (rt, id)
+}
+
+fn saved_html(app: &App, id: &str) -> String {
+    app.db.as_ref().expect("db").get(id).expect("design").document.portable_html()
+}
+
+#[test]
+fn closing_a_tab_saves_the_text_still_being_typed() {
+    let dir = tempfile::tempdir().expect("library");
+    let (mut rt, id) = typing_in_a_saved_design(&dir.path().join("sheet.db"));
+    rt.key(rune::KeyEvent { key: rune::Key::Command('w'), mods: rune::Mods { cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Default::default() } });
+    rt.frame(0.016);
+    assert!(rt.state.editor().is_none(), "the tab closed");
+    assert!(saved_html(&rt.state, &id).contains("Members only Hello"));
+}
+
+#[test]
+fn quitting_saves_text_being_typed_in_the_open_and_parked_tabs() {
+    let dir = tempfile::tempdir().expect("library");
+    for park in [false, true] {
+        let (mut rt, id) = typing_in_a_saved_design(&dir.path().join(format!("{park}.db")));
+        if park {
+            rt.state.create();
+            assert!(rt.state.background.iter().any(|ed| ed.design.id == id && ed.canvas_text.is_some()));
+        }
+        rt.update(crate::save_cameras_on_quit);
+        assert!(saved_html(&rt.state, &id).contains("Members only Hello"), "parked: {park}");
+        assert!(rt.state.db.as_ref().expect("db").editor_focus().expect("focus").is_none(), "saving must not publish the selection again");
+    }
+}
+
+#[test]
+fn a_tab_stays_open_when_its_typed_text_cannot_be_saved_but_a_delete_still_closes_it() {
+    let dir = tempfile::tempdir().expect("library");
+    let (mut rt, id) = typing_in_a_saved_design(&dir.path().join("sheet.db"));
+    // The layer's text changes underneath the open field, as an agent's edit would.
+    rt.state.with_editor(|ed, db| {
+        let text = ed.canvas_text.as_ref().expect("editing").text.clone();
+        let patch = sheet_model::Operation::NodePatch { id: text, patch: sheet_model::ops::NodePatch::Text { text: "Agent".into() } };
+        ed.transact(db, sheet_model::Transaction::new("Agent", vec![patch]));
+    });
+    rt.state.create();
+    rt.state.close_tab(&id);
+    let ed = rt.state.editor().expect("the refused tab is shown");
+    assert_eq!(ed.design.id, id);
+    assert_eq!(ed.canvas_text.as_ref().expect("still editing").edit.text, "Members only Hello");
+    assert!(ed.status.as_deref().is_some_and(|s| s.contains("Text changed elsewhere")), "{:?}", ed.status);
+    rt.state.close_tab_inner(&id, None);
+    assert!(!rt.state.tab_order.contains(&id));
+    assert!(saved_html(&rt.state, &id).contains("Agent"));
+}
+
 #[test]
 fn arrows_edit_text_without_nudging_the_layer() {
     let mut app = editor_with_text();

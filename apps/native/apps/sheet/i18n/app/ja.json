@@ -520,6 +520,7 @@
   "Find layers on this page": "このページのレイヤーを検索",
   "Finding Figma imports…": "Figmaの読み込みを検索中…",
   "Finish editing before you review component links.": "コンポーネントのリンクを確認する前に編集を終えてください。",
+  "Finish or discard the unsaved text edit before closing this tab.": "このタブを閉じる前に、未保存のテキスト編集を完了または破棄してください。",
   "Finish or discard the unsaved text edit in “{{0}}” before restarting.": "再起動する前に「{{0}}」の未保存のテキスト編集を完了または破棄してください。",
   "Finish pen path": "ペンのパスを完了",
   "Finish the current edit before importing from Figma.": "Figmaから読み込む前に、現在の編集を終えてください。",

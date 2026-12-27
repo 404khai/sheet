@@ -785,7 +785,7 @@ impl App {
             if let Some(session) = page.sessions.remove(design) { session.closed.store(true, Ordering::Relaxed); }
             if page.opening.as_deref() == Some(design) { page.opening = None; }
         }
-        self.close_tab(design);
+        self.close_tab_inner(design, None);
         if let Ok(db) = &self.db && let Err(error) = db.drop_copy(design) { self.show_error(error.to_string()); }
     }
 

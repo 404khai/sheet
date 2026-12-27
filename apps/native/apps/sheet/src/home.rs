@@ -355,7 +355,8 @@ impl App {
             _ => None,
         }) else { return };
         if self.tab_order.iter().any(|t| *t == id) {
-            self.close_tab(&id);
+            // The design is going away, so text still being typed in it must not hold the tab open.
+            self.close_tab_inner(&id, None);
         }
         #[cfg(target_arch = "wasm32")]
         {
