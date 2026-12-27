@@ -186,67 +186,6 @@ fn opencode_prefers_existing_jsonc_and_keeps_comments_and_other_settings() {
 }
 
 #[test]
-fn opencode_repairs_jsonc_with_options_from_a_legacy_json_sibling() {
-    let h = tempfile::tempdir().expect("home");
-    let home = h.path();
-    let dir = home.join(".config/opencode");
-    std::fs::create_dir_all(&dir).expect("opencode folder");
-    let jsonc = dir.join("opencode.jsonc");
-    let legacy = dir.join("opencode.json");
-    std::fs::write(&jsonc, r#"{
-  // keep this comment
-  "theme": "system",
-  "mcp": {
-    "servers": {
-      "example": { "type": "local", "command": ["/bin/true"] }
-    }
-  }
-}
-"#).expect("jsonc");
-    let old = r#"{"mcp":{"sheet":{"type":"remote","url":"http://127.0.0.1:9999/mcp","enabled":false,"timeout":30,"headers":{"X-Test":"yes"},"oauth":{"clientId":"sheet-client","clientSecret":"s3","callbackPort":43123,"redirectUri":"http://127.0.0.1:43123/callback"}}}}"#;
-    std::fs::write(&legacy, old).expect("legacy json");
-    // The old file still provides the active Sheet entry; repairing .jsonc must look like an
-    // update (so the background server stays wanted and the UI offers Repair), not Missing.
-    assert_eq!(configuration(Agent::OpenCode, URL, home), Configuration::NeedsUpdate);
-
-    let (path, status) = install_agent(Agent::OpenCode, URL, home).expect("repair");
-    assert_eq!((path.as_path(), status), (jsonc.as_path(), Installed::Updated));
-    let text = std::fs::read_to_string(&jsonc).expect("repaired jsonc");
-    assert!(text.contains("// keep this comment"), "{text}");
-    let cfg = jsonc_value(&text);
-    assert_eq!(cfg["mcp"]["servers"]["sheet"], serde_json::json!({
-        "type": "remote", "url": URL, "enabled": true, "timeout": 30, "headers": { "X-Test": "yes" },
-        "oauth": { "client_id": "sheet-client", "client_secret": "s3", "callback_port": 43123, "redirect_uri": "http://127.0.0.1:43123/callback" },
-    }));
-    assert_eq!(cfg["mcp"]["servers"]["example"]["type"], "local");
-    assert_eq!(std::fs::read_to_string(&legacy).expect("legacy json"), old);
-    assert_eq!(configuration(Agent::OpenCode, URL, home), Configuration::Current);
-}
-
-#[test]
-fn opencode_repairs_jsonc_with_a_native_entry_from_the_json_sibling() {
-    let h = tempfile::tempdir().expect("home");
-    let home = h.path();
-    let dir = home.join(".config/opencode");
-    std::fs::create_dir_all(&dir).expect("opencode folder");
-    let jsonc = dir.join("opencode.jsonc");
-    let sibling = dir.join("opencode.json");
-    std::fs::write(&jsonc, "{\n  // preferred file\n}\n").expect("jsonc");
-    std::fs::write(&sibling, r#"{"mcp":{"servers":{"sheet":{"type":"remote","url":"http://127.0.0.1:9999/mcp","timeout":30,"oauth":{"client_id":"sheet-client","callback_port":43123}}}}}"#).expect("sibling");
-    assert_eq!(configuration(Agent::OpenCode, URL, home), Configuration::NeedsUpdate);
-    let (path, status) = install_agent(Agent::OpenCode, URL, home).expect("repair");
-    assert_eq!((path.as_path(), status), (jsonc.as_path(), Installed::Updated));
-    let text = std::fs::read_to_string(&jsonc).expect("repaired jsonc");
-    assert!(text.contains("// preferred file"), "{text}");
-    let cfg = jsonc_value(&text);
-    assert_eq!(cfg["mcp"]["servers"]["sheet"], serde_json::json!({
-        "type": "remote", "url": URL, "enabled": true, "timeout": 30,
-        "oauth": { "client_id": "sheet-client", "callback_port": 43123 },
-    }));
-    assert_eq!(configuration(Agent::OpenCode, URL, home), Configuration::Current);
-}
-
-#[test]
 fn opencode_repair_keeps_comments_inside_the_existing_sheet_entry() {
     let h = tempfile::tempdir().expect("home");
     let home = h.path();

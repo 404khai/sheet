@@ -198,8 +198,7 @@ fn planned_config(agent: Agent, url: &str, path: &Path) -> Result<(Installed, St
         return codex_config(&text, url).map_err(unreadable);
     }
     if agent == Agent::OpenCode {
-        let inherited = opencode_inherited(path);
-        return opencode_config(&text, url, inherited.as_ref()).map_err(unreadable);
+        return opencode_config(&text, url).map_err(unreadable);
     }
     let mut root = if text.trim().is_empty() {
         Json::Object(Vec::new())
@@ -254,7 +253,7 @@ fn jsonc_options() -> ParseOptions {
     }
 }
 
-fn opencode_config(text: &str, url: &str, inherited: Option<&(serde_json::Value, bool)>) -> Result<(Installed, String), String> {
+fn opencode_config(text: &str, url: &str) -> Result<(Installed, String), String> {
     let fresh = text.trim().is_empty();
     let root = CstRootNode::parse(if fresh { "{}" } else { text }, &jsonc_options()).map_err(|e| e.to_string())?;
     let root_obj = root.object_value().ok_or_else(|| "the top-level value must be an object".to_owned())?;
@@ -275,17 +274,10 @@ fn opencode_config(text: &str, url: &str, inherited: Option<&(serde_json::Value,
     if target.is_some() && legacy.is_some() {
         return Err("both mcp.sheet and mcp.servers.sheet exist. Remove the old mcp.sheet entry before connecting Sheet.".into());
     }
-    // An older Sheet wrote opencode.json when opencode.jsonc already existed. Its Sheet entry
-    // is still active in OpenCode, so repairing the .jsonc must carry those options over and
-    // report NeedsUpdate rather than Missing.
-    let (current, from_legacy, inherited_entry) = if target.is_some() {
-        (target.as_ref().and_then(|prop| prop.to_serde_value()), false, false)
-    } else if legacy.is_some() {
-        (legacy.as_ref().and_then(|prop| prop.to_serde_value()), true, false)
-    } else if let Some((value, legacy_shape)) = inherited {
-        (Some(value.clone()), *legacy_shape, true)
+    let (current, from_legacy) = if target.is_some() {
+        (target.as_ref().and_then(|prop| prop.to_serde_value()), false)
     } else {
-        (None, false, false)
+        (legacy.as_ref().and_then(|prop| prop.to_serde_value()), legacy.is_some())
     };
     let mut fields = match current {
         Some(serde_json::Value::Object(fields)) => fields,
@@ -311,7 +303,7 @@ fn opencode_config(text: &str, url: &str, inherited: Option<&(serde_json::Value,
     if target.is_some() && legacy.is_none() && before == entry {
         return Ok((Installed::AlreadyInstalled, text.to_owned()));
     }
-    let status = if target.is_some() || legacy.is_some() || inherited_entry { Installed::Updated } else { Installed::Installed };
+    let status = if target.is_some() || legacy.is_some() { Installed::Updated } else { Installed::Installed };
     let servers = match servers {
         Some(servers) => servers,
         None => mcp.append("servers", CstInputValue::Object(Vec::new()))
@@ -339,23 +331,6 @@ fn opencode_config(text: &str, url: &str, inherited: Option<&(serde_json::Value,
     let mut out = root.to_string();
     if !out.ends_with('\n') { out.push('\n'); }
     Ok((status, out))
-}
-
-/// A legacy Sheet entry in opencode.json can remain active beside a newer opencode.jsonc.
-/// Read either its old `mcp.sheet` or native `mcp.servers.sheet` so repairing the preferred
-/// file keeps options such as a timeout or custom headers. The flag marks the old V1 shape.
-fn opencode_inherited(path: &Path) -> Option<(serde_json::Value, bool)> {
-    if path.file_name().is_none_or(|name| name != "opencode.jsonc") {
-        return None;
-    }
-    let text = std::fs::read_to_string(path.with_file_name("opencode.json")).ok()?;
-    let root = CstRootNode::parse(&text, &jsonc_options()).ok()?;
-    let value = root.to_serde_value()?;
-    let mcp = value.get("mcp")?;
-    if let Some(sheet) = mcp.get("servers").and_then(|servers| servers.get("sheet")).filter(|entry| entry.is_object()) {
-        return Some((sheet.clone(), false));
-    }
-    mcp.get("sheet").filter(|entry| entry.is_object()).cloned().map(|entry| (entry, true))
 }
 
 /// The legacy remote shape used camelCase OAuth keys; V2's native shape uses snake_case.

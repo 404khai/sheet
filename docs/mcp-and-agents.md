@@ -50,7 +50,7 @@ Open **Settings → Agents** in Sheet to inspect, connect, or repair configurati
 | **Pi** | `~/.pi/agent/mcp.json` | JSON `mcpServers.sheet` (`{ "url": "http://127.0.0.1:4100/mcp" }`) |
 | **Prime Agent** | `~/.prime/agent/settings.json` | JSON `mcpServers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp?client=prime-agent" }`) |
 
-Restart your agent or refresh its MCP tools after connecting or changing the server port. If Sheet finds its older OpenCode entry at `mcp.sheet`, it moves that entry under `mcp.servers` and keeps any other options on it. Those options also carry over when the old entry in `opencode.json` is migrated into an existing `opencode.jsonc`.
+Restart your agent or refresh its MCP tools after connecting or changing the server port. If Sheet finds its older OpenCode entry at `mcp.sheet`, it moves that entry under `mcp.servers` and keeps any other options on it.
 
 Sheet recognises an agent by the name its client sends. Prime Agent's client sends none of its own, so its address carries `?client=prime-agent`; without it, Sheet shows it as “Agent” and it can't claim comments assigned to Prime Agent.
 
