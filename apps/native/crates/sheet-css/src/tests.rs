@@ -22,6 +22,29 @@ fn failed_variable_substitution_unsets_the_winning_declaration() {
 }
 
 #[test]
+fn preview_checks_each_control_independently_and_keeps_repeated_tests_consistent() {
+    let document = Document::empty("d", "Controls", 0.);
+    let html = document.import_html("<main><input type='checkbox' checked><input type='checkbox'><input type='checkbox' checked>\
+        <select multiple><option selected>First</option><option>Second</option></select><input type='text'></main>",
+        sheet_model::html::Target::Append { parent: None }).unwrap();
+    let document = document.apply(&sheet_model::Transaction::new("Preview", html.operations)).unwrap().document;
+    let index = document.index();
+    let possible = |s| crate::rules::preview_selector_matches(&document, &index, s);
+    for selector in [
+        "input:checked + input:checked", "input:not(:checked) + input:not(:checked)",
+        "input:checked + input:checked + input:not(:checked):hover:not(:active)",
+        "option:checked + option:checked", "option:not(:checked) + option:not(:checked)",
+        "option:checked + option:not(:checked)", "option:not(:checked) + option:checked",
+    ] {
+        assert!(possible(selector), "{selector}");
+    }
+    for selector in ["input:checked:not(:checked)", "option:checked:not(:checked)", "input[type=text]:checked",
+        ".elsewhere input:checked + input:checked", "input:checked + .missing:checked"] {
+        assert!(!possible(selector), "{selector}");
+    }
+}
+
+#[test]
 fn preview_probes_positive_and_negated_interactions_independently() {
     let document = Document::empty("d", "Preview", 0.);
     let html = document.import_html("<nav class='card'></nav>", sheet_model::html::Target::Append { parent: None }).unwrap();
