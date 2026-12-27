@@ -1076,7 +1076,7 @@ impl Builder<'_> {
                 let first = self.nodes.len();
                 let first_later = self.later.len();
                 let namespace = if svg { Namespace::Svg } else { Namespace::Html };
-                let pre = !svg && tag_name == "pre";
+                let pre = !svg && (tag_name == "pre" || styles.get("white-space").is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "pre" | "pre-wrap" | "break-spaces")));
                 self.nodes.push(Node::Element(ElementNode { id: id.clone(), parent_id: parent, order, namespace, tag: tag_name, attributes, styles }));
                 let mut n = 0.0;
                 for (i, child) in children.iter().enumerate() {

@@ -1672,6 +1672,35 @@ mod variables {
 }
 
 #[test]
+fn white_space_pre_on_non_pre_elements_keeps_newlines() {
+    let blank = Document::empty("d", "Text", 0.);
+    let import = |html: &str| {
+        let plan = blank.import_html(html, html::Target::Append { parent: None }).expect("markup");
+        blank.apply(&Transaction::new("Import", plan.operations)).expect("insert").document
+    };
+    for style in ["pre", "pre-wrap", "break-spaces"] {
+        let doc = import(&format!("<div style='white-space:{style}'>One\nTwo</div>"));
+        let text = doc.nodes.values().find_map(|n| match n {
+            Node::Text(t) => Some(t.text.as_str()),
+            _ => None,
+        }).expect("a text node");
+        assert_eq!(text, "One\nTwo", "white-space:{style} preserves the newline");
+    }
+    let doc = import("<div style='white-space:pre'><span>One\n  Two</span></div>");
+    let text = doc.nodes.values().find_map(|n| match n {
+        Node::Text(t) => Some(t.text.as_str()),
+        _ => None,
+    }).expect("a text node");
+    assert_eq!(text, "One\n  Two", "white-space inherits into descendants");
+    let doc = import("<div>One\nTwo</div>");
+    let text = doc.nodes.values().find_map(|n| match n {
+        Node::Text(t) => Some(t.text.as_str()),
+        _ => None,
+    }).expect("a text node");
+    assert_eq!(text, "One Two", "normal white-space still collapses");
+}
+
+#[test]
 fn html_limits_nesting_before_building_the_raw_tree_but_allows_wide_imports() {
     let blank = Document::empty("d", "Layers", 0.);
     let import = |html: &str| blank.import_html(html, html::Target::Append { parent: None });
