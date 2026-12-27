@@ -2933,16 +2933,24 @@ mod tests {
         let blur = |rt: &rune::Runtime<crate::App>, i: usize| {
             rt.elements().iter().find(|e| e.key.as_ref() == Some(&panels[i])).map(|e| e.backdrop_blur)
         };
+        // Native glass adds a backdrop pass in addition to the CSS blur. The
+        // CSS fallback has no lens, and the overview must never issue one.
+        let lenses = |rt: &rune::Runtime<crate::App>| rt.effect_backdrops().iter().filter(|e| e.coalesce).count();
+        let detailed = lenses(&rt);
+        assert!(detailed <= 4, "distant panels requested backdrop passes");
         assert_eq!(blur(&rt, 0), Some(12.));
         assert_eq!(blur(&rt, 10), None);
         rt.wheel_event(rune::WheelEvent::new(0., -4000.).at(600., 400.));
         rt.frame(0.016);
         assert_eq!(blur(&rt, 0), None);
         assert_eq!(blur(&rt, 10), Some(12.));
+        assert!(lenses(&rt) <= 4);
+        assert_eq!(lenses(&rt) > 0, detailed > 0);
         for (zoom, expected) in [(0.1, 0.), (1., 12.)] {
             rt.update(|app, _| app.with_editor(|ed, _| ed.set_camera([0., 0.], zoom)));
             rt.frame(0.016);
             assert_eq!(blur(&rt, 0), Some(expected));
+            assert_eq!(lenses(&rt), if zoom == 0.1 { 0 } else { detailed });
         }
     }
 
