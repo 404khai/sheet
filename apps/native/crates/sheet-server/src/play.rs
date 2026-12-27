@@ -104,7 +104,7 @@ pub(crate) fn is_frame(doc: &Document, id: &str) -> bool {
     })
 }
 
-fn scope(doc: &Document, index: &sheet_model::Index, root: &str, asset_root: &str) -> Option<Document> {
+fn scope(doc: &Document, index: &sheet_model::Index, root: &str) -> Option<Document> {
     if !is_frame(doc, root) {
         return None;
     }
@@ -171,11 +171,6 @@ fn scope(doc: &Document, index: &sheet_model::Index, root: &str, asset_root: &st
     if !doc.nodes.contains_key(root) {
         return None;
     }
-    let rewrite = |value: &mut String| {
-        *value = value
-            .replace("/api/asset/", asset_root)
-            .replace("asset:", asset_root);
-    };
     for (id, node) in doc.nodes.iter_mut() {
         let Node::Element(element) = node else {
             continue;
@@ -196,15 +191,6 @@ fn scope(doc: &Document, index: &sheet_model::Index, root: &str, asset_root: &st
                     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.')
                 })
         });
-        for value in element
-            .attributes
-            .values_mut()
-            .chain(element.styles.values_mut())
-        {
-            if value.contains("asset:") || value.contains("/api/asset/") {
-                rewrite(value);
-            }
-        }
         if frames.contains(id) {
             element.parent_id = None;
             element.attributes.insert(FRAME_ATTR.into(), String::new());
@@ -232,12 +218,33 @@ fn scope(doc: &Document, index: &sheet_model::Index, root: &str, asset_root: &st
             if unscoped.contains(&(sheet_id.clone(), rule_id.clone())) {
                 rule.declarations.retain(|_, value| sheet_model::assets::css_references(value).next().is_none());
             }
-            for value in rule.declarations.values_mut() {
-                rewrite(value);
-            }
         }
     }
     Some(doc)
+}
+
+fn browser_frame(doc: &Arc<Document>, root: &str, db: &Db, device: PreviewDevice, token: &str) -> Option<Document> {
+    let mut frame = scope(doc, &doc.index(), root)?;
+    configure_frames(&mut frame, device, &format!("/api/play/{token}/still/"));
+    // Measure container queries while stored image URLs still resolve. The
+    // browser's token-scoped URLs only belong in the delivered preview.
+    let images = crate::tools::design_images(db, doc);
+    crate::web_export::materials::for_browser(&mut frame, Some(&images));
+    let asset_root = format!("/api/play/{token}/asset/");
+    let rewrite = |value: &mut String| {
+        if value.contains("asset:") || value.contains("/api/asset/") {
+            *value = value.replace("/api/asset/", &asset_root).replace("asset:", &asset_root);
+        }
+    };
+    for (_, node) in frame.nodes.iter_mut() {
+        if let Node::Element(e) = node {
+            e.attributes.values_mut().chain(e.styles.values_mut()).for_each(rewrite);
+        }
+    }
+    for rule in frame.stylesheets.values_mut().flat_map(|sheet| sheet.rules.values_mut()) {
+        rule.declarations.values_mut().for_each(rewrite);
+    }
+    Some(frame)
 }
 
 fn html(request: Request, body: String, policy: &str) {
@@ -513,7 +520,7 @@ pub(super) fn serve(request: Request, db: &Db, db_path: &Path, bound: SocketAddr
     };
     let asset_path = format!("/api/play/{token}/asset/");
     if let Some(asset) = route.strip_prefix("asset/") {
-        if scope(&doc, &doc.index(), &claims.root, "/api/asset/").is_some_and(|doc| {
+        if scope(&doc, &doc.index(), &claims.root).is_some_and(|doc| {
             sheet_render::asset_ids_in(&doc)
                 .iter()
                 .any(|id| id == asset)
@@ -535,7 +542,7 @@ pub(super) fn serve(request: Request, db: &Db, db_path: &Path, bound: SocketAddr
             }
             None => None,
         };
-        let Some(doc) = scope(&doc, &doc.index(), &claims.root, "/api/asset/") else {
+        let Some(doc) = scope(&doc, &doc.index(), &claims.root) else {
             return missing(request);
         };
         let frame = if let Some(material) = selected.as_deref() {
@@ -587,12 +594,10 @@ pub(super) fn serve(request: Request, db: &Db, db_path: &Path, bound: SocketAddr
             );
         }
         "frame" => {
-            let Some(mut doc) = scope(&doc, &doc.index(), &claims.root, &asset_path) else {
+            let Some(doc) = browser_frame(&doc, &claims.root, db, device, token) else {
                 return missing(request);
             };
             let still_root = format!("/api/play/{token}/still/");
-            configure_frames(&mut doc, device, &still_root);
-            crate::web_export::materials::for_browser(&mut doc, None);
             let mut page = doc.preview_page(&nonce);
             let script = include_str!("play_frame.js");
             let end = page.len() - "</body></html>".len();
@@ -633,7 +638,7 @@ mod tests {
             }, device);
             let id = frame.id().to_owned();
             let doc = Document::empty("d", "Mobile", 0.).apply(&Transaction::new("Insert", vec![Operation::NodeInsert { node: frame }])).unwrap().document;
-            let mut scoped = scope(&doc, &doc.index(), &id, "/api/asset/").expect("preview");
+            let mut scoped = scope(&doc, &doc.index(), &id).expect("preview");
             assert_eq!(viewport(&scoped, &id, PreviewDevice::Frame), (authored.round() as f32, 1600.));
             assert_eq!(viewport(&scoped, &id, PreviewDevice::Phone), (width, height));
             configure_frames(&mut scoped, PreviewDevice::Phone, "/still/");
@@ -648,6 +653,28 @@ mod tests {
     }
 
     #[test]
+    fn browser_materials_measure_stored_images_before_rewriting_asset_urls() {
+        let db = Db::in_memory().expect("db");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(300, 60).write_to(&mut png, image::ImageFormat::Png).expect("PNG");
+        let asset = db.create_asset(None, "photo.png", "image/png", &png.into_inner()).expect("store");
+        for (src, width, active) in [("asset:", "", true), ("/api/asset/", "", true), ("asset:", "width:100px", false)] {
+            let empty = Document::empty("design", "Photo", 1.);
+            let html = format!("<style>@container (max-width:300px){{.panel{{-sheet-material:vibrancy}}}}</style>\
+                <main style='display:flex;width:500px;height:60px'><img src='{src}{asset}' style='flex-shrink:0;{width}'>\
+                <section style='container-type:inline-size;flex:1'><nav class='panel'>Library</nav></section></main>");
+            let import = empty.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+            let doc = empty.apply(&sheet_model::Transaction::new("Photo", import.operations)).expect("document").document;
+            let frame = browser_frame(&Arc::new(doc), &import.roots[0], &db, PreviewDevice::default(), "example").expect("frame");
+            let panel = frame.nodes.values().filter_map(Node::as_element).find(|e| e.tag == "nav").expect("panel");
+            assert_eq!(panel.attributes.contains_key("data-ui-surface"), active, "{src} {width}");
+            let page = frame.preview_page("test");
+            assert!(page.contains(&format!("/api/play/example/asset/{asset}")));
+            assert!(!page.contains("/api/asset/") && !page.contains("asset:"));
+        }
+    }
+
+    #[test]
     fn preview_asset_references_follow_reachable_frame_selectors() {
         let empty = Document::empty("design", "Preview", 1.0);
         let html = r#"<style>.shared:hover{background-image:url(asset:visible)}.hidden{background-image:url(/api/asset/private)}</style>
@@ -655,7 +682,7 @@ mod tests {
         let import = empty.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
         let frame = import.roots[0].clone();
         let doc = empty.apply(&sheet_model::Transaction::new("Import", import.operations)).expect("document").document;
-        let preview = scope(&doc, &doc.index(), &frame, "/api/asset/").expect("scope");
+        let preview = scope(&doc, &doc.index(), &frame).expect("scope");
         assert_eq!(sheet_render::asset_ids_in(&preview), ["visible"]);
         assert!(!preview.to_css().contains("/api/asset/private"));
     }
