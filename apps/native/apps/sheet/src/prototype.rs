@@ -45,6 +45,10 @@ pub(crate) struct Prototype {
     pub render: Option<Frame>,
     basis: Option<Frame>,
     local: bool,
+    /// A full layout since the last repaint may have changed any mounted frame.
+    page_changed: bool,
+    /// What the session changed since the last refresh, in any frame.
+    changed: HashSet<NodeId>,
     inputs: LiveInputs,
     sampled_at: f64,
     declarations: Declarations,
@@ -198,6 +202,8 @@ impl Prototype {
             render: None,
             basis: None,
             local: false,
+            page_changed: false,
+            changed: HashSet::new(),
             inputs: LiveInputs::new(),
             sampled_at: 0.,
             declarations: HashMap::new(),
@@ -345,10 +351,14 @@ impl Prototype {
         .unwrap_or_else(|| sheet_render::page_box(&ed.doc, &ed.page))
     }
 
+    fn live_page(&self) -> bool {
+        self.inline || self.original.inline_frame.is_some()
+    }
+
     fn relayout(&self, ed: &Editor, doc: &Document) -> Option<(sheet_css::StyledTree, sheet_layout::Layout)> {
         // A live page can contain state from several frames. Splice into the last
         // unscrolled layout, never into a sample with scroll or animation applied.
-        let live_page = self.inline || self.original.inline_frame.is_some();
+        let live_page = self.live_page();
         let (styled, layout) = if live_page && self.canvas_version == ed.version
             && let Some((_, styled, layout)) = &self.basis
         {
@@ -375,7 +385,10 @@ impl Prototype {
         let doc = self.runtime_doc(ed);
         let state = self.state();
         let viewport = self.viewport(ed);
-        let partial = self.relayout(ed, &doc);
+        // An action can target another frame, which replacing only this one would leave stale.
+        let elsewhere = self.live_page()
+            && self.changed.iter().any(|id| frame_for(&doc, id).as_deref() != Some(self.current.as_str()));
+        let partial = if elsewhere { None } else { self.relayout(ed, &doc) };
         let local = partial.is_some();
         let (styled, layout) = partial.unwrap_or_else(|| {
             sheet_render::lay_out_live_in(&doc, &ed.page, viewport, &ed.images, state)
@@ -404,6 +417,7 @@ impl Prototype {
         };
         let live = sheet_css::StyledTree::live_styles(&doc, &roots, env, &sizes, state, &ids);
         self.local = local;
+        self.page_changed |= !local;
         self.scene_ids = scene_ids;
         self.scroll_triggers = scroll_triggers;
         self.hovers = hovers;
@@ -416,9 +430,23 @@ impl Prototype {
             return self.refresh(ed, clock);
         }
         self.basis = Some((Arc::new(doc), Arc::new(styled), Arc::new(layout)));
+        self.changed.clear();
+        self.clamp_scroll();
         self.revision = ed.revision();
         self.canvas_version = ed.version;
         self.sample(ed, clock);
+    }
+
+    /// Leaving a maximized phone, or an edit, can shorten how far a container scrolls.
+    /// While maximized, other frames keep offsets that only their own maximized size allows.
+    fn clamp_scroll(&mut self) {
+        let Some((doc, _, layout)) = &self.basis else { return };
+        for (id, offset) in &mut self.scroll {
+            let Some(&index) = layout.by_node.get(id) else { continue };
+            if !self.inline && frame_for(doc, id).as_deref() != Some(self.current.as_str()) { continue; }
+            let limit = targets::scroll_limit(layout, index);
+            for axis in 0..2 { offset[axis] = offset[axis].clamp(0., limit[axis]); }
+        }
     }
 
     /// Hides what has finished closing, and says whether anything was.
@@ -628,6 +656,7 @@ impl Prototype {
     }
 
     fn set(&mut self, id: NodeId, key: impl Into<String>, value: Option<String>) {
+        self.changed.insert(id.clone());
         self.attrs.entry(id).or_default().insert(key.into(), value);
     }
 
@@ -646,8 +675,8 @@ impl Prototype {
                     if name == "hidden" { self.leaving.remove(&id); }
                     self.set(id, name, value);
                 }
-                Change::Text { id, text } => { self.texts.insert(id, text); }
-                Change::Place { trigger, target } => if let Some(styles) = self.beside(&trigger, &target) { self.placed.insert(target, styles); },
+                Change::Text { id, text } => { self.changed.insert(id.clone()); self.texts.insert(id, text); }
+                Change::Place { trigger, target } => if let Some(styles) = self.beside(&trigger, &target) { self.changed.insert(target.clone()); self.placed.insert(target, styles); },
             }
         }
     }
@@ -770,13 +799,12 @@ impl Prototype {
             };
             let container = &layout.boxes[index];
             let style = &styled.nodes[container.styled].style;
-            let [_, _, w, h] = container.rect;
-            let extent = targets::content_extent(layout, index);
+            let limits = targets::scroll_limit(layout, index);
             let before = self.scroll.get(&id).copied().unwrap_or([0.0; 2]);
             let mut after = before;
             for (axis, overflow) in [style.overflow_x, style.overflow_y].into_iter().enumerate() {
                 if matches!(overflow, Overflow::Scroll) {
-                    let limit = (extent[axis] - [w, h][axis]).max(0.0);
+                    let limit = limits[axis];
                     if limit > 0. && movement[axis] != 0. { consumed = Some(false); }
                     after[axis] = (before[axis] + movement[axis]).clamp(0., limit);
                 }
@@ -796,7 +824,8 @@ impl Editor {
     }
 
     fn invalidate_play(&mut self, play: &mut Prototype) {
-        if play.inline && play.local {
+        // One input can refresh twice, such as when it navigates, and only the first be page-wide.
+        if !std::mem::take(&mut play.page_changed) && play.inline {
             play.paint_gen = play.paint_gen.wrapping_add(1);
         } else {
             self.canvas_gen += 1;
@@ -997,6 +1026,7 @@ impl Editor {
                 Action::SetVariableMode { mode } => play.mode = Some(mode),
                 Action::PlayAnimation { target, name } => {
                     play.declarations.remove(&target);
+                    play.changed.insert(target.clone());
                     play.animation_names.insert(target, name);
                 }
                 Action::OpenUrl { url } if web_url(&url) => {

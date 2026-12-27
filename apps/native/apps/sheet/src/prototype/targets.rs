@@ -9,7 +9,9 @@ use super::{Device, Editor, Playback, Prototype, focusable, frame_for, parent_ch
 #[derive(Default)]
 pub(crate) struct Targets {
     version: u64,
-    playable: HashMap<NodeId, bool>,
+    /// Live and maximized playback use different viewports, so media queries can differ.
+    live: HashMap<NodeId, bool>,
+    maximized: HashMap<NodeId, bool>,
     any: Option<bool>,
     dynamic_css: bool,
     devices: Option<Vec<(Device, NodeId)>>,
@@ -46,6 +48,13 @@ pub(super) fn link(e: &ElementNode) -> Option<&str> {
     (e.tag == "a" && web_url(href)).then_some(href)
 }
 
+/// How far a container's content can scroll on each axis.
+pub(super) fn scroll_limit(layout: &sheet_layout::Layout, index: usize) -> [f32; 2] {
+    let [_, _, w, h] = layout.boxes[index].rect;
+    let [width, height] = content_extent(layout, index);
+    [(width - w).max(0.), (height - h).max(0.)]
+}
+
 pub(super) fn content_extent(layout: &sheet_layout::Layout, index: usize) -> [f32; 2] {
     let container = &layout.boxes[index];
     let [x, y, ..] = container.rect;
@@ -65,12 +74,24 @@ impl Editor {
         cache.sync(self);
         if let Some(any) = cache.any { return any; }
         drop(cache);
-        let any = self.page_frames().iter().any(|id| self.can_play(id, id));
+        let any = self.page_frames().iter().any(|id| self.can_play_live(id, id));
         self.play_targets.borrow_mut().any = Some(any);
         any
     }
 
+    /// The selection's frame, if it can play maximized.
     pub(crate) fn play_frame(&self) -> Option<NodeId> {
+        let (selected, frame) = self.selected_frame()?;
+        self.can_play(selected, &frame).then_some(frame)
+    }
+
+    /// The selection's frame, if it responds in place on the Live canvas.
+    pub(super) fn live_frame(&self) -> Option<NodeId> {
+        let (selected, frame) = self.selected_frame()?;
+        self.can_play_live(selected, &frame).then_some(frame)
+    }
+
+    fn selected_frame(&self) -> Option<(&NodeId, NodeId)> {
         if !self.additional_selection.is_empty() || !self.gesture.is_idle() || self.scrub.is_some() {
             return None;
         }
@@ -79,21 +100,31 @@ impl Editor {
         if self.doc.nodes.get(&frame)?.parent_id() != self.page.as_deref() {
             return None;
         }
-        self.can_play(selected, &frame).then_some(frame)
+        Some((selected, frame))
     }
 
     pub(super) fn can_play(&self, selected: &str, frame: &str) -> bool {
+        self.can_play_in(selected, frame, false)
+    }
+
+    pub(super) fn can_play_live(&self, selected: &str, frame: &str) -> bool {
+        self.can_play_in(selected, frame, true)
+    }
+
+    fn can_play_in(&self, selected: &str, frame: &str, live: bool) -> bool {
         let mut cache = self.play_targets.borrow_mut();
         cache.sync(self);
-        if let Some(&value) = cache.playable.get(selected) {
+        let known = if live { &cache.live } else { &cache.maximized };
+        if let Some(&value) = known.get(selected) {
             return value;
         }
-        let value = self.playable_selection(selected, frame, cache.dynamic_css);
-        cache.playable.insert(selected.to_owned(), value);
+        let value = self.playable_selection(selected, frame, live, cache.dynamic_css);
+        let known = if live { &mut cache.live } else { &mut cache.maximized };
+        known.insert(selected.to_owned(), value);
         value
     }
 
-    fn playable_selection(&self, selected: &str, frame: &str, dynamic_css: bool) -> bool {
+    fn playable_selection(&self, selected: &str, frame: &str, live: bool, dynamic_css: bool) -> bool {
         let Some(&root) = self.layout.by_node.get(frame) else { return false };
         let [_, _, w, h] = self.layout.boxes[root].rect;
         if !(w > 0. && h > 0.) {
@@ -140,7 +171,8 @@ impl Editor {
         if !dynamic_css {
             return false;
         }
-        let play = Prototype::new(self, frame.to_owned());
+        let mut play = Prototype::new(self, frame.to_owned());
+        play.inline = live;
         let runtime = play.phone_viewport(self).map(|_| play.runtime_doc(self));
         let doc = runtime.as_ref().unwrap_or(&self.doc);
         let env = sheet_css::Env { viewport: play.viewport(self) };

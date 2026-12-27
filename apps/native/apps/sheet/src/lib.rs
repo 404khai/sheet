@@ -1276,7 +1276,9 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let focused = s.editor().and_then(|e| e.prototype.as_ref()).is_some_and(|p| p.focused.is_some());
         let workspace = matches!(command, Some(Command::Search | Command::Close | Command::Save | Command::New
             | Command::Home | Command::ZoomIn | Command::ZoomOut | Command::Fit | Command::ActualSize
-            | Command::ZoomSelection | Command::ToggleUi | Command::ToggleLayers | Command::ToggleInspector));
+            | Command::ZoomSelection | Command::ToggleUi | Command::ToggleLayers | Command::ToggleInspector
+            | Command::NextFrame | Command::PrevFrame | Command::NextTab | Command::PreviousTab))
+            || command.is_some_and(|c| Command::TABS.contains(&c));
         let tool = !focused && matches!(command, Some(Command::Select | Command::Hand | Command::Rectangle
             | Command::Text | Command::Pen | Command::Comment | Command::Frame | Command::Pan | Command::Zoom));
         if !tool && !(workspace && (!focused || shortcuts::field_chord(ev))) {

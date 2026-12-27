@@ -59,7 +59,7 @@ Let the background reach the screen edges and keep controls inside the dashed sa
 
 ## Three.js scenes
 
-Ask a connected agent to [build a scene](mcp-and-agents.md#build-a-threejs-scene). Resize and arrange the resulting layer like an image. In **Live**, drag across the scene to orbit the camera and scroll over it to zoom. Switch to **Design** to restore the authored view. Automatic rotation respects reduced motion.
+Ask a connected agent to [build a scene](mcp-and-agents.md#build-a-threejs-scene). Resize and arrange the resulting layer like an image. In **Live**, drag across the scene to orbit the camera. Click or drag the scene first to activate its frame, then scroll over it to zoom; until then, scrolling pans the canvas. Switch to **Design** to restore the authored view. Automatic rotation respects reduced motion.
 
 In **Export → Code → Three.js**, choose one scene or a frame containing one. Save the `.ts` file, install `three` and its TypeScript declarations in your project, and give your canvas a CSS width and height. With a file named `scene.ts`, use `import mount from './scene'` and call `const dispose = mount(canvas)`. Call `dispose()` on unmount. If your app owns the render loop, import `createScene(aspect)` and call its returned `update(elapsedSeconds)` before rendering.
 
