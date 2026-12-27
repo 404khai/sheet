@@ -849,9 +849,9 @@ impl Db {
         Ok(self.asset_bytes(id)?.map(|(_, bytes)| digest(&bytes)))
     }
 
-    /// The names of the designs that use image `id`, archived ones included.
-    pub fn asset_users(&self, id: &str) -> Result<Vec<String>> {
-        Ok(self.designs_using(id, "")?.into_iter().map(|(summary, _)| summary.name).collect())
+    /// The ID and name of each design that uses image `id`, archived ones included.
+    pub fn asset_users(&self, id: &str) -> Result<Vec<(String, String)>> {
+        Ok(self.designs_using(id, "")?.into_iter().map(|(summary, _)| (summary.id, summary.name)).collect())
     }
 
     /// Every design but `except` that uses image `id`, oldest first.

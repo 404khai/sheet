@@ -681,11 +681,11 @@ pub struct AssetItem {
     pub media_type: String,
 }
 
-/// An image to delete once confirmed, with the names of the designs that use it.
+/// An image to delete once confirmed, with the ID and name of each design that uses it.
 pub struct AssetDeletion {
     pub id: String,
     pub name: String,
-    pub designs: Vec<String>,
+    pub designs: Vec<(String, String)>,
     digest: Option<String>,
 }
 
@@ -1453,27 +1453,26 @@ impl Editor {
     /// Deletes the image the confirmation names, unless it or the designs using it changed since.
     pub fn delete_asset(&mut self, db: &Db) {
         let Some(asked) = self.asset_deletion.take() else { return };
-        let now = match AssetDeletion::read(db, &asked.id, &asked.name) {
-            Ok(now) => now,
-            Err(e) => {
-                self.status = Some(say(&e));
-                return;
-            }
-        };
-        if now.digest.is_some() && now.digest != asked.digest {
+        let (mut replaced, mut changed) = (false, None);
+        let deleted = db.delete_asset_if(&asked.id, |db| {
+            let now = AssetDeletion::read(db, &asked.id, &asked.name)?;
+            replaced = now.digest.is_some() && now.digest != asked.digest;
+            changed = (now.designs != asked.designs).then_some(now);
+            Ok(!replaced && changed.is_none())
+        });
+        if replaced {
             self.status = Some("This image was replaced while you were deciding, so it was not deleted.".into());
             self.refresh_assets(db);
             return;
         }
-        if now.designs != asked.designs {
-            self.asset_deletion = Some(now);
+        if changed.is_some() {
+            self.asset_deletion = changed;
             return;
         }
-        let id = asked.id;
-        if let Err(e) = db.delete_asset(&id) {
+        if let Err(e) = deleted {
             self.status = Some(say(&e));
         }
-        self.images.forget_asset(&id);
+        self.images.forget_asset(&asked.id);
         // The canvas keeps what it has drawn, so draw every page again without the image.
         self.page_layouts.clear();
         self.keep_drafts(Self::relayout);

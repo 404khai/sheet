@@ -2357,7 +2357,7 @@ fn deleting_an_image_asks_first_and_names_the_designs_that_use_it() {
     for cancel in [true, false] {
         rt.click(&format!("asset-delete/{asset}"));
         rt.frame(0.016);
-        assert_eq!(rt.state.editor().expect("editor").asset_deletion.as_ref().expect("asked").designs, ["Poster"]);
+        assert_eq!(rt.state.editor().expect("editor").asset_deletion.as_ref().expect("asked").designs, [(poster.clone(), "Poster".to_owned())]);
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("These designs use this image and will lose it. You can’t undo this.")));
         if cancel {
             rt.click("asset-delete/cancel");
@@ -2371,7 +2371,7 @@ fn deleting_an_image_asks_first_and_names_the_designs_that_use_it() {
     // An archived design can come back, so it still counts.
     rt.state.close_tab(&poster);
     rt.state.db.as_ref().expect("db").set_archived(&poster, true).expect("archive");
-    assert_eq!(rt.state.db.as_ref().expect("db").asset_users(&asset).expect("users"), ["Poster"]);
+    assert_eq!(rt.state.db.as_ref().expect("db").asset_users(&asset).expect("users"), [(poster.clone(), "Poster".to_owned())]);
 
     // Nothing uses the other one: still asked, then deleted.
     let spare = rt.state.editor().expect("editor").assets.iter().find(|a| a.name == "spare.png").expect("spare").id.clone();
@@ -2390,25 +2390,24 @@ fn deleting_an_image_asks_first_and_names_the_designs_that_use_it() {
     show_layers(&mut rt);
     rt.click("left-tabs/assets");
     rt.frame(0.016);
-    let loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let loaded = || loads.load(std::sync::atomic::Ordering::Relaxed);
-    let count = loads.clone();
-    rt.update(|app, _| app.with_editor(|ed, _| {
-        ed.images = sheet_render::Images::new(std::sync::Arc::new(move |_| { count.fetch_add(1, std::sync::atomic::Ordering::Relaxed); None }), false);
+    let present = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (there, src) = (present.clone(), format!("/api/asset/{asset}"));
+    rt.update(|app, _| app.with_editor(|ed, db| {
+        let png = db.asset_bytes(&asset).expect("read").expect("image").1;
+        ed.images = sheet_render::Images::new(std::sync::Arc::new(move |_| there.load(std::sync::atomic::Ordering::Relaxed).then(|| png.clone())), false);
         ed.relayout();
     }));
     rt.frame(0.016);
-    let before = loaded();
-    rt.update(|app, _| app.with_editor(|ed, _| ed.relayout()));
-    rt.frame(0.016);
-    assert!(before > 0 && loaded() == before, "a loaded image is kept");
+    assert!(rt.state.editor().expect("editor").images.get(&src).is_some());
+    present.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(rt.state.editor().expect("editor").images.get(&src).is_some(), "the decoded image is kept while it is used");
     let drawn = rt.state.editor().expect("editor").canvas_gen;
     rt.click(&format!("asset-delete/{asset}"));
     rt.frame(0.016);
     rt.click("asset-delete/ok");
     rt.frame(0.016);
     assert!(rt.state.editor().expect("editor").canvas_gen != drawn && !stored(&rt, &asset));
-    assert!(loaded() > before, "a deleted image is looked for again");
+    assert!(rt.state.editor().expect("editor").images.get(&src).is_none(), "no decoded copy is left");
 }
 
 #[test]
@@ -2416,6 +2415,8 @@ fn deleting_an_image_asks_again_when_it_changed_since() {
     let mut app = App::init_at(":memory:".into(), true);
     app.create_named("Poster");
     let poster = app.editor().expect("editor").design.id.clone();
+    app.create_named("Poster");
+    let twin = app.editor().expect("editor").design.id.clone();
     app.create_named("Blank");
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbaImage::new(8, 4).write_to(&mut png, image::ImageFormat::Png).expect("png");
@@ -2427,11 +2428,23 @@ fn deleting_an_image_asks_again_when_it_changed_since() {
 
         // Another design starts using it while the dialog is open.
         ed.ask_delete_asset(db, &item);
-        let plan = db.live_document(&poster).expect("document").1
-            .import_html(&format!("<img src='/api/asset/{asset}'>"), sheet_model::html::Target::Append { parent: None }).expect("import");
-        db.apply(&poster, 0, &sheet_model::Transaction::new("Picture", plan.operations), "user").expect("picture");
+        let picture = |design: &str| {
+            let plan = db.live_document(design).expect("document").1
+                .import_html(&format!("<img src='/api/asset/{asset}'>"), sheet_model::html::Target::Append { parent: None }).expect("import");
+            db.apply(design, 0, &sheet_model::Transaction::new("Picture", plan.operations), "user").expect("picture");
+        };
+        picture(&poster);
         ed.delete_asset(db);
-        assert_eq!(ed.asset_deletion.as_ref().expect("asked again").designs, ["Poster"]);
+        assert_eq!(ed.asset_deletion.as_ref().expect("asked again").designs, [(poster.clone(), "Poster".to_owned())]);
+        assert!(stored().is_some());
+
+        // Its place is taken by another design with the same name.
+        let doc = db.live_document(&poster).expect("document").1;
+        let clear = doc.roots.iter().map(|id| sheet_model::Operation::NodeDelete { id: id.clone() }).collect();
+        db.apply(&poster, 1, &sheet_model::Transaction::new("Clear", clear), "user").expect("clear");
+        picture(&twin);
+        ed.delete_asset(db);
+        assert_eq!(ed.asset_deletion.as_ref().expect("asked again").designs, [(twin.clone(), "Poster".to_owned())]);
         assert!(stored().is_some());
 
         // Another image takes its place, as project sync can do.

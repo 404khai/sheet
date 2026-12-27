@@ -425,10 +425,10 @@ impl Db {
             }
             Edit::DeleteAsset { id } => {
                 none()?;
-                match self.asset_owner(id)? {
-                    Some(owner) if owner.as_deref() == Some(design) && self.designs_using(id, design)?.is_empty() => self.delete_asset(id),
-                    Some(_) => Err(DbError::Invalid("This picture is shared with other designs. Delete it in Sheet on the desktop.".into())),
-                    None => Ok(()),
+                if self.asset_owner(id)?.is_none() { return Ok(()); }
+                let deleted = self.delete_asset_if(id, |db| Ok(db.asset_owner(id)?.flatten().as_deref() == Some(design) && db.designs_using(id, design)?.is_empty()))?;
+                if deleted { Ok(()) } else {
+                    Err(DbError::Invalid("This picture is shared with other designs. Delete it in Sheet on the desktop.".into()))
                 }
             }
             Edit::Rename { name } => {

@@ -1378,17 +1378,27 @@ impl Db {
     }
 
     pub fn delete_asset(&self, id: &str) -> Result<(), DbError> {
+        self.delete_asset_if(id, |_| Ok(true)).map(|_| ())
+    }
+
+    /// Deletes image `id` if `allowed` says so. Nothing else can write between that check and the delete.
+    pub fn delete_asset_if(&self, id: &str, allowed: impl FnOnce(&Db) -> Result<bool, DbError>) -> Result<bool, DbError> {
+        let write = self.write("begin deleting asset")?;
+        if !allowed(self)? {
+            return Ok(false);
+        }
         let owner = self.asset_owner(id)?.flatten();
         let key: Option<Option<String>> = self.conn.query_row(
             "DELETE FROM asset WHERE id = ?1 AND user_id = ?2 RETURNING storage_key",
             params![id, LOCAL_USER],
             |row| row.get(0),
         ).optional().map_err(sql("delete asset"))?;
+        self.commit(write, "finish deleting asset")?;
         if let Some(Some(key)) = key {
             self.reclaim_asset_files(std::iter::once(key.as_str()))?;
         }
         self.outbox.push(owner.as_deref().unwrap_or_default(), || Outgoing::new(Edit::DeleteAsset { id: id.into() }, Vec::new()));
-        Ok(())
+        Ok(true)
     }
 
     fn reclaim_asset_files<'a>(&self, keys: impl IntoIterator<Item = &'a str>) -> Result<(), DbError> {

@@ -1304,7 +1304,7 @@ fn delete_asset_dialog(t: &Theme, deletion: &crate::editor::AssetDeletion) -> El
         tr!("These designs use this image and will lose it. You can’t undo this.")
     };
     let mut designs = col().key("asset-delete/designs").w_full().max_h(160.0).gap(6.0).scroll(ScrollSpec::default());
-    for name in &deletion.designs {
+    for (_, name) in &deletion.designs {
         designs = designs.child(label(name.clone(), ty::MEDIUM, t.ink).truncate().w_full());
     }
     let body = col().key("asset-delete/content").role("dialog").label(title.clone()).modal(true, dismiss)

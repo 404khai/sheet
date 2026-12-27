@@ -163,7 +163,7 @@ fn a_picture_another_design_uses_is_not_deleted_from_the_web() {
     let asset = sheet_db::remote::AssetInfo { id: "asset_used".into(), name: "a.png".into(), media_type: "image/png".into(), size: 7 };
     s.db.apply_edit(&s.id, &Edit::AddAsset { asset }, &[b"picture".to_vec()], "user").expect("asset");
     let other = s.db.create("Other").expect("design").id;
-    let plan = s.db.live_document(&other).expect("document").1.import_html("<img src='/api/asset/asset_used'>", html::Target::Append { parent: None }).expect("import");
+    let plan = s.db.live_document(&other).expect("document").1.import_html("<img src=' /api/asset/asset_used '>", html::Target::Append { parent: None }).expect("import");
     s.db.apply(&other, 0, &Transaction::new("Picture", plan.operations), "user").expect("picture");
     let (status, reason) = s.edit(Edit::DeleteAsset { id: "asset_used".into() });
     assert!(status != 200 && reason.contains("shared with other designs"), "{status} {reason}");

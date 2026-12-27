@@ -4,7 +4,9 @@ use crate::{Document, Node};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+/// The asset `url` names. The renderer ignores spaces around an address, so they are ignored here too.
 pub fn id(url: &str) -> Option<&str> {
+    let url = url.trim();
     let id = url.strip_prefix("/api/asset/").or_else(|| url.strip_prefix("asset:"))?
         .split(['?', '#']).next()?;
     (!id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))).then_some(id)
