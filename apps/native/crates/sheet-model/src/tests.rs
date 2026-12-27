@@ -21,6 +21,27 @@ pub(crate) fn seeded() -> Option<u64> {
 }
 
 #[test]
+fn react_keeps_static_checked_controls_interactive() {
+    let doc = Document::empty("d", "Controls", 0.);
+    let plan = doc.import_html("<div><input type='checkbox' checked><input type='radio' checked><input type='checkbox'></div>",
+        html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&Transaction::new("Controls", plan.operations)).expect("apply").document;
+    for lang in [code::Lang::Jsx, code::Lang::Tsx] {
+        let out = doc.to_react(None, code::Styling::Inline, lang).expect("React");
+        assert_eq!(out.matches(" defaultChecked").count(), 2, "{out}");
+        assert!(!out.contains(" checked"));
+    }
+    assert_eq!(doc.to_html().matches(" checked").count(), 2);
+    let plan = doc.import_component(&jsx::Import {
+        symbol: "Toggle".into(), code: "function Toggle() { return <input type='checkbox' defaultChecked />; }".into(),
+        ..Default::default()
+    }).expect("import React initial state");
+    let doc = doc.apply(&Transaction::new("Toggle", plan.operations)).expect("component").document;
+    let template = &doc.components[&plan.component_id].template_root_ids[0];
+    assert!(doc.element(template).expect("input").attributes.contains_key("checked"));
+}
+
+#[test]
 fn design_materials_round_trip_and_default_to_light() {
     use crate::material::{Kind, Material};
     for kind in Kind::ALL {

@@ -257,7 +257,9 @@ impl Compiler<'_> {
                         if matches!(key.as_str(), "key" | "data-sheet-key") {
                             continue;
                         }
-                        let name = html_name(key, svg);
+                        let name = if !svg && e.tag == "input" && key == "defaultChecked" && matches!(expr, Expr::Literal(_)) {
+                            "checked".into()
+                        } else { html_name(key, svg) };
                         check_attr(&name)?;
                         if let Expr::Literal(value) = expr {
                             if let Some(v) = attr_value(&name, value.clone())? {
