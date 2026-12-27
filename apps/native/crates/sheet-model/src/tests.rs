@@ -39,6 +39,7 @@ fn operation_progress_counts_successes_without_exposing_partial_failures() {
 
 #[test]
 fn large_documents_round_trip_and_keep_the_node_ceiling_atomic() {
+    assert_eq!(MAX_NODES, 1_000_000);
     let mut doc = Document::empty("large", "Large", 1.0);
     let node = |index: usize| Node::Text(TextNode {
         id: format!("text-{index}"), parent_id: None, order: index as f64, text: "x".into(),

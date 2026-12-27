@@ -30,18 +30,30 @@ fn large_imports_warn_and_remain_editable_above_the_old_limit() {
     assert_eq!(Document::parse(&applied.document.to_json()).expect("reopen import"), applied.document);
 }
 
+// Exercise the real document ceiling without cloning a styled page for every slot.
+fn nearly_full_document(remaining: usize) -> Document {
+    let mut doc = Document::empty("full", "Full", 1.0);
+    let page = sheet_model::frames::page_node(sheet_model::frames::PageSpec {
+        name: "Filler", order: 1.0, width: 10.0, height: 10.0, background: None, open: true,
+    });
+    let parent = page.id().to_owned();
+    doc.roots.push(parent.clone());
+    doc.nodes.insert(parent.clone(), page);
+    for index in 1..sheet_model::MAX_NODES - remaining {
+        let id = index.to_string();
+        doc.nodes.insert(id.clone(), sheet_model::Node::Text(sheet_model::TextNode {
+            id, parent_id: Some(parent.clone()), order: index as f64, text: String::new(),
+        }));
+    }
+    doc
+}
+
 #[test]
 fn import_limit_errors_report_existing_available_and_minimum_required_nodes() {
     let import = from_rest(&json!({"document":{
         "id":"1:1", "type":"TEXT", "name":"Label", "characters":"Hello", "size":{"x":10,"y":10}
     }})).expect("text response");
-    let mut doc = Document::empty("full", "Full", 1.0);
-    let filler = sheet_model::frames::page_node(sheet_model::frames::PageSpec {
-        name: "Filler", order: 1.0, width: 10.0, height: 10.0, background: None, open: true,
-    });
-    for index in 0..sheet_model::MAX_NODES - 1 {
-        doc.nodes.insert(format!("filler-{index}"), filler.clone());
-    }
+    let doc = nearly_full_document(1);
     let error = import.plan(&doc, Placement::Selection { page: None, origin: [0.0, 0.0] }, &BTreeMap::new())
         .err().expect("text needs an element and a text node");
     assert!(error.contains("at least 2 additional nodes"), "{error}");
@@ -474,18 +486,7 @@ fn a_component_that_does_not_fit_leaves_the_auto_layout_hint() {
         ]
     }));
     // Room for the instance, the component and its grid, but not the last layer.
-    let mut doc = Document::empty("full", "Full", 1.0);
-    let filler = sheet_model::frames::page_node(sheet_model::frames::PageSpec {
-        name: "Filler",
-        order: 1024.0,
-        width: 100.0,
-        height: 100.0,
-        background: None,
-        open: true,
-    });
-    for index in 0..sheet_model::MAX_NODES - 4 {
-        doc.nodes.insert(format!("filler-{index}"), filler.clone());
-    }
+    let doc = nearly_full_document(4);
     let plan = import
         .plan(&doc, Placement::Pages, &BTreeMap::new())
         .expect("full plan");
