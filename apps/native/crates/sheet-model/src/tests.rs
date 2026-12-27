@@ -1678,14 +1678,21 @@ fn white_space_pre_on_non_pre_elements_keeps_newlines() {
         let plan = blank.import_html(html, html::Target::Append { parent: None }).expect("markup");
         blank.apply(&Transaction::new("Import", plan.operations)).expect("insert").document
     };
-    for style in ["pre", "pre-wrap", "break-spaces"] {
+    let text_of = |doc: &Document| doc.nodes.values().find_map(|n| match n {
+        Node::Text(t) => Some(t.text.clone()),
+        _ => None,
+    }).expect("a text node");
+    for style in ["pre", "pre-wrap", "break-spaces", "pre !important"] {
         let doc = import(&format!("<div style='white-space:{style}'>One\nTwo</div>"));
-        let text = doc.nodes.values().find_map(|n| match n {
-            Node::Text(t) => Some(t.text.as_str()),
-            _ => None,
-        }).expect("a text node");
-        assert_eq!(text, "One\nTwo", "white-space:{style} preserves the newline");
+        assert_eq!(text_of(&doc), "One\nTwo", "white-space:{style} preserves the newline");
     }
+    let leading = import("<div style='white-space:pre'>\nOne</div>");
+    assert_eq!(text_of(&leading), "\nOne", "a styled element keeps its leading newline");
+    let pre_leading = import("<pre>\nOne</pre>");
+    assert_eq!(text_of(&pre_leading), "One", "only the <pre> tag drops the newline after it");
+    let reread = Document::parse(&leading.to_json()).expect("reopen");
+    let reimported = import(&reread.portable_html());
+    assert_eq!(text_of(&reimported), "\nOne", "re-export and re-import keep the newline");
     let doc = import("<div style='white-space:pre'><span>One\n  Two</span></div>");
     let text = doc.nodes.values().find_map(|n| match n {
         Node::Text(t) => Some(t.text.as_str()),
