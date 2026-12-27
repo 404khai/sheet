@@ -649,6 +649,58 @@ fn live_canvas_detects_interactions_on_the_current_page_without_a_selection() {
 }
 
 #[test]
+fn live_canvas_uses_the_named_page_and_isolates_only_the_maximized_frame() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let mut frames = Vec::new();
+    let mut button = String::new();
+    app.with_editor(|ed, db| {
+        ed.add_page(db);
+        for name in ["Morning", "Evening"] {
+            ed.add_frame(db, 400., 280., name);
+            let frame = ed.selected.clone().expect("frame");
+            assert!(ed.paste_html(db, "<style>.sample:hover{opacity:.55}</style>
+                <button class='sample' aria-pressed='false' data-state='off'
+                    style='position:absolute;top:80px;left:40px;width:144px;height:40px'>Alerts</button>"));
+            button = ed.index.children(&frame)[0].clone();
+            frames.push(frame);
+        }
+        ed.select(None);
+    });
+    let mut rt = rune::Runtime::new(app, crate::view, (1540., 960.), rune::Env::default());
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    rt.click("canvas/mode/live");
+    rt.click(&format!("frame-label/{}", frames[1]));
+    let ed = rt.state.editor().expect("editor");
+    let camera = ed.editing_camera();
+    let [x, y, w, h] = ed.displayed_rect(&button).expect("button");
+    rt.pointer_move(ed.viewport[0] + ed.pan[0] + (x + w / 2.) * ed.zoom,
+        ed.viewport[1] + ed.pan[1] + (y + h / 2.) * ed.zoom);
+    rt.frame(0.016);
+    let play = rt.state.editor().unwrap().prototype.as_ref().unwrap();
+    let (_, styled, _) = play.render.as_ref().unwrap();
+    assert_eq!(styled.nodes[styled.by_id[&button]].style.opacity, 0.55);
+    for key in [rune::Key::Tab, rune::Key::Enter] {
+        rt.key(rune::KeyEvent { key, mods: Default::default() });
+        rt.frame(0.016);
+    }
+    let play = rt.state.editor().unwrap().prototype.as_ref().unwrap();
+    let (doc, ..) = play.render.as_ref().unwrap();
+    assert_eq!(doc.element(&button).unwrap().attributes["aria-pressed"], "true");
+    let mounted = |rt: &rune::Runtime<App>, i: usize| rt.find(&format!("root/{}", frames[i])).is_some();
+    assert!(mounted(&rt, 0) && mounted(&rt, 1));
+    rt.click("canvas/maximize");
+    rt.frame(0.4);
+    assert!(!mounted(&rt, 0) && mounted(&rt, 1));
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+    rt.frame(0.4);
+    assert!(mounted(&rt, 0) && mounted(&rt, 1));
+    assert_eq!(rt.state.editor().unwrap().editing_camera(), camera);
+}
+
+#[test]
 fn play_follows_one_live_selection_and_exits_without_a_selection() {
     let mut app = App::init_at(":memory:".into(), true);
     app.create();
