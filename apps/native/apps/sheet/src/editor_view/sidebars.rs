@@ -59,7 +59,7 @@ pub(super) struct Layout {
 
 impl Layout {
     pub fn new(width: f32, prefs: &Prefs, ed: &Editor) -> Self {
-        let editing = ed.prototype.is_none();
+        let editing = !ed.presenting();
         let inspector = editing && ed.inspector_open();
         // Keep the breakpoint independent of a drag. Enlarging a panel must never hide its neighbour.
         let single_panel = inspector && width < LAYERS_W + INSPECTOR_W + 4.0 * GUTTER + 480.0;

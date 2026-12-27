@@ -46,7 +46,7 @@ thread_local! {
 }
 
 pub(super) fn dots(t: &Theme, ed: &Editor) -> Option<El> {
-    if ed.prototype.is_some() || ed.stage_rgba().is_some() || (ed.pixel_grid && ed.zoom >= super::PIXEL_GRID_ZOOM) {
+    if ed.presenting() || ed.stage_rgba().is_some() || (ed.pixel_grid && ed.zoom >= super::PIXEL_GRID_ZOOM) {
         return None;
     }
     // The scale stays between 1/√2 and √2. A tile and a half before the
@@ -215,7 +215,7 @@ fn toggle_layers(s: &mut App, tx: &mut Tx, open: bool) {
 /// AppKit owns the traffic lights, including their hit targets and fullscreen behaviour.
 fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &Layout) -> El {
     let open = layout.layers.is_some();
-    let playing = ed.prototype.is_some();
+    let playing = ed.presenting();
     let scale = s.prefs.ui_scale;
     let origin = window_material::LIGHT_CENTER_X - PILL / 2.;
     let fullscreen = cx.is_full_screen();

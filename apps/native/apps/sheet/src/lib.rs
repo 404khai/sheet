@@ -1263,7 +1263,36 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if ev.key == Key::Escape { s.pairing.close(); }
         return ev.key == Key::Escape;
     }
-    if s.editor().is_some_and(|e| e.prototype.is_some()) {
+    if s.editor().is_some_and(|e| e.live_canvas && !e.presenting()) && !in_field {
+        if ev.key == Key::Escape {
+            if let Some(e) = s.editor_mut() { e.leave_live_canvas(); }
+            tx.blur();
+            return true;
+        }
+        if command == Some(Command::Play) { return Command::Play.run(s, tx); }
+        // A prototype's text input owns printable keys, including Space and Z.
+        // Otherwise preserve canvas navigation and editing tool shortcuts.
+        let focused = s.editor().and_then(|e| e.prototype.as_ref()).is_some_and(|p| p.focused.is_some());
+        if !focused && command == Some(Command::Pan) {
+            s.pan_key = key.map(|k| k.physical_key());
+            return true;
+        }
+        if !focused && command == Some(Command::Zoom) {
+            s.zoom_key = key.map(|k| k.physical_key());
+            return true;
+        }
+        if !focused && let Some(cmd @ (Command::Select | Command::Hand | Command::Rectangle | Command::Text
+            | Command::Pen | Command::Comment | Command::Frame | Command::ZoomIn | Command::ZoomOut | Command::Fit
+            | Command::ActualSize | Command::ZoomSelection)) = command
+        {
+            return cmd.run(s, tx);
+        }
+        if tx.focused().is_some() { return false; }
+        if s.editor_mut().is_some_and(|e| e.prototype_key(ev, tx)) { return true; }
+        // Don't edit a selection left behind the live canvas.
+        return false;
+    }
+    if s.editor().is_some_and(|e| e.presenting()) {
         if ev.key != Key::Escape && tx.focused().is_some_and(|key| key.starts_with("prototype/")) {
             return false;
         }

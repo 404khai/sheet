@@ -404,6 +404,8 @@ pub struct Editor {
     pub scrub: Option<(String, f32)>,
     /// The selection's motion playing on the canvas, previewed each frame and never saved.
     pub playing: Option<crate::playback::Playback>,
+    /// Live is a canvas input mode. Only a frame the user has entered needs a runtime.
+    pub(crate) live_canvas: bool,
     pub(crate) prototype: Option<Box<crate::prototype::Prototype>>,
     pub(crate) play_targets: std::cell::RefCell<crate::prototype::Targets>,
     pub(crate) motion_frame: Option<(Arc<Document>, Arc<StyledTree>, Arc<Layout>)>,
@@ -920,6 +922,7 @@ impl Editor {
             css_open: false,
             scrub: None,
             playing: None,
+            live_canvas: false,
             prototype: None,
             play_targets: Default::default(),
             motion_frame: None,
@@ -937,6 +940,7 @@ impl Editor {
         ed.sync_shaders();
         ed.refresh_rows();
         ed.sync_stage_fields();
+        ed.live_canvas = ed.has_playable_frames();
         ed
     }
 
@@ -1904,6 +1908,7 @@ impl Editor {
             self.fitted = true;
         }
         self.restore_page_layout(cached);
+        self.live_canvas = self.has_playable_frames();
         if self.fitted {
             self.limit_restored_zoom();
         }
@@ -2435,6 +2440,7 @@ impl Editor {
     }
 
     pub fn select(&mut self, id: Option<NodeId>) {
+        self.leave_live_canvas();
         self.focus_selection();
         if !self.additional_selection.is_empty() {
             self.common_styles.clear();
@@ -5174,6 +5180,7 @@ impl Editor {
 
     /// Switches tool, finishing a pen path left open.
     pub fn set_tool(&mut self, db: &Db, tool: Tool) {
+        self.leave_live_canvas();
         if self.tool == Tool::Pen && tool != Tool::Pen {
             self.finish_pen(db, false);
             if !self.pen.is_empty() { return; }

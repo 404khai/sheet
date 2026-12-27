@@ -15,6 +15,7 @@ use sheet_model::{Document, Node, NodeId, PageId};
 use crate::{App, editor::Editor, icons::solid, playback::Playback};
 
 mod restyle;
+mod inline;
 mod targets;
 mod three;
 pub(crate) use targets::Targets;
@@ -28,6 +29,8 @@ type Declarations = HashMap<NodeId, BTreeMap<String, String>>;
 
 pub(crate) struct Prototype {
     pub current: NodeId,
+    /// An inline session keeps the authored frame geometry, neighbours and camera.
+    inline: bool,
     pub hovered: Option<NodeId>,
     pub(crate) scenes: three::Scenes,
     scene_ids: Vec<NodeId>,
@@ -165,6 +168,7 @@ impl Prototype {
     fn new(ed: &Editor, frame: NodeId) -> Self {
         Self {
             current: frame,
+            inline: false,
             hovered: None,
             scenes: Default::default(),
             scene_ids: Vec::new(),
@@ -217,7 +221,9 @@ impl Prototype {
         self.hovered = None;
         self.focused = None;
         self.active = None;
-        self.scroll.clear();
+        if !self.inline { self.scroll.clear(); }
+        self.hotspots_until = None;
+        self.key_focus = false;
         self.visible.clear();
         self.animations.clear();
         self.animating = false;
@@ -233,6 +239,7 @@ impl Prototype {
     }
 
     fn phone_viewport(&self, ed: &Editor) -> Option<(f32, f32)> {
+        if self.inline { return None; }
         let [_, _, w, _] = ed.layout.boxes[*ed.layout.by_node.get(&self.current)?].rect;
         (ed.screen_device(&self.current) == Some(Device::Phone)).then(|| phone_size(&ed.doc, &self.current, w))
     }
@@ -249,6 +256,11 @@ impl Prototype {
                 .entry(sheet_model::frames::DEVICE_ATTRIBUTE.into())
                 .or_insert_with(|| device.id.into());
             PreviewDevice::Phone.apply_viewport(root, size);
+        } else if self.inline && ed.screen_device(&self.current) == Some(Device::Phone)
+            && let Some(Node::Element(root)) = live.nodes.get_mut(&self.current)
+        {
+            // Enable the same phone scrolling without adding a casing or changing its size.
+            root.styles.insert("overflow-y".into(), "scroll !important".into());
         }
         for (id, attrs) in &self.attrs {
             let Some(Node::Element(node)) = live.nodes.get_mut(id) else {
@@ -303,6 +315,7 @@ impl Prototype {
     }
 
     fn viewport(&self, ed: &Editor) -> (f32, f32) {
+        if self.inline { return sheet_render::page_box(&ed.doc, &ed.page); }
         if let Some(size) = self.phone_viewport(ed) {
             return size;
         }
@@ -314,21 +327,36 @@ impl Prototype {
         .unwrap_or_else(|| sheet_render::page_box(&ed.doc, &ed.page))
     }
 
+    fn relayout(&self, ed: &Editor, doc: &Document) -> Option<(sheet_css::StyledTree, sheet_layout::Layout)> {
+        // A live page can contain state from several frames. Splice into the last
+        // unscrolled layout, never into a sample with scroll or animation applied.
+        let (styled, layout) = if self.inline && self.canvas_version == ed.version
+            && let Some((_, styled, layout)) = &self.basis
+        {
+            (styled, layout)
+        } else if self.inline && (!self.attrs.is_empty() || !self.texts.is_empty()) {
+            return None;
+        } else {
+            (&ed.styled, &ed.layout)
+        };
+        sheet_render::relayout_root_live(
+            doc,
+            &ed.page,
+            &ed.images,
+            styled,
+            layout,
+            &self.current,
+            self.viewport(ed),
+            self.state(),
+        )
+    }
+
     /// Refresh the authored cascade and layout after input or a saved design update.
     fn refresh(&mut self, ed: &Editor, clock: f64) {
         let doc = self.runtime_doc(ed);
         let state = self.state();
         let viewport = self.viewport(ed);
-        let partial = sheet_render::relayout_root_live(
-            &doc,
-            &ed.page,
-            &ed.images,
-            &ed.styled,
-            &ed.layout,
-            &self.current,
-            viewport,
-            state,
-        );
+        let partial = self.relayout(ed, &doc);
         let local = partial.is_some();
         let (styled, layout) = partial.unwrap_or_else(|| {
             sheet_render::lay_out_live_in(&doc, &ed.page, viewport, &ed.images, state)
@@ -482,17 +510,7 @@ impl Prototype {
             } else if changed {
                 let viewport = self.viewport(ed);
                 let state = self.state();
-                let (styled, layout) = sheet_render::relayout_root_live(
-                    &next,
-                    &ed.page,
-                    &ed.images,
-                    &ed.styled,
-                    &ed.layout,
-                    &self.current,
-                    viewport,
-                    state,
-                )
-                .unwrap_or_else(|| {
+                let (styled, layout) = self.relayout(ed, &next).unwrap_or_else(|| {
                     sheet_render::lay_out_live_in(&next, &ed.page, viewport, &ed.images, state)
                 });
                 render = (Arc::new(next), Arc::new(styled), Arc::new(layout));
@@ -722,10 +740,11 @@ impl Prototype {
         actions
     }
 
-    fn scroll_container(&mut self, at: &str, movement: [f32; 2]) -> bool {
-        let Some((doc, styled, layout)) = &self.basis else {
-            return false;
-        };
+    /// None means this axis belongs to the canvas. At the end of a scrollable
+    /// list keep consuming the wheel so momentum doesn't pull the frame away.
+    fn scroll_container(&mut self, at: &str, movement: [f32; 2]) -> Option<bool> {
+        let (doc, styled, layout) = self.basis.as_ref()?;
+        let mut consumed = None;
         for id in parent_chain(doc, Some(at), &self.current) {
             let Some(&index) = layout.by_node.get(&id) else {
                 continue;
@@ -738,16 +757,17 @@ impl Prototype {
             let mut after = before;
             for (axis, overflow) in [style.overflow_x, style.overflow_y].into_iter().enumerate() {
                 if matches!(overflow, Overflow::Scroll) {
-                    after[axis] = (before[axis] + movement[axis])
-                        .clamp(0.0, (extent[axis] - [w, h][axis]).max(0.0));
+                    let limit = (extent[axis] - [w, h][axis]).max(0.0);
+                    if limit > 0. && movement[axis] != 0. { consumed = Some(false); }
+                    after[axis] = (before[axis] + movement[axis]).clamp(0., limit);
                 }
             }
             if after != before {
                 self.scroll.insert(id, after);
-                return true;
+                return Some(true);
             }
         }
-        false
+        consumed
     }
 }
 
@@ -757,7 +777,7 @@ impl Editor {
     }
 
     pub(crate) fn editing_camera(&self) -> Option<(PageId, [f32; 2], f32)> {
-        if let Some(play) = &self.prototype {
+        if let Some(play) = &self.prototype && !play.inline {
             let (page, _, pan, zoom) = &play.original;
             return play.original_fitted.then(|| (page.clone(), *pan, *zoom));
         }
@@ -790,15 +810,18 @@ impl Editor {
 
     pub(crate) fn stop_prototype(&mut self) {
         if let Some(play) = self.prototype.take() {
+            self.canvas_gen += 1;
+            if play.inline { return; }
             let (page, selection, pan, zoom) = play.original;
             let page = page.filter(|id| self.doc.is_page_node(id));
             if page != self.page {
                 self.set_play_page(page);
             }
-            self.select(selection.filter(|id| self.doc.nodes.contains_key(id)));
+            if self.selected != selection {
+                self.select(selection.filter(|id| self.doc.nodes.contains_key(id)));
+            }
             self.set_camera(pan, zoom);
             self.fitted = play.original_fitted;
-            self.canvas_gen += 1;
         }
     }
 
@@ -962,7 +985,12 @@ impl Editor {
             (self.viewport[2] - w * self.zoom) * 0.5 - x * self.zoom,
             (self.viewport[3] - h * self.zoom) * 0.5 - y * self.zoom,
         ];
-        if same_page && matches!(transition, Transition::Slide | Transition::Push) {
+        if play.inline && same_page && clipped_rect([x, y, w, h], [
+            -self.pan[0] / self.zoom, -self.pan[1] / self.zoom,
+            self.viewport[2] / self.zoom, self.viewport[3] / self.zoom,
+        ]).is_some() {
+            play.camera = None;
+        } else if same_page && !self.agent_motion.reduced.get() && matches!(transition, Transition::Slide | Transition::Push) {
             play.camera = Some(Camera {
                 from: self.pan,
                 to: dest,
@@ -1024,7 +1052,7 @@ impl Editor {
             };
             if painted {
                 self.canvas_gen += 1;
-            } else {
+            } else if !play.inline {
                 tx.live_only();
             }
         } else {
@@ -1096,7 +1124,7 @@ impl Editor {
                 if click.is_empty() {
                     if let Some(id) = hit.as_deref() {
                         self.activate_control(&mut play, id, tx);
-                        if !parent_chain(&self.doc, Some(id), &play.current)
+                        if !play.inline && !parent_chain(&self.doc, Some(id), &play.current)
                             .iter()
                             .any(|id| play.can_focus(&self.doc, id))
                         {
@@ -1162,10 +1190,10 @@ impl Editor {
         let hit = self.play_hit(&play, at);
         if hit.as_ref().is_some_and(|id| play.scenes.wheel(id, movement[1] * self.zoom)) {
             self.show_prototype(play);
-            return false; // Pixels wake the view, no new layout.
+            return true; // The scene consumed the wheel. Do not pan the canvas too.
         }
-        let changed = hit.is_some_and(|hit| play.scroll_container(&hit, movement));
-        if changed {
+        let scrolled = hit.and_then(|hit| play.scroll_container(&hit, movement));
+        if scrolled == Some(true) {
             play.sample(self, clock);
             let actions = play.visible_actions();
             if !actions.is_empty() {
@@ -1175,7 +1203,7 @@ impl Editor {
             self.canvas_gen += 1;
         }
         self.show_prototype(play);
-        changed
+        scrolled.is_some()
     }
 
     pub(crate) fn prototype_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
