@@ -9,15 +9,20 @@ use sheet_server::{background, web::Web};
 use sheet_setup::{Agent, Configuration, background as process};
 
 use crate::App;
-use crate::settings::{home, mcp_url};
+use crate::settings::{AgentTransport, home};
 
 /// Someone who uses neither agents nor the web version is left with nothing running.
 fn wanted(app: &App, path: &Path) -> bool {
     app.prefs.background_agents && (background::used(path)
         || app.db.as_ref().is_ok_and(Web::needed)
-        || mcp_url(&app.server).is_some_and(|url| Agent::ALL.into_iter().any(|agent| {
-            matches!(sheet_setup::configuration(agent, &url, &home()), Configuration::Current | Configuration::NeedsUpdate)
-        })))
+        || AgentTransport::Http.endpoint(&app.server, &app.db).is_some_and(|http| configured_for_http(&http, &home())))
+}
+
+// The picker is a setup preference. There may still be HTTP clients among stdio clients.
+fn configured_for_http(http: &sheet_setup::Endpoint, home: &Path) -> bool {
+    Agent::ALL.into_iter().any(|agent| {
+        matches!(sheet_setup::configuration(agent, http, home), Configuration::Current | Configuration::NeedsUpdate)
+    })
 }
 
 fn ephemeral_addr() -> bool {
@@ -66,5 +71,26 @@ pub fn leave_running(app: &App, updating: bool) {
     let started = std::env::current_exe().and_then(|exe| process::start(&exe, &path.with_file_name("background.log")));
     if let Err(e) = started {
         eprintln!("sheet: agents are disconnected until Sheet opens again ({e})");
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+    use sheet_setup::{Endpoint, install_agent};
+
+    #[test]
+    fn stdio_entries_do_not_request_an_http_server_but_mixed_setups_do() {
+        let dir = tempfile::tempdir().expect("agent home");
+        let http = Endpoint::Http("http://127.0.0.1:4100/mcp".into());
+        let stdio = Endpoint::Stdio { command: "/opt/Sheet/bin/sheet-mcp".into(), database: "/opt/Sheet/library/sheet.db".into() };
+        for agent in Agent::ALL {
+            install_agent(agent, &stdio, dir.path()).expect("stdio setup");
+        }
+        assert!(!configured_for_http(&http, dir.path()));
+        install_agent(Agent::Codex, &http, dir.path()).expect("switch one client");
+        assert!(configured_for_http(&http, dir.path()));
+        install_agent(Agent::Codex, &stdio, dir.path()).expect("switch back");
+        assert!(!configured_for_http(&http, dir.path()));
     }
 }

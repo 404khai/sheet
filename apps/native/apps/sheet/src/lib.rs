@@ -300,7 +300,7 @@ impl App {
             sheet_server::background::claim(&addr, path, presence.clone()).map_err(|e| e.to_string())
         };
         let onboarding = (!headless && (onboarding::ALWAYS || !prefs.onboarded))
-            .then(|| onboarding::Onboarding::new(&server));
+            .then(|| onboarding::Onboarding::new(prefs.agent_transport.endpoint(&server, &db)));
         let git_tour = (!headless && db.is_ok() && onboarding.is_none() && git_tour::due(&prefs)).then(git_tour::Tour::new);
         App {
             db,
@@ -383,7 +383,7 @@ impl App {
 
     pub fn open_settings(&mut self) {
         if self.settings.is_none() {
-            self.settings = Some(settings::Settings::open(settings::mcp_url(&self.server)));
+            self.settings = Some(settings::Settings::open(self.agent_endpoint()));
         }
     }
 
@@ -1529,17 +1529,17 @@ fn scene_welcome_intro(s: &mut App) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn scene_welcome(s: &mut App) {
-    s.onboarding = Some(onboarding::Onboarding::new(&s.server).at(onboarding::Page::Tour));
+    s.onboarding = Some(onboarding::Onboarding::new(s.agent_endpoint()).at(onboarding::Page::Tour));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn scene_welcome_setup(s: &mut App) {
-    s.onboarding = Some(onboarding::Onboarding::new(&s.server).at(onboarding::Page::Setup));
+    s.onboarding = Some(onboarding::Onboarding::new(s.agent_endpoint()).at(onboarding::Page::Setup));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn scene_welcome_ready(s: &mut App) {
-    s.onboarding = Some(onboarding::Onboarding::new(&s.server).at(onboarding::Page::Agents));
+    s.onboarding = Some(onboarding::Onboarding::new(s.agent_endpoint()).at(onboarding::Page::Agents));
 }
 
 /// The version control tour; each step after its change, as people leave it.

@@ -14,11 +14,21 @@ pub enum Json {
 }
 
 impl Json {
+    pub fn as_str(&self) -> Option<&str> {
+        if let Json::String(s) = self { Some(s) } else { None }
+    }
+
     pub fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<Json> {
+        let Json::Object(entries) = self else { return None };
+        let index = entries.iter().position(|(k, _)| k == key)?;
+        Some(entries.remove(index).1)
     }
 
     /// Sets `key`, keeping its place when it exists, appending when it does not.

@@ -18,6 +18,63 @@ use json::Json;
 pub const SERVER_NAME: &str = "sheet";
 pub const SKILL_NAME: &str = "sheet-design-guide";
 
+/// The live HTTP address or the absolute paths to the stdio executable and active library.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Endpoint {
+    Http(String),
+    Stdio { command: String, database: String },
+}
+
+impl Endpoint {
+    /// Updates replace the app in place. Keep the path beside it, without resolving the
+    /// launcher through a symlink, searching PATH or pinning a copy in the update cache.
+    pub fn bundled(exe: &Path, database: &Path) -> Option<Self> {
+        if !exe.is_absolute() || !database.is_absolute() || !background::stays(exe) { return None; }
+        let path = exe.with_file_name(if cfg!(windows) { "sheet-mcp.exe" } else { "sheet-mcp" });
+        let meta = std::fs::metadata(&path).ok()?;
+        if !meta.is_file() { return None; }
+        #[cfg(unix)]
+        if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 == 0 { return None; }
+        let command = path.to_str().filter(|s| !s.contains(char::is_control))?;
+        Some(Self::Stdio { command: command.to_owned(), database: database.to_str()?.to_owned() })
+    }
+
+    fn change(&self, exists: bool, was_stdio: bool, mut clear_empty: impl FnMut(&str) -> bool) -> Result<Installed, String> {
+        if !exists { return Ok(Installed::Installed); }
+        if was_stdio == matches!(self, Self::Stdio { .. }) { return Ok(Installed::Updated); }
+        // Clients can write empty defaults such as Claude's "env": {}. Drop those from the
+        // proposed edit on a switch, but abandon the entire edit for any custom value.
+        let incompatible: &[&str] = if was_stdio {
+            &["env", "env_vars", "environment", "envFile", "cwd"]
+        } else {
+            &["headers", "http_headers", "env_http_headers", "http_headers_helper", "bearer_token_env_var",
+              "bearerTokenEnvVar", "oauth", "auth", "authProviderType", "identity"]
+        };
+        if let Some(key) = incompatible.iter().find(|key| !clear_empty(key)) {
+            return Err(format!("the Sheet entry has a custom {key} setting. Review it before switching transports"));
+        }
+        Ok(Installed::Switched)
+    }
+}
+
+/// Only take over a command that runs Sheet itself. A user may already have another
+/// program or a wrapper configured under the same server name.
+fn sheet_command<'a>(agent: Agent, command: &str, mut args: impl Iterator<Item = Option<&'a str>>) -> bool {
+    let name = Path::new(command).file_name().and_then(|n| n.to_str());
+    if !matches!(name, Some("sheet-mcp" | "sheet-mcp.exe")) || args.next() != Some(Some("--stdio")) {
+        return false;
+    }
+    let mut next = args.next();
+    if agent == Agent::PrimeAgent && next == Some(Some("--client=prime-agent")) {
+        next = args.next();
+    }
+    match next {
+        None => true,
+        Some(Some(arg)) => arg.strip_prefix("--database=").is_some_and(|p| Path::new(p).is_absolute()) && args.next().is_none(),
+        Some(None) => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Agent {
     ClaudeCode,
@@ -91,18 +148,36 @@ impl Agent {
         }
     }
 
-    /// The JSON key holding the server map, and Sheet's entry in it. OpenCode has a nested
-    /// map and its own comment-preserving writer, so it returns `None` here.
-    fn json_entry(self, url: &str) -> Option<(&'static str, Json)> {
-        Some(match self {
-            Agent::GrokBuild | Agent::Pi => ("mcpServers", Json::object(&[("url", Json::str(url))])),
-            Agent::ClaudeCode => ("mcpServers", Json::object(&[("type", Json::str("http")), ("url", Json::str(url))])),
-            // Prime Agent's client gives no name of its own, so the address says who is calling.
-            Agent::PrimeAgent => ("mcpServers", Json::object(&[("type", Json::str("http")), ("url", Json::str(&format!("{url}?client=prime-agent")))])),
-            Agent::VsCode | Agent::GithubCopilot => ("servers", Json::object(&[("type", Json::str("http")), ("url", Json::str(url))])),
-            Agent::Antigravity | Agent::Codex => ("mcpServers", Json::object(&[("serverUrl", Json::str(url))])),
-            Agent::OpenCode => return None,
-        })
+    // Arguments are separate values in every client. Keep the client's own environment
+    // intact, even when it would otherwise select a different library.
+    fn stdio_args(self, database: &str) -> Vec<String> {
+        let mut args = vec!["--stdio".into()];
+        if self == Self::PrimeAgent { args.push("--client=prime-agent".into()); }
+        args.push(format!("--database={database}"));
+        args
+    }
+
+    /// The other two clients have dedicated TOML and JSONC writers.
+    fn json_entry(self, endpoint: &Endpoint) -> (&'static str, Json) {
+        let key = if matches!(self, Self::VsCode | Self::GithubCopilot) { "servers" } else { "mcpServers" };
+        let mut entry = Json::Object(Vec::new());
+        if matches!(self, Self::ClaudeCode | Self::VsCode | Self::GithubCopilot | Self::PrimeAgent) {
+            entry.set("type", Json::str(match endpoint { Endpoint::Http(_) => "http", Endpoint::Stdio { .. } => "stdio" }));
+        }
+        // Prime Agent's client gives no name of its own, so name it on both transports.
+        match endpoint {
+            Endpoint::Http(url) => match self {
+                Self::PrimeAgent => entry.set("url", Json::str(&format!("{url}?client=prime-agent"))),
+                Self::Antigravity => entry.set("serverUrl", Json::str(url)),
+                _ => entry.set("url", Json::str(url)),
+            },
+            Endpoint::Stdio { command, database } => {
+                let args = self.stdio_args(database);
+                entry.set("command", Json::str(command));
+                entry.set("args", Json::Array(args.into_iter().map(Json::String).collect()));
+            }
+        }
+        (key, entry)
     }
 }
 
@@ -120,6 +195,7 @@ fn vscode_user_dir(home: &Path) -> PathBuf {
 pub enum Installed {
     Installed,
     Updated,
+    Switched,
     AlreadyInstalled,
 }
 
@@ -165,29 +241,31 @@ pub enum Configuration {
     Missing,
     Current,
     NeedsUpdate,
+    OtherTransport,
     Invalid,
 }
 
 /// Use the same comparison for the status indicator and the repair action.
-pub fn configuration(agent: Agent, url: &str, home: &Path) -> Configuration {
-    match planned_config(agent, url, &agent.config_path(home)) {
+pub fn configuration(agent: Agent, endpoint: &Endpoint, home: &Path) -> Configuration {
+    match planned_config(agent, endpoint, &agent.config_path(home)) {
         Ok((Installed::AlreadyInstalled, _)) => Configuration::Current,
         Ok((Installed::Installed, _)) => Configuration::Missing,
         Ok((Installed::Updated, _)) => Configuration::NeedsUpdate,
+        Ok((Installed::Switched, _)) => Configuration::OtherTransport,
         Err(_) => Configuration::Invalid,
     }
 }
 
-pub fn install_agent(agent: Agent, url: &str, home: &Path) -> Result<(PathBuf, Installed), InstallError> {
+pub fn install_agent(agent: Agent, endpoint: &Endpoint, home: &Path) -> Result<(PathBuf, Installed), InstallError> {
     let path = agent.config_path(home);
-    let (status, text) = planned_config(agent, url, &path)?;
+    let (status, text) = planned_config(agent, endpoint, &path)?;
     if status != Installed::AlreadyInstalled {
         write_atomic(&path, &text).map_err(|e| InstallError::WriteFailed { path: path.clone(), detail: e.to_string() })?;
     }
     Ok((path, status))
 }
 
-fn planned_config(agent: Agent, url: &str, path: &Path) -> Result<(Installed, String), InstallError> {
+fn planned_config(agent: Agent, endpoint: &Endpoint, path: &Path) -> Result<(Installed, String), InstallError> {
     let unreadable = |detail| InstallError::Unreadable { path: path.into(), detail };
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
@@ -195,10 +273,10 @@ fn planned_config(agent: Agent, url: &str, path: &Path) -> Result<(Installed, St
         Err(e) => return Err(unreadable(e.to_string())),
     };
     if agent == Agent::Codex {
-        return codex_config(&text, url).map_err(unreadable);
+        return codex_config(&text, endpoint).map_err(unreadable);
     }
     if agent == Agent::OpenCode {
-        return opencode_config(&text, url).map_err(unreadable);
+        return opencode_config(&text, endpoint).map_err(unreadable);
     }
     let mut root = if text.trim().is_empty() {
         Json::Object(Vec::new())
@@ -208,14 +286,28 @@ fn planned_config(agent: Agent, url: &str, path: &Path) -> Result<(Installed, St
     if !matches!(root, Json::Object(_)) {
         return Err(unreadable("the top-level value must be an object".into()));
     }
-    let Some((key, expected)) = agent.json_entry(url) else {
-        return Err(unreadable("this agent uses a dedicated configuration writer".into()));
-    };
+    let (key, expected) = agent.json_entry(endpoint);
     let mut servers = root.get(key).cloned().unwrap_or_else(|| Json::Object(Vec::new()));
     let current = servers.get(SERVER_NAME);
     let mut entry = current.cloned().unwrap_or_else(|| Json::Object(Vec::new()));
-    if !matches!(servers, Json::Object(_)) || !matches!(entry, Json::Object(_)) || entry.get("command").is_some() {
-        return Err(unreadable(format!("expected an HTTP server entry at {key}.{SERVER_NAME}")));
+    if !matches!(servers, Json::Object(_)) || !matches!(entry, Json::Object(_)) {
+        return Err(unreadable(format!("expected a server entry at {key}.{SERVER_NAME}")));
+    }
+    let was_stdio = match (entry.get("command"), entry.get("args")) {
+        (None, None) => false,
+        (Some(Json::String(command)), Some(Json::Array(args))) if sheet_command(agent, command, args.iter().map(Json::as_str)) => true,
+        _ => return Err(unreadable(format!("unrecognised command at {key}.{SERVER_NAME}"))),
+    };
+    let status = endpoint.change(current.is_some(), was_stdio, |key| {
+        match entry.remove(key) {
+            None | Some(Json::Null) => true,
+            Some(Json::Object(map)) => map.is_empty(),
+            Some(Json::Array(items)) => items.is_empty(),
+            _ => false,
+        }
+    }).map_err(unreadable)?;
+    if let Json::Object(fields) = &mut entry {
+        fields.retain(|(k, _)| !matches!(k.as_str(), "command" | "args" | "url" | "serverUrl" | "type") || expected.get(k).is_some());
     }
     if let Json::Object(fields) = expected {
         for (k, v) in fields {
@@ -230,7 +322,6 @@ fn planned_config(agent: Agent, url: &str, path: &Path) -> Result<(Installed, St
     if current == Some(&entry) {
         return Ok((Installed::AlreadyInstalled, text));
     }
-    let status = if current.is_some() { Installed::Updated } else { Installed::Installed };
     servers.set(SERVER_NAME, entry);
     root.set(key, servers);
     Ok((status, format!("{}\n", root.pretty())))
@@ -253,7 +344,8 @@ fn jsonc_options() -> ParseOptions {
     }
 }
 
-fn opencode_config(text: &str, url: &str) -> Result<(Installed, String), String> {
+fn opencode_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String), String> {
+    use serde_json::{Value, json};
     let fresh = text.trim().is_empty();
     let root = CstRootNode::parse(if fresh { "{}" } else { text }, &jsonc_options()).map_err(|e| e.to_string())?;
     let root_obj = root.object_value().ok_or_else(|| "the top-level value must be an object".to_owned())?;
@@ -280,30 +372,50 @@ fn opencode_config(text: &str, url: &str) -> Result<(Installed, String), String>
         (legacy.as_ref().and_then(|prop| prop.to_serde_value()), legacy.is_some())
     };
     let mut fields = match current {
-        Some(serde_json::Value::Object(fields)) => fields,
-        Some(_) => return Err("expected an HTTP server entry at mcp.servers.sheet".to_owned()),
+        Some(Value::Object(fields)) => fields,
+        Some(_) => return Err("expected a server entry at mcp.servers.sheet".to_owned()),
         None => serde_json::Map::new(),
     };
-    if fields.contains_key("command") {
-        return Err("expected an HTTP server entry at mcp.servers.sheet".to_owned());
-    }
+    let was_stdio = match fields.get("command") {
+        None => false,
+        Some(Value::Array(command)) if fields.get("type").and_then(Value::as_str) == Some("local")
+            && command.split_first().is_some_and(|(exe, args)| exe.as_str().is_some_and(|exe|
+                sheet_command(Agent::OpenCode, exe, args.iter().map(Value::as_str)))) => true,
+        _ => return Err("unrecognised command at mcp.servers.sheet".into()),
+    };
+    let before = fields.clone();
+    let status = endpoint.change(target.is_some() || from_legacy, was_stdio, |key| {
+        match fields.remove(key) {
+            None | Some(Value::Null) => true,
+            Some(Value::Object(map)) => map.is_empty(),
+            Some(Value::Bool(false)) if key == "oauth" => true,
+            _ => false,
+        }
+    })?;
     if from_legacy {
         normalize_legacy_oauth(&mut fields);
     }
-    let before = serde_json::Value::Object(fields.clone());
-    fields.insert("type".into(), serde_json::Value::String("remote".into()));
-    fields.insert("url".into(), serde_json::Value::String(url.to_owned()));
-    fields.insert("enabled".into(), serde_json::Value::Bool(true));
-    for (key, value) in [("enabled", true), ("disabled", false)] {
-        if let Some(field) = fields.get_mut(key) {
-            *field = serde_json::Value::Bool(value);
+    if let Some(disabled) = fields.get_mut("disabled") { *disabled = Value::Bool(false); }
+    match endpoint {
+        Endpoint::Http(url) => {
+            fields.remove("command");
+            fields.insert("type".into(), json!("remote"));
+            fields.insert("url".into(), json!(url));
+            fields.insert("enabled".into(), json!(true));
+        }
+        Endpoint::Stdio { command, database } => {
+            fields.remove("url");
+            // OpenCode's native local server is enabled by default.
+            fields.remove("enabled");
+            fields.insert("type".into(), json!("local"));
+            let mut argv = vec![command.clone()];
+            argv.extend(Agent::OpenCode.stdio_args(database));
+            fields.insert("command".into(), json!(argv));
         }
     }
-    let entry = serde_json::Value::Object(fields);
-    if target.is_some() && legacy.is_none() && before == entry {
+    if target.is_some() && before == fields {
         return Ok((Installed::AlreadyInstalled, text.to_owned()));
     }
-    let status = if target.is_some() || legacy.is_some() { Installed::Updated } else { Installed::Installed };
     let servers = match servers {
         Some(servers) => servers,
         None => mcp.append("servers", CstInputValue::Object(Vec::new()))
@@ -314,8 +426,10 @@ fn opencode_config(text: &str, url: &str) -> Result<(Installed, String), String>
             // Update only the changed fields of an existing entry. Replacing the whole value
             // would discard comments inside it, including on options this repair keeps intact.
             let object = prop.object_value().ok_or_else(|| "expected an object at mcp.servers.sheet".to_owned())?;
-            let fields = entry.as_object().expect("entry is an object");
-            for (key, value) in fields {
+            for key in before.keys().filter(|k| !fields.contains_key(*k)) {
+                if let Some(field) = object.get(key) { field.remove(); }
+            }
+            for (key, value) in &fields {
                 match object.get(key) {
                     Some(field) if field.to_serde_value().as_ref() == Some(value) => {}
                     Some(field) => field.set_value(cst_input(value)),
@@ -323,7 +437,7 @@ fn opencode_config(text: &str, url: &str) -> Result<(Installed, String), String>
                 }
             }
         }
-        None => { servers.append("sheet", cst_input(&entry)); }
+        None => { servers.append("sheet", cst_input(&Value::Object(fields))); }
     }
     if let Some(prop) = legacy {
         prop.remove();
@@ -359,8 +473,8 @@ fn cst_input(value: &serde_json::Value) -> CstInputValue {
     }
 }
 
-fn codex_config(text: &str, url: &str) -> Result<(Installed, String), String> {
-    use toml_edit::{DocumentMut, Item, Table, Value};
+fn codex_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String), String> {
+    use toml_edit::{Array, DocumentMut, Item, Table, Value};
     let mut doc = text.parse::<DocumentMut>().map_err(|e| e.message().to_owned())?;
     let mut parent = Table::new();
     parent.set_implicit(true);
@@ -369,30 +483,57 @@ fn codex_config(text: &str, url: &str) -> Result<(Installed, String), String> {
     let existing = servers.contains_key(SERVER_NAME);
     let sheet = servers.entry(SERVER_NAME).or_insert(Item::Table(Table::new())).as_table_like_mut()
         .ok_or("mcp_servers.sheet must be a table")?;
-    if sheet.contains_key("command") {
-        return Err("mcp_servers.sheet launches a command. Choose a different name for that server before adding Sheet’s HTTP endpoint".into());
-    }
+    let was_stdio = match (sheet.get("command"), sheet.get("args")) {
+        (None, None) => false,
+        (Some(command), Some(args)) if command.as_str().zip(args.as_array()).is_some_and(|(exe, args)| {
+            sheet_command(Agent::Codex, exe, args.iter().map(Value::as_str))
+        }) => true,
+        _ => return Err("unrecognised command at mcp_servers.sheet".into()),
+    };
+    let status = endpoint.change(existing, was_stdio, |key| {
+        sheet.remove(key).is_none_or(|v| v.as_table_like().is_some_and(|t| t.is_empty())
+            || v.as_array().is_some_and(Array::is_empty))
+    })?;
     let mut changed = false;
-    for (key, value) in [("url", Value::from(url)), ("enabled", Value::from(true)), ("disabled", Value::from(false))] {
+    let mut expected = match endpoint {
+        Endpoint::Http(url) => {
+            changed |= sheet.remove("command").is_some();
+            changed |= sheet.remove("args").is_some();
+            vec![("url", Value::from(url.as_str()))]
+        }
+        Endpoint::Stdio { command, database } => {
+            changed |= sheet.remove("url").is_some();
+            let args = Agent::Codex.stdio_args(database);
+            vec![("command", Value::from(command.as_str())), ("args", Value::Array(Array::from_iter(args)))]
+        }
+    };
+    for (key, value) in [("enabled", true), ("disabled", false)] {
+        if sheet.contains_key(key) { expected.push((key, Value::from(value))); }
+    }
+    for (key, value) in expected {
         match sheet.get_mut(key) {
             Some(item) => {
                 let old = item.as_value_mut().ok_or_else(|| format!("invalid mcp_servers.sheet.{key}"))?;
-                if old.as_str() == value.as_str() && old.as_bool() == value.as_bool() {
+                if match &value {
+                    Value::String(s) => old.as_str() == Some(s.value()),
+                    Value::Boolean(b) => old.as_bool() == Some(*b.value()),
+                    Value::Array(a) => old.as_array().is_some_and(|v| v.iter().map(Value::as_str).eq(a.iter().map(Value::as_str))),
+                    _ => false,
+                } {
                     continue;
                 }
                 let decor = old.decor().clone();
                 *old = value;
                 *old.decor_mut() = decor;
             }
-            None if key == "url" => { sheet.insert(key, Item::Value(value)); }
-            None => continue,
+            None => { sheet.insert(key, Item::Value(value)); }
         }
         changed = true;
     }
     if !changed {
         return Ok((Installed::AlreadyInstalled, text.to_owned()));
     }
-    Ok((if existing { Installed::Updated } else { Installed::Installed }, doc.to_string()))
+    Ok((status, doc.to_string()))
 }
 
 /// The skill's files, embedded so the app can install it without the repository.

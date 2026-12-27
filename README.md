@@ -105,15 +105,11 @@ cargo run -p sheet-server --bin sheet-mcp -- --stdio # MCP over stdio
 
 ## Connect an AI agent (MCP)
 
-Open **Settings → Agents** in Sheet to configure any of the eight supported clients with one click (Sheet updates each client's user-level config atomically):
+Open **Settings → Agents** and [choose a transport](./docs/mcp-and-agents.md#connecting-supported-agents). **HTTP endpoint** (default) shares one server while Sheet or its background server is running. **Stdio** lets each agent start the bundled `sheet-mcp --stdio` on demand, even with Sheet closed and **Stay connected when Sheet is closed** turned off.
 
-- **Claude Code**, **Codex**, **Grok Build**, **VS Code**, **GitHub Copilot**, **OpenCode**, **Antigravity**, **Pi**, and **Prime Agent**
+Click **Set up** beside Claude Code, Codex, Grok Build, VS Code, GitHub Copilot, OpenCode, Antigravity, Pi, or Prime Agent. To change an existing connection, click **Use stdio** or **Use HTTP**, then restart the agent.
 
-For manual MCP configuration, point your client at the loopback Streamable HTTP endpoint:
-
-```text
-http://127.0.0.1:4100/mcp
-```
+For manual setup, use `http://127.0.0.1:4100/mcp` for HTTP. For stdio, copy the executable path from **Settings → Agents → Stdio** and pass `--stdio` as a separate argument. See the [client-specific settings](./docs/mcp-and-agents.md#configuration-files).
 
 Use **Install skill** in **Settings → Agents** to copy the bundled [Sheet Design Guide](./skills/sheet-design-guide/SKILL.md) into your local agent skill directories so agents follow Sheet's authoring, visual-verification, and review workflows.
 
@@ -148,7 +144,7 @@ Back up both `sheet.db` and the adjacent `assets/` directory (which stores conte
 | [Documentation Index](./docs/README.md) | Map of every guide, benchmark, skill reference, and legal page |
 | [Installation & Packaging](./docs/installation.md) | OS prerequisites, building from source, macOS DMG/updates, Linux desktop install, optional website |
 | [Editor Workflows](./docs/workflows.md) | Canvas, CSS/Taffy layout, components & JSX/TSX sync, Play & motion, design and HTML imports, comments, history, exports, shortcuts |
-| [MCP Server & Agents](./docs/mcp-and-agents.md) | HTTP & stdio MCP setup, all 7 agent configs, skill installation, tool catalog, data storage, environment variables |
+| [MCP Server & Agents](./docs/mcp-and-agents.md) | HTTP & stdio MCP setup, all nine agent configs, skill installation, tool catalog, data storage, environment variables |
 | [Browser Capture](./docs/browser-capture.md) | [Sheet Web Capture](https://chromewebstore.google.com/detail/sheet-web-capture/icmnokbonindkmpchfhdepkjoeahejjh) Chrome extension and `captureWebsite` MCP tool |
 | [Developer & Testing Guide](./docs/development.md) | Rust + Rune workspace, crate map, rendering & compositor notes, tests, headless snapshots, Play smoke replay |
 | [Figma Acceptance Checks](./docs/figma-acceptance.md) | Optional Figma corpus compatibility, geometry, and rendered-thumbnail verification |

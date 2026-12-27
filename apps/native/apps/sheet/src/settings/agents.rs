@@ -10,9 +10,9 @@ use rune::{El, Tx, col, row};
 use serde_json::Value;
 use serde_json::json;
 use sheet_server::{AgentKind, presence::Phase};
-use sheet_setup::{Agent, Configuration};
+use sheet_setup::{Agent, Configuration, Endpoint};
 
-use super::{AgentConfigs, Section, Settings, home, mcp_url};
+use super::{AgentConfigs, AgentTransport, Section, Settings, agent_configs};
 use crate::{
     App, editor::Editor,
     theme::{Theme, ty},
@@ -60,14 +60,15 @@ fn ping(addr: SocketAddr) -> Check {
     }
 }
 
-pub(super) fn scan(url: Option<String>, probe: Option<SocketAddr>) -> Arc<Mutex<Option<Report>>> {
+pub(super) fn scan(endpoint: Option<Endpoint>, probe: Option<SocketAddr>) -> Arc<Mutex<Option<Report>>> {
     let status = Arc::new(Mutex::new(None));
     let slot = status.clone();
     let worker = std::thread::Builder::new().name("sheet-agents".into()).spawn(move || {
-        let home = home();
-        let configured = Agent::ALL.map(|agent| url.as_deref()
-            .map_or(Configuration::Missing, |url| sheet_setup::configuration(agent, url, &home)));
-        let check = probe.map_or(Check::Idle, ping);
+        let configured = agent_configs(endpoint.as_ref());
+        let check = match endpoint {
+            Some(Endpoint::Http(_)) => probe.map_or(Check::Idle, ping),
+            _ => Check::Idle,
+        };
         *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Report { configured, check });
     });
     if worker.is_err() {
@@ -81,9 +82,9 @@ pub(super) fn scan(url: Option<String>, probe: Option<SocketAddr>) -> Arc<Mutex<
 
 impl App {
     fn check_connection(&mut self) {
+        let endpoint = self.agent_endpoint();
         if let Some(settings) = self.settings.as_mut() {
-            settings.seen = None;
-            settings.agent_check = scan(mcp_url(&self.server), self.server.as_ref().ok().copied());
+            settings.scan_agents(endpoint, self.server.as_ref().ok().copied());
         }
     }
 }
@@ -98,6 +99,7 @@ fn writing(ed: &Editor, kind: AgentKind) -> bool {
 
 pub(super) fn client(t: &Theme, app: &App, settings: &Settings, agent: Agent) -> El {
     let kind = AgentKind::from_client(agent.id());
+    // The setup preference can differ from the transport a connected agent still uses.
     let state = if app.editor().is_some_and(|ed| writing(ed, kind)) {
         Some(label(tr!("Writing here"), ty::XS, t.selection))
     } else if settings.clients.contains(&kind) {
@@ -111,6 +113,21 @@ pub(super) fn client(t: &Theme, app: &App, settings: &Settings, agent: Agent) ->
 }
 
 pub(super) fn diagnostics(t: &Theme, app: &App, settings: &Settings, report: Option<Report>) -> El {
+    if app.prefs.agent_transport == AgentTransport::Stdio {
+        let refresh = secondary(t, "settings/mcp/refresh", tr!("Check configuration"))
+            .help(tr!("Check the launcher and reread agent files without starting a server."))
+            .disabled(report.is_none()).on_press(App::check_connection);
+        let Some(Endpoint::Stdio { command, .. }) = &settings.endpoint else {
+            return col().w_full().gap(6.0).pb(16.0)
+                .child(row().w_full().items_center().justify_between()
+                    .child(super::heading(t, tr!("Stdio unavailable"))).child(refresh))
+                .child(label(app.stdio_unavailable(), ty::SM, t.destructive).wrap().w_full());
+        };
+        return row().w_full().items_center().gap(12.0).pb(16.0)
+            .child(super::heading(t, tr!("Executable")))
+            .child(super::copy_field(t, "settings/mcp/copy-path", tr!("Copy executable path"), command, command.clone()))
+            .child(refresh);
+    }
     let url = match &app.server {
         Ok(addr) => format!("http://{addr}/mcp"),
         Err(error) => {
@@ -118,7 +135,7 @@ pub(super) fn diagnostics(t: &Theme, app: &App, settings: &Settings, report: Opt
                 .child(row().items_center().gap(7.0)
                     .child(crate::icons::icon("alert-circle", 16.0, t.destructive))
                     .child(super::heading(t, tr!("Local MCP server offline"))))
-                .child(label(tr!("Sheet couldn’t start its server ({{0}}). You can still connect agents with sheet-mcp.", error),
+                .child(label(tr!("Sheet couldn’t start its server ({{0}}). Choose Stdio to connect agents on demand.", error),
                     ty::SM, t.muted_fg).wrap().w_full());
         }
     };
@@ -197,11 +214,70 @@ mod tests {
     use sheet_server::presence::{Intent, Target};
 
     #[test]
+    fn transport_choice_survives_restart_without_enabling_the_background_server() {
+        let dir = tempfile::tempdir().expect("library");
+        let prefs = dir.path().join("settings.json");
+        let db = dir.path().join("sheet.db");
+        std::fs::write(&prefs, r#"{"backgroundAgents":false,"agentTransport":"unknown"}"#).expect("preferences");
+        let mut app = App::init_at(db.clone(), true);
+        assert_eq!(app.prefs.agent_transport, AgentTransport::Http);
+        app.server = Ok(SocketAddr::from(([127, 0, 0, 1], 49377)));
+        app.open_settings();
+        let mut rt = rune::Runtime::new(app, crate::view, (640., 413.), rune::Env::default());
+        rt.frame(0.);
+        rt.click("settings/nav/Agents");
+        let original_check = rt.state.settings.as_ref().expect("settings").agent_check.clone();
+        rt.click("settings/agents/transport/stdio");
+        let updated = rt.state.settings.as_ref().expect("settings");
+        assert!(!Arc::ptr_eq(&original_check, &updated.agent_check));
+        assert!(rt.find("settings/mcp/check").is_none());
+        assert!(rt.find("settings/mcp/refresh").is_some());
+        assert!(rt.find("settings/mcp/copy").is_none());
+        let loaded = crate::Startup::new(db.clone()).prefs;
+        assert_eq!(loaded.agent_transport, AgentTransport::Stdio);
+        assert!(!loaded.background_agents);
+        rt.click("settings/agents/transport/http");
+        assert!(rt.find("settings/mcp/check").is_some());
+        let loaded = crate::Startup::new(db).prefs;
+        assert_eq!(loaded.agent_transport, AgentTransport::Http);
+        assert!(!loaded.background_agents);
+    }
+
+    #[test]
+    fn stdio_setup_and_path_copy_are_available_without_a_listener() {
+        let mut app = App::init_at(":memory:".into(), true);
+        assert!(app.server.is_err());
+        let command = "/opt/Sheet Install/bin/sheet-mcp";
+        app.prefs.agent_transport = AgentTransport::Stdio;
+        let mut settings = Settings::open(Some(Endpoint::Stdio { command: command.into(), database: "/opt/Sheet/library/sheet.db".into() }));
+        settings.section = Section::Agents;
+        let mut configured = [Configuration::Missing; Agent::ALL.len()];
+        configured[0] = Configuration::OtherTransport;
+        configured[1] = Configuration::NeedsUpdate;
+        settings.agent_check = Arc::new(Mutex::new(Some(Report { configured, check: Check::Idle })));
+        app.settings = Some(settings);
+        let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+        rt.frame(0.);
+        assert!(rt.find("settings/agent/grok-build").is_some());
+        assert_eq!(rt.find_all_by_role("button", "Use stdio for Claude Code").len(), 1);
+        assert_eq!(rt.find_all_by_role("button", "Repair Codex configuration").len(), 1);
+        rt.click("settings/mcp/copy-path");
+        let copy = rt.take_copy_request().expect("copy path");
+        assert_eq!(copy.content().text(), command);
+        rt.update(|app, _| app.settings.as_mut().expect("settings").scan_agents(None, None));
+        rt.frame(0.016);
+        assert!(rt.find("settings/agent/grok-build").is_none());
+        assert!(rt.find("settings/mcp/copy-path").is_none());
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Open a library saved on disk before setting up Stdio.")));
+        assert!(rt.find("settings/agents/transport/http").is_some());
+    }
+
+    #[test]
     fn copying_the_server_address_reports_failure_only_on_the_agents_tab() {
         sheet_render::fonts::register();
         let mut app = App::init_at(":memory:".into(), true);
-        app.open_settings();
         app.server = Ok(SocketAddr::from(([127, 0, 0, 1], 49377)));
+        app.open_settings();
         let settings = app.settings.as_mut().expect("settings");
         settings.section = Section::Agents;
         settings.clients.insert(AgentKind::Codex);
@@ -295,6 +371,35 @@ mod tests {
         assert!(rt.complete_copy(write.id().expect("acknowledgement"), Ok(())));
         rt.frame(0.016);
         assert!(rt.state.settings.as_ref().expect("settings").messages[0].contains("task copied"));
+    }
+
+    #[test]
+    fn stdio_preference_keeps_observed_http_activity_visible() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.prefs.agent_transport = AgentTransport::Stdio;
+        let mut settings = Settings::open(Some(Endpoint::Stdio { command: "/opt/Sheet/bin/sheet-mcp".into(), database: "/opt/Sheet/library/sheet.db".into() }));
+        settings.section = Section::Agents;
+        let presence = app.presence.clone();
+        let ed = app.editor_mut().expect("editor");
+        let agent = sheet_server::Agent { session: "http".into(), kind: AgentKind::Codex, name: "Codex".into() };
+        let intent = Intent { page: None, target: Target::Canvas };
+        let id = ed.design.id.clone();
+        let call = presence.begin(&id, &agent, "setText", &[], Some(intent));
+        ed.observe_agents(&presence, sheet_db::now_ms());
+        settings.clients.insert(AgentKind::Codex);
+        app.settings = Some(settings);
+        let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+        rt.frame(0.);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Writing here")));
+        presence.complete(&id, call, true);
+        rt.update(|app, _| {
+            app.editor_mut().expect("editor").observe_agents(&presence, sheet_db::now_ms());
+        });
+        rt.frame(0.016);
+        let elements = rt.elements();
+        assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Writing here")));
+        assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some("Connected")).count(), 1);
     }
 
     #[test]

@@ -1940,6 +1940,45 @@ fn stdio_rejects_legacy_direct_mcp_names_without_mutation() {
 }
 
 #[test]
+fn stdio_uses_the_configured_library_and_rejects_stale_or_ambiguous_paths() {
+    let dir = tempfile::tempdir().expect("library");
+    let path = dir.path().join("Designs = 工作.db");
+    let flag = format!("--database={}", path.display());
+    assert!(crate::stdio_database(std::slice::from_ref(&flag)).is_err());
+    assert!(!path.exists());
+    sheet_db::Db::open(&path).expect("open database");
+    let args = ["--stdio".into(), "--client=prime-agent".into(), flag.clone()];
+    let (selected, db) = crate::stdio_database(&args).expect("active library");
+    assert_eq!(selected, path);
+    let design = db.create("Pinned").expect("create design");
+    let reader = sheet_db::Db::open_worker(&path).expect("read library");
+    assert_eq!(reader.get(&design.id).expect("design").summary.name, "Pinned");
+    assert!(crate::stdio_database(&[flag.clone(), flag]).is_err());
+    for invalid in ["--database", "--database=", "--database=relative.db"] {
+        assert!(crate::stdio_database(&[invalid.into()]).is_err());
+    }
+}
+
+#[test]
+fn stdio_can_identify_prime_agent_despite_a_generic_client_name() {
+    let dir = tempfile::tempdir().expect("stdio database");
+    let input = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"mcp"}}}),
+        mcp_request(2, "context", json!({"op":"listAgents","designId":"x"})),
+    ].iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+    let mut out = Vec::new();
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("library");
+    let shared = crate::Shared::new(path, Default::default());
+    crate::serve_stdio_as(&shared, &db, input.as_bytes(), &mut out, Some("prime-agent"));
+    let replies = String::from_utf8(out).expect("stdout");
+    let reply: Value = serde_json::from_str(replies.lines().nth(1).expect("list agents")).expect("response");
+    let (agents, failed) = call_result(&reply);
+    assert!(!failed, "{reply}");
+    assert_eq!(agents["you"], "Prime");
+}
+
+#[test]
 fn stdio_keeps_one_session_and_answers_line_by_line() {
     let dir = tempfile::tempdir().expect("stdio database");
     let _ = std::fs::create_dir_all(&dir);

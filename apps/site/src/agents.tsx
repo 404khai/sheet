@@ -31,7 +31,7 @@ export function Agents({ active, select }: { active: Agent; select: (agent: Agen
         <div>
           <h2 id="agents-title">{t('Connect your agent.')}</h2>
           <p className="description">
-            {t('Choose the tool you already use. Once connected, your agent can read and edit layers while Sheet is open.')}
+            {t('These commands use HTTP. For on-demand access, choose Stdio in Sheet’s Settings → Agents. Click “Set up” or “Use stdio” next to your agent, then restart it.')}
           </p>
           <div className="clients" role="group" aria-label={t('Supported agents')}>
             {clients.map((name) => (

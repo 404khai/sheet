@@ -1,13 +1,13 @@
 # MCP Server, Agents & Local Data
 
-Sheet runs a loopback [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that shares the exact same SQLite database and transaction engine as the desktop editor. Multiple agents can read and edit designs concurrently while you watch live avatars, dithered working marks, and cursors update on the canvas.
+Sheet's [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server supports loopback HTTP and stdio. Both use the desktop editor's SQLite database and transaction engine. Multiple agents can read and edit designs concurrently. Use HTTP to see live agent presence in Sheet.
 
 Designs in a [project folder](./projects.md) are files. Agents version them [with Git](./git.md#work-with-an-agent), like code.
 
 ## Starting the MCP server
 
-- **Automatic (recommended)** — Sheet starts its MCP server at `http://127.0.0.1:4100/mcp`. [Sheet Dev](./development.md#sheet-dev) uses `http://127.0.0.1:4101/mcp` and a separate library. The commands below start the development server.
-- **When Sheet is closed** — The same address keeps working. See [below](#when-sheet-is-closed).
+- **HTTP (default)** — Sheet starts its MCP server at `http://127.0.0.1:4100/mcp`. [Sheet Dev](./development.md#sheet-dev) uses `http://127.0.0.1:4101/mcp` and a separate library. The commands below start the development server.
+- **When Sheet is closed** — The background server can keep the HTTP address available. See [below](#when-sheet-is-closed).
 - **Standalone HTTP (no desktop app):**
   ```sh
   cd apps/native
@@ -18,17 +18,19 @@ Designs in a [project folder](./projects.md) are files. Agents version them [wit
   cd apps/native
   cargo run -p sheet-server --bin sheet-mcp -- --stdio
   ```
-  In packaged releases, invoke the bundled `sheet-mcp` binary directly (`sheet-mcp --stdio`).
+  In packaged releases, invoke the bundled `sheet-mcp` binary directly (`sheet-mcp --stdio`). Without `--database`, the server uses its [environment](#environment-variables) and creates the library on first use.
 
 After updating Sheet, restart standalone MCP servers with the matching build. Older servers treat a selection as closed after 30 seconds without a timestamp update. On macOS, Sheet keeps the timestamp fresh for Sheet processes that already had the same database open at launch. An older server started **after** the editor won’t get this compatibility behavior.
 
 ### When Sheet is closed
 
-Quitting Sheet leaves its server running without a window, at the same address, so agent configurations need no change. It also keeps paired browsers connected: what an agent changes appears there as it happens. Opening Sheet takes the address back, and agents keep their sessions.
+**Stdio** works with Sheet closed and **Stay connected when Sheet is closed** turned off. The agent starts the bundled `sheet-mcp --stdio` on demand and the process exits when the agent closes its input. Stdio setup does not add a login item. Browser Play and hand-off links still need an HTTP server on the same library.
 
-- It runs only if an agent is configured or has connected, a browser is paired, or a design is public. Installed releases also start it when you log in.
+**HTTP** uses a shared server. With **Stay connected when Sheet is closed** on, quitting Sheet can leave it running without a window at the same address. This also keeps paired browsers connected. Opening Sheet takes the address back and agents keep their sessions.
+
+- It runs only if an HTTP agent is configured or has connected, a browser is paired, or a design is public. Installed releases also start it when you log in.
 - The computer must be on and awake. Pairing a browser needs the app.
-- Turn off **Settings → Agents → Stay connected when Sheet is closed** to stop everything when you quit. This removes the login entry too. Turn it off before uninstalling Sheet.
+- Turn off **Settings → Agents → Stay connected when Sheet is closed** to stop the HTTP server when you quit. This removes the login entry too. Turn it off before uninstalling Sheet.
 - Quitting to install an update doesn't start it. Open Sheet once afterwards.
 - Development builds never start at login, nor does Sheet with `SHEET_DATA_DIR`, `SHEET_SQLITE_PATH` or `SHEET_MCP_ADDR` set.
 
@@ -36,23 +38,39 @@ When started as Sheet quits, the server writes its messages to `background.log` 
 
 ## Connecting supported agents
 
-Open **Settings → Agents** in Sheet to inspect, connect, or repair configurations for all nine supported clients. Sheet writes each config file atomically (write temp file beside target, preserve permissions, rename) and refuses to overwrite unreadable configs or symlinks.
+1. In **Settings → Agents** or the welcome screen, choose **HTTP endpoint** (default) or **Stdio**. Sheet remembers this choice. Selecting a transport leaves agent files and the background setting untouched.
+2. Click **Set up** beside an agent. To switch an existing Sheet entry, click **Use stdio** or **Use HTTP**. On the welcome screen, click the agent's name. You can mix transports across agents. VS Code and GitHub Copilot share one entry.
+3. Restart the agent or refresh its MCP tools. **Check configuration** checks the stdio launcher and rereads the files without starting a server. For HTTP, **Check connection** rereads the files and pings the endpoint.
 
-| Agent | User-level config file | Format & key written |
-| --- | --- | --- |
-| **Claude Code** | `~/.claude.json` | JSON `mcpServers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp" }`) |
-| **Codex** | `~/.codex/config.toml` | TOML `[mcp_servers.sheet]` (`url = "http://127.0.0.1:4100/mcp"`) |
-| **Grok Build** (formerly Cursor) | `~/.cursor/mcp.json`, which both its app and its terminal client read | JSON `mcpServers.sheet` (`{ "url": "http://127.0.0.1:4100/mcp" }`) |
-| **VS Code** | macOS: `~/Library/Application Support/Code/User/mcp.json`<br>Windows: `%APPDATA%\Code\User\mcp.json`<br>Linux: `~/.config/Code/User/mcp.json` | JSON `servers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp" }`) |
-| **GitHub Copilot** | Same VS Code user `mcp.json` path above | JSON `servers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp" }`) |
-| **OpenCode** | `~/.config/opencode/opencode.jsonc` if it exists, otherwise `opencode.json` in the same folder | JSONC `mcp.servers.sheet` (`{ "type": "remote", "url": "http://127.0.0.1:4100/mcp", "enabled": true }`); comments and other settings are kept |
-| **Antigravity** | `~/.gemini/antigravity/mcp_config.json` | JSON `mcpServers.sheet` (`{ "serverUrl": "http://127.0.0.1:4100/mcp" }`) |
-| **Pi** | `~/.pi/agent/mcp.json` | JSON `mcpServers.sheet` (`{ "url": "http://127.0.0.1:4100/mcp" }`) |
-| **Prime Agent** | `~/.prime/agent/settings.json` | JSON `mcpServers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp?client=prime-agent" }`) |
+To work on demand without a login item, configure your agents for **Stdio** and turn off **Stay connected when Sheet is closed** (`backgroundAgents: false`). This also stops background access for [browsers and HTTP agents](#when-sheet-is-closed).
 
-Restart your agent or refresh its MCP tools after connecting or changing the server port. If Sheet finds its older OpenCode entry at `mcp.sheet`, it moves that entry under `mcp.servers` and keeps any other options on it.
+![Stdio selected in Settings → Agents, with Use stdio beside the two existing HTTP connections](./images/agents-stdio.png)
 
-Sheet recognises an agent by the name its client sends. Prime Agent's client sends none of its own, so its address carries `?client=prime-agent`; without it, Sheet shows it as “Agent” and it can't claim comments assigned to Prime Agent.
+**OpenCode** can run a separate `sheet-mcp --stdio` process for every open project directory. Even with `pool: true`, [OpenCode's shared connections](https://opencode.ai/docs/mcp-servers/#shared-connections) require MCP 2026-07-28 discovery (`server/discover`). OpenCode 2.6.7 falls back to the 2025-11-25 handshake with Sheet. Choose **HTTP endpoint** to use one Sheet server process across directories.
+
+Sheet writes the absolute path to the `sheet-mcp` executable (`sheet-mcp.exe` on Windows) beside the installed app. Updates replace it in place. If you move Sheet or change the HTTP port, select the matching transport and click **Repair**. For a development build, run `cargo build -p sheet -p sheet-server` from `apps/native` to build both executables.
+
+Stdio setup always passes the active library’s absolute path, including for the default library. This takes precedence over the agent’s [`SHEET_DATA_DIR` and `SHEET_SQLITE_PATH`](#environment-variables) without changing them. If the file is missing, the server stops. After moving a library, open it in Sheet, click **Repair** beside the agent, and restart the agent.
+
+### Configuration files
+
+Sheet updates each file atomically and preserves its permissions. It refuses to overwrite unreadable files, symlinks, and custom commands. In the table, `command` means the executable path and `args` contains `["--stdio", "--database=<absolute file path>"]` unless noted.
+
+| Agent | User-level config file | Entry | HTTP | Stdio |
+| --- | --- | --- | --- | --- |
+| **Claude Code** | `~/.claude.json` | `mcpServers.sheet` | `type: "http"`, `url` | `type: "stdio"`, `command`, `args` |
+| **Codex** | `~/.codex/config.toml` | `[mcp_servers.sheet]` | `url` | `command`, `args` |
+| **Grok Build** (formerly Cursor) | `~/.cursor/mcp.json` | `mcpServers.sheet` | `url` | `command`, `args` |
+| **VS Code** | macOS `~/Library/Application Support/Code/User/mcp.json`<br>Windows `%APPDATA%\Code\User\mcp.json`<br>Linux `~/.config/Code/User/mcp.json` | `servers.sheet` | `type: "http"`, `url` | `type: "stdio"`, `command`, `args` |
+| **GitHub Copilot** | Same as VS Code | `servers.sheet` | `type: "http"`, `url` | `type: "stdio"`, `command`, `args` |
+| **OpenCode** | `~/.config/opencode/opencode.jsonc` if present, otherwise `opencode.json` in the same folder | `mcp.servers.sheet` | `type: "remote"`, `url` | `type: "local"`, `command: ["<path>", "--stdio", "--database=<absolute file path>"]` |
+| **Antigravity** | `~/.gemini/antigravity/mcp_config.json` | `mcpServers.sheet` | `serverUrl` | `command`, `args` |
+| **Pi** | `~/.pi/agent/mcp.json` | `mcpServers.sheet` | `url` | `command`, `args` |
+| **Prime Agent** | `~/.prime/agent/settings.json` | `mcpServers.sheet` | `type: "http"`, `url` | `type: "stdio"`, `command`, `args` |
+
+Sheet keeps comments in OpenCode's JSONC file. If it finds its older entry at `mcp.sheet`, it moves the entry under `mcp.servers`.
+
+Prime Agent sends a generic client name. Sheet adds `?client=prime-agent` to its HTTP address or passes `--client=prime-agent` between `--stdio` and `--database` so it can claim comments assigned to Prime Agent.
 
 ### Installing the Sheet Design Guide skill
 

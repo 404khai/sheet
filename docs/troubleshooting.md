@@ -50,13 +50,15 @@ Another process (such as an already-running `sheet` or standalone `sheet-mcp`) i
 - Check if Sheet's server is already answering: `curl http://127.0.0.1:4100/ready` (returns `{"ready":true}`).
 - To run on another port, set `SHEET_MCP_ADDR=127.0.0.1:4101` before launching `sheet` or `sheet-mcp`, then open **Settings → Agents** and click **Repair** next to your agent so its config points at the new URL.
 
-### Agent setup reports `NeedsUpdate`, `Invalid`, or refuses to write a config
+### Agent setup needs attention
 
-Sheet protects your existing agent config files:
+Open **Settings → Agents** and select the transport you want to use.
 
-- **`Repair` (`NeedsUpdate`):** Your config points at an old Sheet URL or has the entry disabled. Click **Repair** in **Settings → Agents** and restart the agent.
-- **`Check config` (`Invalid`):** The JSON or TOML file has a syntax error, or `sheet` is already configured as a `command` (stdio) entry instead of an HTTP entry. Sheet leaves the file untouched; inspect the file path shown in the status message (see [docs/mcp-and-agents.md](./mcp-and-agents.md#connecting-supported-agents)).
-- **Symbolic link error:** Sheet refuses to overwrite symlinked dotfiles. Update the symlink's target file manually.
+- **Stdio unavailable** means Sheet couldn't find a usable `sheet-mcp` beside the app. Install the complete package, move it off the disk image on macOS, and click **Check configuration**. For a source build, run `cargo build -p sheet -p sheet-server` from `apps/native`.
+- **Use stdio** or **Use HTTP** switches that agent from the other transport. If you see `ECONNREFUSED` after quitting Sheet, choose **Stdio**, apply it to that agent and restart the agent.
+- **Repair** updates an old URL or executable path and enables a disabled entry. Restart the agent after repairing it.
+- **Check config** means Sheet left the [agent file](./mcp-and-agents.md#configuration-files) untouched. Check the syntax and the `sheet` entry. A custom command or settings specific to the old transport, such as headers or environment variables, may require a manual edit.
+- Sheet refuses to overwrite symlinked files. Update the symlink's target file manually.
 
 ### Agent is connected but doesn't follow Sheet design workflows
 
