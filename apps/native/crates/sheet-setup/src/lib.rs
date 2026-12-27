@@ -198,7 +198,8 @@ fn planned_config(agent: Agent, url: &str, path: &Path) -> Result<(Installed, St
         return codex_config(&text, url).map_err(unreadable);
     }
     if agent == Agent::OpenCode {
-        return opencode_config(&text, url).map_err(unreadable);
+        let inherited = opencode_inherited(path);
+        return opencode_config(&text, url, inherited.as_ref()).map_err(unreadable);
     }
     let mut root = if text.trim().is_empty() {
         Json::Object(Vec::new())
@@ -253,7 +254,7 @@ fn jsonc_options() -> ParseOptions {
     }
 }
 
-fn opencode_config(text: &str, url: &str) -> Result<(Installed, String), String> {
+fn opencode_config(text: &str, url: &str, inherited: Option<&serde_json::Value>) -> Result<(Installed, String), String> {
     let fresh = text.trim().is_empty();
     let root = CstRootNode::parse(if fresh { "{}" } else { text }, &jsonc_options()).map_err(|e| e.to_string())?;
     let root_obj = root.object_value().ok_or_else(|| "the top-level value must be an object".to_owned())?;
@@ -278,6 +279,11 @@ fn opencode_config(text: &str, url: &str) -> Result<(Installed, String), String>
         Some(prop) => prop.to_serde_value(),
         None => legacy.as_ref().and_then(|prop| prop.to_serde_value()),
     };
+    // An older Sheet wrote opencode.json when opencode.jsonc already existed. Its Sheet entry
+    // is still active in OpenCode, so repairing the .jsonc must carry those options over and
+    // report NeedsUpdate rather than Missing.
+    let inherited_entry = current.is_none() && inherited.is_some();
+    let current = current.or_else(|| inherited.cloned());
     let mut fields = match current {
         Some(serde_json::Value::Object(fields)) => fields,
         Some(_) => return Err("expected an HTTP server entry at mcp.servers.sheet".to_owned()),
@@ -299,7 +305,7 @@ fn opencode_config(text: &str, url: &str) -> Result<(Installed, String), String>
     if target.is_some() && legacy.is_none() && before == entry {
         return Ok((Installed::AlreadyInstalled, text.to_owned()));
     }
-    let status = if target.is_some() || legacy.is_some() { Installed::Updated } else { Installed::Installed };
+    let status = if target.is_some() || legacy.is_some() || inherited_entry { Installed::Updated } else { Installed::Installed };
     let servers = match servers {
         Some(servers) => servers,
         None => mcp.append("servers", CstInputValue::Object(Vec::new()))
@@ -315,6 +321,17 @@ fn opencode_config(text: &str, url: &str) -> Result<(Installed, String), String>
     let mut out = root.to_string();
     if !out.ends_with('\n') { out.push('\n'); }
     Ok((status, out))
+}
+
+/// A legacy Sheet entry in opencode.json can remain active beside a newer opencode.jsonc.
+/// Read it so repairing the preferred file keeps options such as a timeout or custom headers.
+fn opencode_inherited(path: &Path) -> Option<serde_json::Value> {
+    if path.file_name().is_none_or(|name| name != "opencode.jsonc") {
+        return None;
+    }
+    let text = std::fs::read_to_string(path.with_file_name("opencode.json")).ok()?;
+    let root = CstRootNode::parse(&text, &jsonc_options()).ok()?;
+    root.to_serde_value()?.get("mcp")?.get("sheet").filter(|entry| entry.is_object()).cloned()
 }
 
 fn cst_input(value: &serde_json::Value) -> CstInputValue {
