@@ -17,6 +17,12 @@ const GAP: f32 = 8.;
 const PILL: f32 = 30.;
 pub(super) const SLIDE: rune::Curve = rune::Curve::tween(0.23, rune::Easing::cubic(0.22, 0.72, 0.22, 1.));
 
+/// Focus already compensates for the sidebar offset in window coordinates.
+/// A second slide on an ancestor would move the frame twice.
+pub(super) fn canvas_slide(ed: &Editor) -> rune::Anim {
+    if ed.focus_motion.is_some() { rune::Anim::INSTANT } else { rune::Anim::new(SLIDE) }
+}
+
 pub(super) fn editor_theme(t: Theme) -> Theme {
     let background = Color::srgb(if t.dark { 0x111114 } else { 0xeeeef1 });
     Theme {
@@ -46,7 +52,7 @@ thread_local! {
 }
 
 pub(super) fn dots(t: &Theme, ed: &Editor) -> Option<El> {
-    if ed.prototype.is_some() || ed.stage_rgba().is_some() || (ed.pixel_grid && ed.zoom >= super::PIXEL_GRID_ZOOM) {
+    if ed.presenting() || ed.stage_rgba().is_some() || (ed.pixel_grid && ed.zoom >= super::PIXEL_GRID_ZOOM) {
         return None;
     }
     // The scale stays between 1/√2 and √2. A tile and a half before the
@@ -116,18 +122,18 @@ fn inspector_button(t: &Theme, ed: &Editor, open: bool) -> El {
 
 pub(super) fn canvas_controls(t: &Theme, s: &App, ed: &Editor, layout: &Layout, center: El) -> El {
     let top = (HEADER - CONTROL) * 0.5 + if ed.rulers { RULER } else { 0. };
-    let play = super::play_button(t, ed, &s.prefs.shortcuts).map(|button| control(t, el().h(CONTROL).px(3.).center(), 10.).child(button));
+    let mode = super::preview::mode_switch(t, ed);
     let agents = crate::agent_motion::badges_width(ed);
-    let stack = play.is_some() && layout.canvas < (if layout.layers.is_none() { 420. } else { 280. }) + agents;
-    let available = layout.canvas - 190. - if play.is_some() && !stack { 82. } else { 0. }
+    let stack = mode.is_some() && layout.canvas < (if layout.layers.is_none() { 350. } else { 210. }) + super::preview::MODE_WIDTH + agents;
+    let available = layout.canvas - 190. - if mode.is_some() && !stack { super::preview::MODE_WIDTH + GAP } else { 0. }
         - if layout.layers.is_none() { 120. } else { 0. };
     let mut tools = row().key("canvas/controls").pin(None, Some(top), Some(INSET), None).frame_motion(SLIDE)
         .gap(GAP).items_center();
     let mut center = center;
     if stack {
-        center = center.children(play.map(|button| button.pin(None, Some(top + CONTROL + GAP), Some(INSET), None)));
+        center = center.children(mode.map(|button| button.pin(None, Some(top + CONTROL + GAP), Some(INSET), None)));
     } else {
-        tools = tools.children(play);
+        tools = tools.children(mode);
     }
     let tools = tools
         .children(crate::agent_motion::badges(t, ed, available))
@@ -215,7 +221,7 @@ fn toggle_layers(s: &mut App, tx: &mut Tx, open: bool) {
 /// AppKit owns the traffic lights, including their hit targets and fullscreen behaviour.
 fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &Layout) -> El {
     let open = layout.layers.is_some();
-    let playing = ed.prototype.is_some();
+    let playing = ed.presenting();
     let scale = s.prefs.ui_scale;
     let origin = window_material::LIGHT_CENTER_X - PILL / 2.;
     let fullscreen = cx.is_full_screen();
@@ -233,7 +239,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let canvas_x = GUTTER + layout.layers.map_or(0., |w| w + GUTTER);
     let leading = if open { canvas_x + GAP } else { button_x + CONTROL + GAP };
     let agents = crate::agent_motion::badges_width(ed);
-    let available = canvas_x + layout.canvas - leading - 182. - if ed.play_frame().is_some() { 82. } else { 0. }
+    let available = canvas_x + layout.canvas - leading - 182. - if ed.live_canvas || ed.has_playable_frames() { super::preview::MODE_WIDTH + GAP } else { 0. }
         - if agents > 0. { agents + GAP } else { 0. };
     let wrap = available < 156.;
     let tab_x = if wrap { canvas_x + GAP } else { leading };
@@ -289,8 +295,8 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
 pub(super) fn workspace(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &Layout, center: El) -> El {
     let controls = window_controls(t, s, ed, cx, layout);
     let pane = el().key("canvas-island").grow(1.).min_w(0.).h_full().fill(t.canvas)
-        .animated_changes().motion(rune::Spring::NONE).frame_motion(SLIDE).paint_order(1);
-    let center = window_material::raised(t, pane, center.frame_motion(SLIDE));
+        .animated_changes().motion(rune::Spring::NONE).frame_motion(canvas_slide(ed)).paint_order(1);
+    let center = window_material::raised(t, pane, center.frame_motion(canvas_slide(ed)));
     let mut panels = row().key("editor-panels").w_full().h_full().padding(GUTTER);
     if let Some(width) = layout.layers {
         panels = panels.child(layers(t, s, ed, width, layout, super::blur_allowed(cx)))

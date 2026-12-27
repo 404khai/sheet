@@ -910,6 +910,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             }
             changed |= e.poll_comment_pictures(tx);
             changed |= e.step_motion(clock);
+            changed |= e.step_focus(clock, tx);
             changed |= e.step_prototype(clock, tx);
             if let Some(play) = &e.playing {
                 tx.wake_after(play.next_wake(clock));
@@ -1263,7 +1264,29 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if ev.key == Key::Escape { s.pairing.close(); }
         return ev.key == Key::Escape;
     }
-    if s.editor().is_some_and(|e| e.prototype.is_some()) {
+    if s.editor().is_some_and(|e| e.live_canvas && !e.presenting()) && !in_field {
+        if ev.key == Key::Escape {
+            if let Some(e) = s.editor_mut() { e.leave_live_canvas(); }
+            tx.blur();
+            return true;
+        }
+        if command == Some(Command::Play) { return Command::Play.run(s, tx); }
+        // A focused control owns text, Tab and activation keys. Keep workspace
+        // and camera shortcuts available without sending edits to hidden layers.
+        let focused = s.editor().and_then(|e| e.prototype.as_ref()).is_some_and(|p| p.focused.is_some());
+        let workspace = matches!(command, Some(Command::Search | Command::Close | Command::Save | Command::New
+            | Command::Home | Command::ZoomIn | Command::ZoomOut | Command::Fit | Command::ActualSize
+            | Command::ZoomSelection | Command::ToggleUi | Command::ToggleLayers | Command::ToggleInspector
+            | Command::NextFrame | Command::PrevFrame | Command::NextTab | Command::PreviousTab))
+            || command.is_some_and(|c| Command::TABS.contains(&c));
+        let tool = !focused && matches!(command, Some(Command::Select | Command::Hand | Command::Rectangle
+            | Command::Text | Command::Pen | Command::Comment | Command::Frame | Command::Pan | Command::Zoom));
+        if !tool && !(workspace && (!focused || shortcuts::field_chord(ev))) {
+            if tx.focused().is_some() { return false; }
+            return s.editor_mut().is_some_and(|e| e.prototype_key(ev, tx));
+        }
+    }
+    if s.editor().is_some_and(|e| e.presenting()) {
         if ev.key != Key::Escape && tx.focused().is_some_and(|key| key.starts_with("prototype/")) {
             return false;
         }
@@ -1905,7 +1928,7 @@ fn prototype_play_uses_live_css_and_restores_the_authored_document() {
     let revision = app.editor().expect("editor").revision();
     let mut rt = rune::Runtime::new(app, view, (1100.0, 760.0), rune::Env::default());
     rt.frame(0.0);
-    assert!(rt.find("titlebar/play").is_some(), "the titlebar has the one Play control");
+    assert!(rt.find("canvas/maximize").is_some(), "the selected frame has a maximize control");
     rt.update(|app, tx| assert!(on_key(app, &KeyEvent { key: Key::Enter, mods: rune::Mods { cmd: true, ..Default::default() } }, tx)));
     rt.frame(0.016);
     rt.update(|app, tx| {

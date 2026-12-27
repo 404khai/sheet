@@ -200,7 +200,7 @@ SHEET_DATA_DIR=/path/to/temp-copy SHEET_SCENE_DESIGN=system \
   target/debug/sheet --scene editor --window-script scripts/play-window-smoke.json
 ```
 
-The script selects `Desktop` by its canvas label, enters and exits Play twice, prints `rune-script-done` on completion, and leaves the editor window open.
+The script activates `Desktop` by its canvas label, maximizes and restores the frame twice, prints `rune-script-done` on completion, and leaves the editor window open.
 
 ## Specialized verification suites
 

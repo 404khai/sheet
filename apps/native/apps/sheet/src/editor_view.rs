@@ -26,6 +26,7 @@ pub(crate) mod navigation;
 #[cfg(target_os = "macos")]
 mod macos;
 mod sidebars;
+mod preview;
 use sidebars::Sidebar;
 use crate::files::{DropFiles, extension};
 
@@ -67,7 +68,6 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layers:
         .child(crate::tabs::strip(t, s, Some(new_button(t)), ed.agent_motion.reduced.get()))
         .child(el().w(12.0))
         .children(page_button(t, ed, single_panel && layers))
-        .children(play_button(t, ed, &s.prefs.shortcuts))
         .children(connection(t, s, ed))
 }
 
@@ -111,24 +111,6 @@ fn bar_icon(t: &Theme, key: &str, glyph: &'static str, on: bool, help: &str) -> 
         .label(help.to_owned()).help(help.to_owned())
         .child(icon(glyph, 15.0, if on { t.ink } else { t.muted_fg }).group_color(t.ink))
 }
-
-fn play_button(t: &Theme, ed: &Editor, keys: &Bindings) -> Option<El> {
-    let playing = ed.prototype.is_some();
-    if !playing {
-        ed.play_frame()?;
-    }
-    let tint = if playing { t.ink } else { t.muted_fg };
-    let button = row().key("titlebar/play").h(28.0).pl(8.0).pr(10.0).gap(5.0).radius(7.0).continuous_corners().items_center()
-        .hover(t.hover).press(t.hover).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
-        .hover_group_pointer()
-        .label(if playing { tr!("Stop") } else { tr!("Play") })
-        .help(if playing { tr!("Stop playing  Esc").to_owned() } else { keys.hint(Command::Play, tr!("Play selection")) })
-        .child(icon(if playing { "stop" } else { "play" }, 12.0, tint).group_color(t.ink))
-        .child(label(if playing { tr!("Stop") } else { tr!("Play") }, ty::SM, tint).group_color(t.ink));
-    let button = if playing { button.fill(t.hover) } else { button };
-    Some(button.on_press(|s: &mut App, tx: &mut Tx| s.toggle_play(tx)))
-}
-
 
 // ---------------------------------------------------------------------------------------------
 // Left: pages, layers, components; assets, icons and shaders
@@ -1056,15 +1038,18 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let t = &macos::editor_theme(*t);
     ed.agent_motion.reduced.set(cx.is_reduced_motion());
     s.view_theme.set(*t);
-    let playing = ed.prototype.is_some();
+    let playing = ed.presenting();
     let layout = sidebars::Layout::new(cx.window_width(), &s.prefs, ed);
+    // The device is drawn once before on_layout reports the new canvas origin.
+    // Project that very first sample into the new column as well.
+    ed.project_focus(GUTTER + layout.layers.map_or(0., |w| w + GUTTER));
     let agents = crate::agent_motion::badges_width(ed);
     let stack_zoom = !cfg!(target_os = "macos") && layout.canvas < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER + agents);
     let zoom_controls = || row().gap(8.).items_center()
         .children(crate::agent_motion::badges(t, ed, layout.canvas - 150.)).child(zoom_pill(t, ed, &s.prefs.shortcuts));
     let surface = el().key("canvas-surface").w_full().h_full();
     #[cfg(target_os = "macos")]
-    let surface = surface.frame_motion(macos::SLIDE);
+    let surface = surface.frame_motion(macos::canvas_slide(ed));
     let zoom_held = s.zoom_key.is_some();
     let zoom_out = s.zoom_alt;
     let surface = if matches!(ed.gesture, Gesture::Resizing { .. }) {
@@ -1080,6 +1065,11 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let mut center = el().key("canvas-card").grow(1.0).h_full().min_w(0.0).child(surface);
     if !playing {
         let dock = col().pin(Some(0.0), None, Some(0.0), Some(16.0)).px(8.0).items_center().gap(10.0);
+        let dock = if ed.focus_motion.is_some() {
+            dock.animated_changes().motion(rune::Spring::NONE).enter_delay(0.09)
+                .transition(rune::Transition::offset(0., 6.).combined(rune::Transition::opacity()))
+                .transition_motion(mo::ENTER, rune::Anim::INSTANT)
+        } else { dock };
         #[cfg(target_os = "macos")]
         let dock = macos::dock(dock, &layout);
         center = center
@@ -1102,6 +1092,8 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
         { center = macos::canvas_controls(t, s, ed, &layout, center); }
         #[cfg(not(target_os = "macos"))]
         {
+            let top = 14. + if ed.rulers { RULER } else { 0. };
+            center = center.children(preview::mode_switch(t, ed).map(|switch| switch.pin(None, Some(top), Some(16.), None)));
             if !stack_zoom {
                 center = center.child(zoom_controls().pin(None, None, Some(16.0), Some(20.0)));
             }
@@ -1407,12 +1399,23 @@ fn overview_title(name: &str, width: f32) -> Option<String> {
 
 const MIN_TITLE_WIDTH: f32 = 44.;
 
+fn pan_changed(ed: &Editor, tx: &mut Tx) {
+    if ed.rulers || (ed.pixel_grid && ed.zoom >= PIXEL_GRID_ZOOM) || !ed.pan_is_covered() { return; }
+    // An expand button can reach a viewport edge during an otherwise live-only pan.
+    if ed.prototype.is_some() || ed.play_frame().is_some() {
+        if let Some(overlay) = ed.overlay_region.mount_token() { tx.retained_only(overlay); }
+    } else {
+        tx.live_only();
+    }
+}
+
 /// Selection and hover outlines, drawn in screen space over the canvas.
 fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     // Laid out in zoomed page points and shifted by the live pan, so panning moves it
     // without building the view again.
     let mut layer = el().key("overlay").absolute(0.0, 0.0).w_full().h_full().live_offset(&ed.live_pan);
-    if ed.prototype.is_some() {
+    if ed.focus_motion.is_some() { return layer; }
+    if ed.presenting() {
         return crate::prototype::outline(t, ed, layer);
     }
     if ed.gesture.is_idle() {
@@ -1446,9 +1449,11 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         else if bg < 0.179 { Color::WHITE } else { Color::BLACK }
     };
     let labels_frame_gens = ed.frame_gens.values().copied().fold(0u64, u64::wrapping_add);
+    let selection = ed.selected.as_ref().filter(|_| !ed.live_canvas);
+    let playable = if ed.live_canvas { ed.prototype.as_ref().map(|p| p.current.clone()) } else { ed.play_frame() };
     let labels_version = (
         (&ed.design.id, &ed.page, ed.canvas_gen, labels_frame_gens),
-        (ed.zoom.to_bits(), &ed.selected, ed.tool == Tool::Select, resizing),
+        (ed.zoom.to_bits(), selection, ed.tool == Tool::Select, resizing, ed.live_canvas, &playable),
         (t.dark, bg.to_bits(), view_key, dither_frame, &busy),
     );
     layer = layer.child(memo("overlay/frame-labels", labels_version, || {
@@ -1504,7 +1509,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         // Sort by x ascending so each candidate only checks nearby labels in the same 17pt band.
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
         let mut titles: Vec<[f32; 3]> = Vec::with_capacity(candidates.len().min(64) + 1);
-        if let Some(sel) = &ed.selected
+        if let Some(sel) = selection
             && let Some([x, y, w, h]) = rect_of(sel)
         {
             let [_, outset, lower] = device_outsets(sel, w.into(), h.into());
@@ -1514,11 +1519,13 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             }
         }
         for (idx, (id, x, y, w)) in candidates.iter().enumerate() {
-            if ed.selected.as_ref() == Some(id) {
+            if selection == Some(id) {
                 continue;
             }
             // The name stops short of the working mark at the frame's right edge.
-            let room = if ribboned(*w) && busy.contains(id) {
+            let room = if playable.as_ref() == Some(id) {
+                w - preview::BUTTON - 6.
+            } else if ribboned(*w) && busy.contains(id) {
                 w - crate::agent_motion::dither::RIBBON_SIZE[0] - 8.0
             } else if busy.contains(id) {
                 w - 14.0
@@ -1559,11 +1566,16 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             };
             titles.push([*x, *y, width.min(measured)]);
             let id = id.clone();
-            let title = label(shown, ty::XS, title_ink(t.muted_fg)).label(name)
+            let ink = if ed.live_canvas && playable.as_ref() == Some(&id) { t.selection } else { t.muted_fg };
+            let title = label(shown, ty::XS, title_ink(ink)).label(name)
                 .truncate().max_w(width).absolute(*x, *y).key(format!("frame-label/{id}"));
             group = group.child(if ed.tool == Tool::Select {
                 title.hit().on_press(move |s: &mut App, tx: &mut Tx| {
                     if let Some(e) = s.editor_mut() {
+                        if e.live_canvas {
+                            if e.playable_root(&id) { e.activate_inline(id.clone(), tx); }
+                            return;
+                        }
                         let shift = tx.mods().shift;
                         e.select_pointer(id.clone(), shift);
                         if !shift { e.approach_click(); }
@@ -1575,6 +1587,14 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         }
         group
     }));
+    if ed.live_canvas {
+        let current = ed.prototype.as_ref().map(|p| &p.current);
+        for id in ed.hovered.as_ref().filter(|id| Some(*id) != current).into_iter().chain(current) {
+            let Some(rect) = rect_of(id) else { continue };
+            layer = layer.child(preview::outline(t, ed, id, rect, current == Some(id)));
+        }
+        return layer.children(current.and_then(|id| preview::maximize(t, ed, id)));
+    }
     // The in-place text field, over the text's own box, at its size and zoom.
     if let Some(ct) = &ed.canvas_text
         && let Some(&owner) = ed.styled.by_id.get(&ct.owner)
@@ -1764,11 +1784,12 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         }
         let [_, outset, lower] = device_outsets(sel, w.into(), h.into());
         let title_y = y - 17.0 - outset;
-        let size_above = outset > 0.0 && w >= 150.0;
+        let expanded_space = if playable.as_ref() == Some(sel) { preview::BUTTON + 6. } else { 0. };
+        let size_above = outset > 0.0 && w >= 150.0 + expanded_space;
         let (size_x, size_y, title_w) = if size_above {
-            (x + w - 80.0, title_y, w - 80.0)
+            (x + w - 80.0 - expanded_space, title_y, w - 80.0 - expanded_space)
         } else {
-            (x + w / 2.0 - 40.0, y + h + 6.0 + lower, w.max(80.0))
+            (x + w / 2.0 - 40.0, y + h + 6.0 + lower, (w - expanded_space).max(0.))
         };
         layer = layer
             // Above the box, as frame titles sit: these are page coordinates before the pan, so
@@ -1803,7 +1824,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     if !ed.pen.is_empty() {
         layer = layer.child(pen_preview(t, ed));
     }
-    crate::prototype::outline(t, ed, layer)
+    layer.children(playable.as_deref().and_then(|id| preview::maximize(t, ed, id)))
 }
 
 /// Positions zoom with the canvas, but the strokes, end ticks and distance pills
@@ -2026,7 +2047,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     ed.frame_grids.sync_tiles(ed, scale);
     let (doc, styled, layout) = ed.prototype.as_ref().and_then(|play| play.render.clone())
         .or_else(|| ed.motion_frame.clone()).unwrap_or_else(|| (ed.doc.clone(), ed.styled.clone(), ed.layout.clone()));
-    let selected = if ed.prototype.is_some() { None } else { ed.selected.clone() };
+    let selected = if ed.live_canvas || ed.presenting() { None } else { ed.selected.clone() };
     let drag_live = ed.drag_live.clone();
     // A page's stage colour is the colour behind its frames: the whole canvas, not a box.
     let stage = ed.stage_fill(t.canvas);
@@ -2039,15 +2060,16 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let edited = if ed.prototype.is_some() || ed.motion_frame.is_some() { Vec::new() } else { edited_text(ed) };
     let skip = lifted.map(Skip::Layer).or((!edited.is_empty()).then_some(Skip::Text(&edited)));
     let paint = Paint { blur_allowed: raster_allowed, layout: &layout, styled: &styled, doc: &doc, media: ed, images: &ed.images, skip, scale };
-    let playing = ed.prototype.as_ref().map(|play| ed.top_root(&layout, &play.current));
+    let playing = ed.prototype.as_ref().filter(|_| ed.presenting()).map(|play| &play.current);
     // Page 1's frames are layout roots. Keep any surrounding page and
     // section boxes while mounting their visible frames independently.
     let mut containers = Vec::new();
     let mut parent = 0;
     let mut origin = [0.; 2];
-    let preview = playing.is_some() || ed.motion_frame.is_some();
-    while !preview && let Some(i) = paint.canvas_container(parent) {
+    let preview = playing.is_some() || ed.focus_motion.is_some() || ed.motion_frame.is_some();
+    while let Some(i) = paint.canvas_container(parent) {
         let id = styled.nodes[layout.boxes[i].styled].node_id();
+        if (preview || ed.prototype.is_some()) && (parent != 0 || ed.page.is_none() || id != ed.page.as_deref()) { break; }
         if id.is_some_and(|id| dragged.iter().any(|d| d == id) || Some(id) == lifted) {
             break; // The whole group must move with the pointer.
         }
@@ -2058,6 +2080,9 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     }
     let outer = containers.first().and_then(|&(i, _)| styled.nodes[layout.boxes[i].styled].node_id());
     let frame_of = |id: &str| ed.root_in(&layout, parent, id).map(|(i, _)| i);
+    let isolated = playing.filter(|_| ed.focus_motion.is_none()).map(|id| frame_of(id));
+    let moving = ed.focus_motion.as_ref().and_then(|motion| Some((frame_of(&motion.frame)?, &motion.neighbours)));
+    let active = ed.prototype.as_ref().and_then(|play| Some((frame_of(&play.current)?, play.paint_gen)));
     let edited_root = ed.canvas_text.as_ref().filter(|_| !edited.is_empty()).and_then(|ct| frame_of(&ct.owner));
     let mut dragged_roots: Vec<usize> = dragged.iter().filter_map(|id| frame_of(id)).collect();
     dragged_roots.sort_unstable();
@@ -2065,8 +2090,10 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let lifted_root = lifted.and_then(frame_of);
     // Keep selected and lifted subtrees mounted throughout live drags. Prototype and
     // animation previews have their own transforms and may move without another view.
-    let view = if preview { None } else { ed.padded_view() };
-    let mut near = view.and_then(|bounds| ed.frame_candidates(parent, bounds));
+    let view = if preview { ed.focus_bounds() } else { ed.padded_view() };
+    // The authoring spatial index uses the committed box indices. Opening a
+    // dialog or changing display in Live can splice in boxes before a sibling.
+    let mut near = view.filter(|_| ed.prototype.is_none()).and_then(|bounds| ed.frame_candidates(parent, bounds));
     if let Some(near) = &mut near && (!dragged_roots.is_empty() || lifted_root.is_some()) {
         // Pin a distant selection without scanning the entire page. Layout
         // indices restore sibling order before the stable z-index sort.
@@ -2082,8 +2109,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let mut visible_hash: u64 = 0xcbf29ce484222325;
     for &r in roots {
         widest = widest.max(layout.boxes[r].rect[2]);
-        let id = || styled.nodes[layout.boxes[r].styled].node_id();
-        if playing.as_ref().is_some_and(|root| root.as_deref() != id()) { continue; }
+        if isolated.is_some_and(|root| root != Some(r)) { continue; }
         if view.is_some_and(|bounds| paint.clipped_outside(r, bounds)) {
             let pinned = dragged_roots.binary_search(&r).is_ok() || Some(r) == lifted_root;
             if !pinned {
@@ -2116,7 +2142,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     // layer cache budget; caching hundreds of zoomed-out frames thrashes GPU memory.
     let allow_cache = lod.is_none() && visible.len() <= 24;
     let raster_tier = frame_cache::zoom_tier(effective_zoom).filter(|_| raster_allowed && ed.frame_cache.enabled()
-        && allow_cache && parent == 0 && !preview);
+        && allow_cache && parent == 0 && !preview && ed.prototype.is_none());
     let allow_raster = raster_tier.is_some();
     let raster_scale = raster_tier.unwrap_or(1.0) * scale;
     let raster_gen = ed.frame_cache.generation();
@@ -2125,8 +2151,8 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let frame_gens_sum = ed.frame_gens.values().copied().fold(0u64, u64::wrapping_add);
     let world_version = (
         (&ed.design.id, &ed.page, ed.canvas_gen, frame_gens_sum, ed.layout_grids, parent),
-        (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen),
-        (selected.as_deref(), &dragged, lifted, &edited, playing.as_ref().and_then(|p| p.as_deref())),
+        (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen, active),
+        (selected.as_deref(), &dragged, lifted, &edited, playing, moving.map(|(r, _)| r)),
         (lod.map(f32::to_bits), raster_allowed, allow_cache, visible_hash, visible.len(), t.dark, scale.to_bits(), ed.agent_motion.has_reveal()),
         allow_raster.then_some((raster_scale.to_bits(), raster_gen, stage_bits)),
     );
@@ -2174,6 +2200,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             let lifting = if Some(r) == lifted_root { lifted } else { None };
             let live_gen = if root.is_some() && root == ed.live_root.as_deref() { ed.live_gen } else { 0 };
             let motion_gen = if root.is_some() && root == ed.motion_root.as_deref() { ed.motion_gen } else { 0 };
+            let play_gen = active.filter(|(frame, _)| *frame == r).map(|(_, generation)| generation);
             let holds_selection = holds_selection.then_some((selected.as_deref(), &dragged));
             let key = match id {
                 Some(id) => format!("root/{id}"),
@@ -2197,7 +2224,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                 });
             let version = (
                 (&ed.design.id, &ed.page, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, (lifting, editing)),
-                (scale.to_bits(), lod.map(f32::to_bits), raster_allowed, cache_frame, ed.layout_grids),
+                (scale.to_bits(), lod.map(f32::to_bits), raster_allowed, cache_frame, ed.layout_grids, play_gen),
                 use_raster.then_some((raster_scale.to_bits(), raster_gen, stage_bits)),
             );
             let paint_awaits = &ed.paint_awaits;
@@ -2246,6 +2273,9 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                     painted
                 }
             });
+            let frame = if let Some((focus, alpha)) = moving && focus != r {
+                el().absolute(0., 0.).live_opacity(alpha).inert().child(frame)
+            } else { frame };
             if parent != 0 {
                 mounted.push((r, frame));
             } else {
@@ -2274,6 +2304,8 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
         .motion(rune::Spring::NONE)
         .cursor(if zoom_held || matches!(ed.gesture, Gesture::ZoomMarquee { .. }) {
             if zoom_out { Cursor::ZoomOut } else { Cursor::ZoomIn }
+        } else if ed.live_canvas {
+            ed.live_cursor()
         } else {
             match ed.tool {
                 Tool::Hand if matches!(ed.gesture, Gesture::Panning { .. }) => Cursor::Grabbing,
@@ -2327,13 +2359,15 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                 #[cfg(not(target_os = "macos"))]
                 let inspector_changed = false;
                 let keep_fit = cfg!(target_os = "macos") && resized && !inspector_changed && e.fitted
-                    && e.prototype.is_none() && matches!(e.gesture, Gesture::Idle) && !e.agent_motion.moving_camera()
+                    && !e.presenting() && matches!(e.gesture, Gesture::Idle) && !e.agent_motion.moving_camera()
                     && e.fit_camera() == Some((e.pan, e.zoom));
                 e.viewport = r;
                 let comment = e.comment_reveal.take();
-                if e.prototype.is_some() && resized {
+                if e.presenting() && resized {
                     e.fit_prototype();
-                } else if !e.fitted && e.prototype.is_none() {
+                } else if e.focus_motion.is_some() {
+                    e.project_focus(r[0]);
+                } else if !e.fitted && !e.presenting() {
                     e.fit_or_restore();
                 } else if resized && let Some([x, y]) = comment {
                     e.set_camera([r[2] * 0.5 - e.zoom * x, r[3] * 0.5 - e.zoom * y], e.zoom);
@@ -2350,29 +2384,30 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
         })
         .on_wheel(|s: &mut App, e: WheelEvent, tx: &mut Tx| {
             let Some(ed) = s.editor_mut() else { return false };
+            ed.finish_focus();
             if e.mods.cmd || e.mods.ctrl {
                 let redraw = ed.agent_motion.camera_input(tx);
                 let prev_zoom = ed.zoom;
                 ed.zoom_about([e.x, e.y], crate::editor::wheel_zoom_factor(&e));
                 if !redraw { zoom_changed(ed, prev_zoom, tx); }
-            } else if ed.prototype.is_some() {
+            } else if ed.presenting() {
                 if !ed.prototype_wheel(ed.to_page([e.x, e.y]), [-e.dx / ed.zoom, -e.dy / ed.zoom], tx.clock()) {
                     tx.live_only();
                 }
+            } else if ed.live_canvas && ed.inline_wheel(ed.to_page([e.x, e.y]), [-e.dx / ed.zoom, -e.dy / ed.zoom], tx) {
+                return true;
             } else {
                 // Rune's wheel deltas already say which way the content moves (with the
                 // fingers under natural scrolling), and the pan is the content's offset, so
                 // they add. Guides need fresh geometry as the viewport crosses ticks.
                 ed.set_camera([ed.pan[0] + e.dx, ed.pan[1] + e.dy], ed.zoom);
                 let redraw = ed.agent_motion.camera_input(tx);
-                if !redraw && !ed.rulers && !(ed.pixel_grid && ed.zoom >= PIXEL_GRID_ZOOM) && ed.pan_is_covered() {
-                    tx.live_only();
-                }
+                if !redraw { pan_changed(ed, tx); }
             }
             true
         })
         .on_secondary_press(|s: &mut App, p: rune::PointerPress, tx: &mut Tx| {
-            if s.editor().is_some_and(|ed| ed.prototype.is_some()) { return; }
+            if s.editor().is_some_and(|ed| ed.live_canvas || ed.presenting()) { return; }
             // ⌘ right-click lists every layer under the pointer, to reach a buried one.
             if tx.mods().cmd || tx.mods().ctrl {
                 s.open_layer_picker(p);
@@ -2395,6 +2430,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
         })
         .on_magnify(|s: &mut App, e: MagnifyEvent, tx| {
             let Some(ed) = s.editor_mut() else { return false };
+            ed.finish_focus();
             let redraw = ed.agent_motion.camera_input(tx);
             let prev_zoom = ed.zoom;
             ed.zoom_about([e.x, e.y], 1.0 + e.delta);
@@ -2402,16 +2438,14 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             true
         })
         .on_hover_change(|s: &mut App, inside, tx| {
-            if !inside
-                && let Some(ed) = s.editor_mut()
-                && ed.prototype.is_some()
-            {
-                ed.prototype_hover(None, tx);
+            if !inside && let Some(ed) = s.editor_mut() {
+                if ed.presenting() { ed.prototype_hover(None, tx); }
+                else if ed.live_canvas { ed.inline_hover(None, tx); }
             }
         })
         .on_pointer_move_local(|s: &mut App, p, tx: &mut Tx| {
             let Some(ed) = s.editor_mut() else { return };
-            if ed.prototype.is_some() {
+            if ed.presenting() {
                 ed.prototype_hover(Some(ed.to_page([p.x, p.y])), tx);
                 return;
             }
@@ -2419,6 +2453,10 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             // without `live_only` every pointer move would rebuild the whole view.
             if !ed.gesture.is_idle() {
                 tx.live_only();
+                return;
+            }
+            if ed.live_canvas {
+                ed.inline_hover(Some(ed.to_page([p.x, p.y])), tx);
                 return;
             }
             // The pen shows the segment it would add next, following the pointer.
@@ -2440,7 +2478,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
         .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
         .on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| s.canvas_drag(d, tx));
     #[cfg(target_os = "macos")]
-    let surface = surface.frame_motion(macos::SLIDE).children(macos::dots(t, ed));
+    let surface = surface.frame_motion(macos::canvas_slide(ed)).children(macos::dots(t, ed));
     #[cfg(target_os = "macos")]
     let world = world.instant_changes();
     // Resizing already retains the canvas. Keep the same element path so
@@ -2476,8 +2514,9 @@ fn pointer_target(ed: &Editor, deepest: &str, mods: rune::Mods, clicks: u32) -> 
 
 /// What a canvas drag does, by phase.
 pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, space_held: bool, zoom_held: bool) {
+    if d.phase == Phase::Down { ed.finish_focus(); }
     let at = ed.to_page([d.x, d.y]);
-    if ed.prototype.is_some() {
+    if ed.presenting() {
         if tx.button() == PointerButton::Primary {
             ed.prototype_drag(at, d, tx);
         } else {
@@ -2523,6 +2562,10 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
     if d.phase == Phase::Down && (tx.button() == PointerButton::Middle || space_held || ed.tool == Tool::Hand) {
         ed.agent_motion.camera_input(tx);
         ed.gesture = Gesture::Panning { pan_at_press: ed.pan };
+        return;
+    }
+    if ed.live_canvas && ed.gesture.is_idle() {
+        ed.inline_drag(at, d, tx);
         return;
     }
     if d.phase != Phase::Down && matches!(ed.gesture, Gesture::Guide { .. }) {
@@ -2633,9 +2676,7 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             Gesture::Panning { pan_at_press } => {
                 let p = *pan_at_press;
                 ed.set_camera([p[0] + d.dx, p[1] + d.dy], ed.zoom);
-                if !ed.rulers && !(ed.pixel_grid && ed.zoom >= PIXEL_GRID_ZOOM) && ed.pan_is_covered() {
-                    tx.live_only();
-                }
+                pan_changed(ed, tx);
             }
             Gesture::Moving { .. } => {
                 let (_, redraw) = ed.preview_move(d, at, tx.mods());

@@ -234,7 +234,7 @@ pub fn menu_bar() -> Vec<rune::MenuItem<App>> {
         named(PIXEL_GRID).menu("View"),
         named(TOGGLE_UI).menu("View"),
         rune::MenuItem::separator().menu("View"),
-        rune::MenuItem::new(tr!("Play"), App::toggle_play).id("view/play").menu("View"),
+        rune::MenuItem::new(tr!("Maximize or restore frame"), App::toggle_play).id("view/play").menu("View"),
         rune::MenuItem::new(tr!("Group"), |s: &mut App, _| {
             s.with_editor(|e, db| e.group(db));
         }).id("object/group").menu("Object"),

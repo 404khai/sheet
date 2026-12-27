@@ -621,6 +621,86 @@ fn a_wal_change_wakes_a_quiet_window_and_survives_the_refresh_throttle() {
 }
 
 #[test]
+fn live_canvas_detects_interactions_on_the_current_page_without_a_selection() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(!ed.has_playable_frames());
+        ed.add_frame(db, 900., 500., "Static");
+        assert!(ed.paste_html(db, "<style>.other:hover{opacity:.5}</style><input disabled><div inert><input></div>"));
+        ed.select(None);
+        assert!(!ed.has_playable_frames());
+        ed.add_frame(db, 900., 500., "Interactive");
+        assert!(ed.paste_html(db, "<div class='other' style='height:80px'>Hover</div>"));
+        ed.select(None);
+        assert!(ed.has_playable_frames());
+        assert!(ed.play_frame().is_none(), "page eligibility must not invent a selection");
+        ed.add_page(db);
+        assert!(!ed.has_playable_frames(), "the previous page's frames are not visible");
+        ed.add_frame(db, 900., 500., "Settings");
+        assert!(ed.paste_html(db, "<input type='checkbox'>"));
+        ed.select(None);
+        assert!(ed.has_playable_frames());
+        ed.undo(db);
+        assert!(!ed.has_playable_frames(), "removing the only control invalidates eligibility");
+        ed.switch_page(None);
+        assert!(ed.has_playable_frames());
+    });
+}
+
+#[test]
+fn live_canvas_uses_the_named_page_and_isolates_only_the_maximized_frame() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let mut frames = Vec::new();
+    let mut button = String::new();
+    app.with_editor(|ed, db| {
+        ed.add_page(db);
+        for name in ["Morning", "Evening"] {
+            ed.add_frame(db, 400., 280., name);
+            let frame = ed.selected.clone().expect("frame");
+            assert!(ed.paste_html(db, "<style>.sample:hover{opacity:.55}</style>
+                <button class='sample' aria-pressed='false' data-state='off'
+                    style='position:absolute;top:80px;left:40px;width:144px;height:40px'>Alerts</button>"));
+            button = ed.index.children(&frame)[0].clone();
+            frames.push(frame);
+        }
+        ed.select(None);
+    });
+    let mut rt = rune::Runtime::new(app, crate::view, (1540., 960.), rune::Env::default());
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    rt.click("canvas/mode/live");
+    rt.click(&format!("frame-label/{}", frames[1]));
+    let ed = rt.state.editor().expect("editor");
+    let camera = ed.editing_camera();
+    let [x, y, w, h] = ed.displayed_rect(&button).expect("button");
+    rt.pointer_move(ed.viewport[0] + ed.pan[0] + (x + w / 2.) * ed.zoom,
+        ed.viewport[1] + ed.pan[1] + (y + h / 2.) * ed.zoom);
+    rt.frame(0.016);
+    let play = rt.state.editor().unwrap().prototype.as_ref().unwrap();
+    let (_, styled, _) = play.render.as_ref().unwrap();
+    assert_eq!(styled.nodes[styled.by_id[&button]].style.opacity, 0.55);
+    for key in [rune::Key::Tab, rune::Key::Enter] {
+        rt.key(rune::KeyEvent { key, mods: Default::default() });
+        rt.frame(0.016);
+    }
+    let play = rt.state.editor().unwrap().prototype.as_ref().unwrap();
+    let (doc, ..) = play.render.as_ref().unwrap();
+    assert_eq!(doc.element(&button).unwrap().attributes["aria-pressed"], "true");
+    let mounted = |rt: &rune::Runtime<App>, i: usize| rt.find(&format!("root/{}", frames[i])).is_some();
+    assert!(mounted(&rt, 0) && mounted(&rt, 1));
+    rt.click("canvas/maximize");
+    rt.frame(0.4);
+    assert!(!mounted(&rt, 0) && mounted(&rt, 1));
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+    rt.frame(0.4);
+    assert!(mounted(&rt, 0) && mounted(&rt, 1));
+    assert_eq!(rt.state.editor().unwrap().editing_camera(), camera);
+}
+
+#[test]
 fn play_follows_one_live_selection_and_exits_without_a_selection() {
     let mut app = App::init_at(":memory:".into(), true);
     app.create();
@@ -639,23 +719,23 @@ fn play_follows_one_live_selection_and_exits_without_a_selection() {
     rt.on_key = Some(crate::on_key);
     rt.poll = Some(crate::poll);
     rt.frame(0.);
-    assert!(rt.find("titlebar/play").is_none());
+    assert!(rt.find("canvas/maximize").is_none());
     for id in [&ids[1], &ids[2], &"removed".to_owned()] {
         rt.update(|s, _| s.editor_mut().expect("editor").select(Some(id.clone())));
         rt.frame(0.016);
-        assert!(rt.find("titlebar/play").is_none());
+        assert!(rt.find("canvas/maximize").is_none());
         rt.update(|s, tx| s.toggle_play(tx));
         assert!(rt.state.editor().expect("editor").prototype.is_none());
     }
     rt.update(|s, _| s.editor_mut().expect("editor").select(Some(ids[0].clone())));
     rt.frame(0.016);
-    assert!(rt.find("titlebar/play").is_some());
+    assert!(rt.find("canvas/maximize").is_some());
     rt.update(|s, _| s.editor_mut().expect("editor").select_pointer(ids[1].clone(), true));
     rt.frame(0.016);
-    assert!(rt.find("titlebar/play").is_none());
+    assert!(rt.find("canvas/maximize").is_none());
     rt.update(|s, _| s.editor_mut().expect("editor").select_pointer(ids[1].clone(), true));
     rt.frame(0.016);
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     let ed = rt.state.editor().expect("editor");
     assert_eq!(ed.prototype.as_ref().expect("playing").current, frame);
     let [x, y, w, h] = ed.displayed_rect(&ids[0]).expect("tile");
@@ -666,11 +746,12 @@ fn play_follows_one_live_selection_and_exits_without_a_selection() {
     assert_eq!(styled.nodes[styled.by_id[&ids[0]]].style.opacity, 0.4);
     rt.update(|s, _| s.editor_mut().expect("editor").select(None));
     rt.frame(0.016);
-    rt.click(if cfg!(target_os = "macos") { "prototype/stop" } else { "titlebar/play" });
+    rt.click("prototype/stop");
     let ed = rt.state.editor().expect("editor");
     assert!(ed.prototype.is_none());
     assert_eq!(ed.selected.as_ref(), Some(&ids[0]));
-    rt.click("titlebar/play");
+    rt.frame(0.3); // The frame controls return when the camera lands.
+    rt.click("canvas/maximize");
     rt.click("prototype/stop");
     assert!(rt.state.editor().expect("editor").prototype.is_none());
 }
@@ -811,9 +892,9 @@ fn play_combined_states_require_reachable_hover_press_and_focus() {
         });
         let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
         rt.frame(0.);
-        assert_eq!(rt.find("titlebar/play").is_some(), playable, "{selector} {attrs}");
+        assert_eq!(rt.find("canvas/maximize").is_some(), playable, "{selector} {attrs}");
         if !playable { continue; }
-        rt.click("titlebar/play");
+        rt.click("canvas/maximize");
         rt.settle_all();
         rt.frame(0.016);
         let ed = rt.state.editor().expect("editor");
@@ -854,7 +935,7 @@ fn play_hover_checks_container_queries_after_a_filled_width_animation() {
     let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
     rt.poll = Some(crate::poll);
     rt.frame(0.);
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     rt.settle_all();
     rt.frame(0.120);
     let ed = rt.state.editor().expect("editor");
@@ -884,7 +965,7 @@ fn play_hover_respects_css_timing_and_lays_out_geometry_changes() {
     let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
     rt.poll = Some(crate::poll);
     rt.frame(0.);
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     rt.settle_all();
     rt.frame(0.016);
     let ed = rt.state.editor().expect("editor");
@@ -3861,7 +3942,7 @@ fn three_play_orbits_and_zooms_without_editing_the_document() {
     let id = ed.selected.clone().expect("layer");
     let revision = ed.revision();
     assert!(ed.frame(&id).is_none());
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     rt.settle_all();
     let ed = rt.state.editor().expect("editor");
     let Some(MediaFrame::Pixels(pixels)) = ed.frame(&id) else { panic!("no live frame") };
@@ -3908,7 +3989,7 @@ fn three_spin_respects_visibility_and_reduced_motion() {
     });
     let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
     rt.frame(0.);
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     let ed = rt.state.editor().expect("editor");
     let id = ed.selected.as_ref().expect("layer");
     let Some(MediaFrame::Pixels(pixels)) = ed.frame(id) else { panic!("no live frame") };
