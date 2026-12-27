@@ -45,7 +45,7 @@ members = [
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "1.0.7"
+version = "1.7.1"
 
 [workspace.dependencies]
 sheet-model = { path = "crates/sheet-model" }
