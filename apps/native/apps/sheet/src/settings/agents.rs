@@ -99,10 +99,8 @@ fn writing(ed: &Editor, kind: AgentKind) -> bool {
 
 pub(super) fn client(t: &Theme, app: &App, settings: &Settings, agent: Agent) -> El {
     let kind = AgentKind::from_client(agent.id());
-    let state = if app.prefs.agent_transport == AgentTransport::Stdio {
-        // The desktop server's presence can't report sessions inside another process.
-        None
-    } else if app.editor().is_some_and(|ed| writing(ed, kind)) {
+    // The setup preference can differ from the transport a connected agent still uses.
+    let state = if app.editor().is_some_and(|ed| writing(ed, kind)) {
         Some(label(tr!("Writing here"), ty::XS, t.selection))
     } else if settings.clients.contains(&kind) {
         Some(label(tr!("Connected"), ty::XS, t.success))
@@ -373,6 +371,35 @@ mod tests {
         assert!(rt.complete_copy(write.id().expect("acknowledgement"), Ok(())));
         rt.frame(0.016);
         assert!(rt.state.settings.as_ref().expect("settings").messages[0].contains("task copied"));
+    }
+
+    #[test]
+    fn stdio_preference_keeps_observed_http_activity_visible() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.prefs.agent_transport = AgentTransport::Stdio;
+        let mut settings = Settings::open(Some(Endpoint::Stdio { command: "/opt/Sheet/bin/sheet-mcp".into(), database: None }));
+        settings.section = Section::Agents;
+        let presence = app.presence.clone();
+        let ed = app.editor_mut().expect("editor");
+        let agent = sheet_server::Agent { session: "http".into(), kind: AgentKind::Codex, name: "Codex".into() };
+        let intent = Intent { page: None, target: Target::Canvas };
+        let id = ed.design.id.clone();
+        let call = presence.begin(&id, &agent, "setText", &[], Some(intent));
+        ed.observe_agents(&presence, sheet_db::now_ms());
+        settings.clients.insert(AgentKind::Codex);
+        app.settings = Some(settings);
+        let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+        rt.frame(0.);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Writing here")));
+        presence.complete(&id, call, true);
+        rt.update(|app, _| {
+            app.editor_mut().expect("editor").observe_agents(&presence, sheet_db::now_ms());
+        });
+        rt.frame(0.016);
+        let elements = rt.elements();
+        assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Writing here")));
+        assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some("Connected")).count(), 1);
     }
 
     #[test]
