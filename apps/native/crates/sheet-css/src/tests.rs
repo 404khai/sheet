@@ -721,8 +721,9 @@ fn a_pseudo_element_in_a_selector_list_leaves_the_other_selectors_working() {
     let applies = |selector: &str| style_of(&format!("<style>{selector} {{ box-sizing:border-box }}</style><nav class='card'></nav>")).box_sizing_border;
     for selector in [
         "*, *::before, *::after", "*, ::before, ::after", "*, :before, :AFTER", "::selection, .card",
-        ".card, .card::before:hover", "nav, input::placeholder, input::-webkit-search-cancel-button",
-        ".card, x-tab::part(label active), ::slotted(img)",
+        "nav, input::placeholder, input::-webkit-search-cancel-button", ".card, ::-webkit-slider-thumb:hover",
+        ".card, x-tab::part(label active), ::slotted( img )", ".card, ::part(label):hover::before, ::before::marker",
+        ".card, ::cue, ::cue(b), ::highlight(found)", ".card, ::file-selector-button:not(:hover)",
     ] {
         assert!(applies(selector), "{selector}");
     }
@@ -730,6 +731,10 @@ fn a_pseudo_element_in_a_selector_list_leaves_the_other_selectors_working() {
     for selector in [
         ".card::before", "::after", ".card, .card::sparkle", ".card, ::-moz-focus-inner", ".card, ::before .icon",
         ".card, ::before.icon", ".card, .card::", ".card, .card:sparkle",
+        ".card, ::before::before", ".card, ::before::after", ".card, ::placeholder::before", ".card, ::part(a)::part(b)",
+        ".card, ::before:hover", ".card, ::part(a):first-child", ".card, ::part(a):not(.b)",
+        ".card, ::part", ".card, ::part()", ".card, ::part(1)", ".card, ::before(x)", ".card, ::before()",
+        ".card, ::slotted(a b)", ".card, ::slotted(a, b)", ".card, ::highlight(a b)", ".card, ::cue()", ".card, ::-webkit-thumb(x)",
     ] {
         assert!(!applies(selector), "{selector}");
     }

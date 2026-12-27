@@ -287,6 +287,7 @@ fn compound_specificity(c: &Compound) -> Specificity {
 
 fn parse_compound(c: &mut Cursor<'_>) -> Option<Compound> {
     let mut out = Compound::default();
+    let mut element: Option<String> = None;
     let start = c.i;
     if c.peek() == Some(b'*') {
         c.i += 1;
@@ -301,8 +302,7 @@ fn parse_compound(c: &mut Cursor<'_>) -> Option<Compound> {
     }
     loop {
         match c.peek() {
-            // Only states such as `:hover` may follow a pseudo-element.
-            Some(b'#' | b'.' | b'[') if out.pseudos.contains(&Pseudo::Element) => return None,
+            Some(b'#' | b'.' | b'[') if element.is_some() => return None,
             Some(b'#') => {
                 c.i += 1;
                 out.id = Some(c.ident()?);
@@ -329,10 +329,13 @@ fn parse_compound(c: &mut Cursor<'_>) -> Option<Compound> {
                     None
                 };
                 out.pseudos.push(if double || LEGACY_PSEUDO_ELEMENTS.contains(&name.as_str()) {
-                    if !is_pseudo_element(&name) { return None; }
+                    if !is_pseudo_element(&name, arg) || element.is_some_and(|last| !element_may_follow(&last, &name)) { return None; }
+                    element = Some(name);
                     Pseudo::Element
                 } else {
-                    parse_pseudo(&name, arg)?
+                    let pseudo = parse_pseudo(&name, arg)?;
+                    if element.as_deref().is_some_and(|last| !state_may_follow(last, &pseudo)) { return None; }
+                    pseudo
                 });
             }
             _ => break,
@@ -344,14 +347,52 @@ fn parse_compound(c: &mut Cursor<'_>) -> Option<Compound> {
 /// Pseudo-elements that may be written with one colon.
 const LEGACY_PSEUDO_ELEMENTS: [&str; 4] = ["before", "after", "first-line", "first-letter"];
 
-/// Whether browsers know `::name`. One they don't know makes the whole list invalid, except that
-/// any `-webkit-` name is accepted.
-fn is_pseudo_element(name: &str) -> bool {
-    LEGACY_PSEUDO_ELEMENTS.contains(&name) || name.starts_with("-webkit-") || matches!(
-        name,
-        "backdrop" | "cue" | "details-content" | "file-selector-button" | "grammar-error" | "highlight" | "marker"
-            | "part" | "placeholder" | "selection" | "slotted" | "spelling-error" | "target-text"
-    )
+/// Whether browsers accept `::name` or `::name(arg)`. One they don't makes the whole list invalid,
+/// except that any `-webkit-` name is accepted.
+fn is_pseudo_element(name: &str, arg: Option<&str>) -> bool {
+    let ident = |s: &str| !s.starts_with(|c: char| c.is_ascii_digit())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii());
+    match (name, arg) {
+        ("part", Some(names)) => !names.trim().is_empty() && names.split_whitespace().all(ident),
+        ("highlight", Some(name)) => !name.trim().is_empty() && ident(name.trim()),
+        ("slotted", Some(inner)) => parse_list(inner).is_some_and(|list| list.len() == 1 && list[0].parts.len() == 1),
+        ("cue", Some(inner)) => parse_list(inner).is_some(),
+        (_, Some(_)) => false,
+        (name, None) => LEGACY_PSEUDO_ELEMENTS.contains(&name) || name.starts_with("-webkit-") || matches!(
+            name,
+            "backdrop" | "cue" | "details-content" | "file-selector-button" | "grammar-error" | "marker"
+                | "placeholder" | "selection" | "spelling-error" | "target-text"
+        ),
+    }
+}
+
+/// Whether `::last::next` is valid, as Chrome reads it.
+fn element_may_follow(last: &str, next: &str) -> bool {
+    match last {
+        "before" | "after" => next == "marker",
+        "part" | "details-content" => !matches!(next, "part" | "slotted"),
+        "slotted" => matches!(next, "before" | "after" | "marker" | "backdrop" | "placeholder" | "file-selector-button" | "details-content"),
+        _ => false,
+    }
+}
+
+/// Whether a state such as `:hover` may follow `::last`, as Chrome reads it.
+fn state_may_follow(last: &str, state: &Pseudo) -> bool {
+    let whole_element = matches!(last, "part" | "details-content");
+    (whole_element || matches!(last, "cue" | "file-selector-button") || last.starts_with("-webkit-")) && is_state(state, whole_element)
+}
+
+fn is_state(pseudo: &Pseudo, form_states: bool) -> bool {
+    match pseudo {
+        Pseudo::Hover | Pseudo::Active | Pseudo::Focus | Pseudo::FocusVisible | Pseudo::FocusWithin => true,
+        Pseudo::Checked | Pseudo::Never => form_states,
+        Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => list.iter().all(|selector| {
+            let c = &selector.parts[0].0;
+            selector.parts.len() == 1 && c.tag.is_none() && c.id.is_none() && c.classes.is_empty() && c.attrs.is_empty()
+                && c.pseudos.iter().all(|p| is_state(p, form_states))
+        }),
+        _ => false,
+    }
 }
 
 fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp, bool)> {
