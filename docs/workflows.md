@@ -118,6 +118,10 @@ The inspector's **Motion** section edits CSS `transition` and `animation` rules 
 
 A page with working controls, prototype interactions, interactive CSS or playable animations opens in **Live**. Blank and static designs open in **Design**. The switch appears at the top right of the canvas when the page has something to try.
 
+[![Three weather screens in Live, with the Kyoto frame active and its expand button above it](images/live-canvas.png)](images/live-canvas.mp4)
+
+[Watch the 17-second demo](images/live-canvas.mp4) to see all three frames respond, one expand and return, and the canvas switch back to layer editing.
+
 - In **Live**, click a frame or its name. The first click on a control already works. Click another frame to try it alongside the first one. Form values, toggles and scroll positions stay in the session.
 - Drag an empty part of the canvas to pan. Scroll over a list in the active frame to move through its content. Use a pinch or `⌘` + wheel to zoom the canvas.
 - Click the expand arrows above the active frame or press `⌘↩` to see it on its own. In **Design**, selecting an interactive layer also gives you the expand arrows above its frame. The return arrows or `Esc` bring you back to the same canvas position and zoom. Reduce Motion skips the camera animation.
