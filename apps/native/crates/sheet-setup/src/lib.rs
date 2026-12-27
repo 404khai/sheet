@@ -254,7 +254,7 @@ fn jsonc_options() -> ParseOptions {
     }
 }
 
-fn opencode_config(text: &str, url: &str, inherited: Option<&serde_json::Value>) -> Result<(Installed, String), String> {
+fn opencode_config(text: &str, url: &str, inherited: Option<&(serde_json::Value, bool)>) -> Result<(Installed, String), String> {
     let fresh = text.trim().is_empty();
     let root = CstRootNode::parse(if fresh { "{}" } else { text }, &jsonc_options()).map_err(|e| e.to_string())?;
     let root_obj = root.object_value().ok_or_else(|| "the top-level value must be an object".to_owned())?;
@@ -275,15 +275,18 @@ fn opencode_config(text: &str, url: &str, inherited: Option<&serde_json::Value>)
     if target.is_some() && legacy.is_some() {
         return Err("both mcp.sheet and mcp.servers.sheet exist. Remove the old mcp.sheet entry before connecting Sheet.".into());
     }
-    let current = match target.as_ref() {
-        Some(prop) => prop.to_serde_value(),
-        None => legacy.as_ref().and_then(|prop| prop.to_serde_value()),
-    };
     // An older Sheet wrote opencode.json when opencode.jsonc already existed. Its Sheet entry
     // is still active in OpenCode, so repairing the .jsonc must carry those options over and
     // report NeedsUpdate rather than Missing.
-    let inherited_entry = current.is_none() && inherited.is_some();
-    let current = current.or_else(|| inherited.cloned());
+    let (current, from_legacy, inherited_entry) = if target.is_some() {
+        (target.as_ref().and_then(|prop| prop.to_serde_value()), false, false)
+    } else if legacy.is_some() {
+        (legacy.as_ref().and_then(|prop| prop.to_serde_value()), true, false)
+    } else if let Some((value, legacy_shape)) = inherited {
+        (Some(value.clone()), *legacy_shape, true)
+    } else {
+        (None, false, false)
+    };
     let mut fields = match current {
         Some(serde_json::Value::Object(fields)) => fields,
         Some(_) => return Err("expected an HTTP server entry at mcp.servers.sheet".to_owned()),
@@ -291,6 +294,9 @@ fn opencode_config(text: &str, url: &str, inherited: Option<&serde_json::Value>)
     };
     if fields.contains_key("command") {
         return Err("expected an HTTP server entry at mcp.servers.sheet".to_owned());
+    }
+    if from_legacy {
+        normalize_legacy_oauth(&mut fields);
     }
     let before = serde_json::Value::Object(fields.clone());
     fields.insert("type".into(), serde_json::Value::String("remote".into()));
@@ -312,7 +318,19 @@ fn opencode_config(text: &str, url: &str, inherited: Option<&serde_json::Value>)
             .object_value().ok_or_else(|| "expected a server map at mcp.servers".to_owned())?,
     };
     match servers.get("sheet") {
-        Some(prop) => prop.set_value(cst_input(&entry)),
+        Some(prop) => {
+            // Update only the changed fields of an existing entry. Replacing the whole value
+            // would discard comments inside it, including on options this repair keeps intact.
+            let object = prop.object_value().ok_or_else(|| "expected an object at mcp.servers.sheet".to_owned())?;
+            let fields = entry.as_object().expect("entry is an object");
+            for (key, value) in fields {
+                match object.get(key) {
+                    Some(field) if field.to_serde_value().as_ref() == Some(value) => {}
+                    Some(field) => field.set_value(cst_input(value)),
+                    None => { object.append(key, cst_input(value)); }
+                }
+            }
+        }
         None => { servers.append("sheet", cst_input(&entry)); }
     }
     if let Some(prop) = legacy {
@@ -324,14 +342,35 @@ fn opencode_config(text: &str, url: &str, inherited: Option<&serde_json::Value>)
 }
 
 /// A legacy Sheet entry in opencode.json can remain active beside a newer opencode.jsonc.
-/// Read it so repairing the preferred file keeps options such as a timeout or custom headers.
-fn opencode_inherited(path: &Path) -> Option<serde_json::Value> {
+/// Read either its old `mcp.sheet` or native `mcp.servers.sheet` so repairing the preferred
+/// file keeps options such as a timeout or custom headers. The flag marks the old V1 shape.
+fn opencode_inherited(path: &Path) -> Option<(serde_json::Value, bool)> {
     if path.file_name().is_none_or(|name| name != "opencode.jsonc") {
         return None;
     }
     let text = std::fs::read_to_string(path.with_file_name("opencode.json")).ok()?;
     let root = CstRootNode::parse(&text, &jsonc_options()).ok()?;
-    root.to_serde_value()?.get("mcp")?.get("sheet").filter(|entry| entry.is_object()).cloned()
+    let value = root.to_serde_value()?;
+    let mcp = value.get("mcp")?;
+    if let Some(sheet) = mcp.get("servers").and_then(|servers| servers.get("sheet")).filter(|entry| entry.is_object()) {
+        return Some((sheet.clone(), false));
+    }
+    mcp.get("sheet").filter(|entry| entry.is_object()).cloned().map(|entry| (entry, true))
+}
+
+/// The legacy remote shape used camelCase OAuth keys; V2's native shape uses snake_case.
+fn normalize_legacy_oauth(fields: &mut serde_json::Map<String, serde_json::Value>) {
+    let Some(serde_json::Value::Object(oauth)) = fields.get_mut("oauth") else { return };
+    for (old, new) in [
+        ("clientId", "client_id"),
+        ("clientSecret", "client_secret"),
+        ("callbackPort", "callback_port"),
+        ("redirectUri", "redirect_uri"),
+    ] {
+        if let Some(value) = oauth.remove(old) {
+            oauth.entry(new.to_owned()).or_insert(value);
+        }
+    }
 }
 
 fn cst_input(value: &serde_json::Value) -> CstInputValue {
