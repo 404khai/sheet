@@ -6003,6 +6003,25 @@ mod tests {
     }
 
     #[test]
+    fn design_material_blur_slider_edits_valid_filter_lists() {
+        for (decl, expected) in [
+            ("initial", "blur(20px)"), ("unset", "blur(20px)"), ("revert", "blur(20px)"),
+            ("none", "blur(20px)"), ("inherit", "blur(20px) saturate(1.65)"),
+            ("brightness(2) blur(4px) contrast(.8) blur(3px)", "brightness(2) blur(20px) contrast(.8) blur(3px)"),
+        ] {
+            let (db, mut ed) = editor();
+            assert!(ed.paste_html(&db, &format!("<style>.bar{{-sheet-material:liquid-glass;backdrop-filter:{decl}}}</style>\
+                <main style='-sheet-material:vibrancy'><nav class='bar' style='width:180px;height:48px'>Library</nav></main>")));
+            let bar = ed.doc.nodes.values().filter_map(Node::as_element).find(|e| e.tag == "nav").expect("bar");
+            ed.select(Some(bar.id.clone()));
+            let next = crate::props::with_filter(&ed.backdrop_input(), "blur", Some("20px"));
+            assert_eq!(next.as_deref(), Some(expected), "{decl}");
+            ed.set_style(&db, "backdrop-filter", next);
+            assert_eq!(ed.target_style().expect("bar").backdrop_blur(), 20., "{decl}");
+        }
+    }
+
+    #[test]
     fn design_material_edits_override_rules_undo_and_reset_without_changing_the_fill() {
         use sheet_model::material::PROPERTY;
         let (db, mut ed) = editor();

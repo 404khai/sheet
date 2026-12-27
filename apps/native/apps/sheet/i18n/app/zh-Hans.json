@@ -1654,6 +1654,8 @@
   "The browser stopped the download of {{0}}. Allow downloads for this page and try again.": "浏览器阻止了下载 {{0}}。请允许此页面下载文件，然后重试。",
   "Choose an image format.": "请选择图片格式。",
   "Backdrop blur was left out: SVG 1.1 can't blur what is behind a layer.": "已省略背景模糊。SVG 1.1 无法模糊图层后面的内容。",
+  "Backdrop color filters were left out because SVG 1.1 cannot filter the artwork behind a layer.": "SVG 1.1 无法对图层后面的内容应用滤镜，因此已省略背景颜色滤镜。",
+  "Native materials retain their tint. SVG 1.1 cannot blur or refract the artwork behind a layer.": "原生材质会保留色调。SVG 1.1 无法对图层后面的内容应用模糊或折射效果。",
   "Blend modes were kept as CSS, which SVG 1.1 doesn't have: some apps ignore them.": "混合模式已保留为 CSS。SVG 1.1 不支持混合模式，部分应用会忽略它们。",
   "Blended backgrounds were flattened to pictures: SVG 1.1 can't mix the layers of one box.": "已将混合背景合并为图片。SVG 1.1 无法混合同一框内的多个图层。",
   "Smooth conic gradients were flattened to pictures: SVG 1.1 has no such paint.": "SVG 1.1 不支持平滑的锥形渐变，已将其转换为图片。",

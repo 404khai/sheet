@@ -1654,6 +1654,8 @@
   "The browser stopped the download of {{0}}. Allow downloads for this page and try again.": "The browser stopped the download of {{0}}. Allow downloads for this page and try again.",
   "Choose an image format.": "Choose an image format.",
   "Backdrop blur was left out: SVG 1.1 can't blur what is behind a layer.": "Backdrop blur was left out: SVG 1.1 can't blur what is behind a layer.",
+  "Backdrop color filters were left out because SVG 1.1 cannot filter the artwork behind a layer.": "Backdrop color filters were left out because SVG 1.1 cannot filter the artwork behind a layer.",
+  "Native materials retain their tint. SVG 1.1 cannot blur or refract the artwork behind a layer.": "Native materials retain their tint. SVG 1.1 cannot blur or refract the artwork behind a layer.",
   "Blend modes were kept as CSS, which SVG 1.1 doesn't have: some apps ignore them.": "Blend modes were kept as CSS, which SVG 1.1 doesn't have: some apps ignore them.",
   "Blended backgrounds were flattened to pictures: SVG 1.1 can't mix the layers of one box.": "Blended backgrounds were flattened to pictures: SVG 1.1 can't mix the layers of one box.",
   "Smooth conic gradients were flattened to pictures: SVG 1.1 has no such paint.": "Smooth conic gradients were flattened to pictures: SVG 1.1 has no such paint.",

@@ -592,7 +592,7 @@ pub(super) fn serve(request: Request, db: &Db, db_path: &Path, bound: SocketAddr
             };
             let still_root = format!("/api/play/{token}/still/");
             configure_frames(&mut doc, device, &still_root);
-            crate::web_export::materials::for_browser(&mut doc);
+            crate::web_export::materials::for_browser(&mut doc, None);
             let mut page = doc.preview_page(&nonce);
             let script = include_str!("play_frame.js");
             let end = page.len() - "</body></html>".len();

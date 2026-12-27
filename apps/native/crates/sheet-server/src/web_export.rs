@@ -115,7 +115,7 @@ pub(crate) fn export_with_images(
     if !options.full_css && projection::compact(&mut out, styling, component_code) {
         warnings.push("Kept CSS with uncertain selectors or dynamic dependencies. Use fullCss for all authored rules.");
     }
-    if materials::for_browser(&mut out) {
+    if materials::for_browser(&mut out, images) {
         warnings.push("Native materials use the current tint and CSS backdrop filters. Export a PNG to retain glass refraction.");
     }
     if root.and_then(|id| doc.nodes.get(id)).and_then(Node::parent_id).is_some() {

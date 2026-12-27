@@ -201,7 +201,7 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
     let style = &paint.styled.nodes[b.styled].style;
     let blends = |style: &ComputedStyle| style.effects.as_deref().is_some_and(|fx| fx.blend != Blend::Normal);
     // A root backdrop is painted before its own fill, unlike a descendant's backdrop.
-    if !style.transforms().is_empty() || style.backdrop_blur() > 0.0 || blends(style) {
+    if !style.transforms().is_empty() || style.has_backdrop() || blends(style) {
         return false;
     }
     let [rx, ry, rw, rh] = b.rect;
@@ -228,8 +228,8 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
             if let Some(fx) = &node.style.effects {
                 // Materials sample live content, including a layer being dragged.
                 if fx.material.is_some() { return false; }
-                let sigma = fx.backdrop_blur();
-                if sigma > 0.0 {
+                if !fx.backdrop_filter.is_empty() {
+                    let sigma = fx.backdrop_blurs().sum::<f32>();
                     let [bx, by, bw, bh] = b.rect;
                     if moved || !opaque_backdrop || [bx - rx, by - ry, (rx + rw) - (bx + bw), (ry + rh) - (by + bh)]
                         .into_iter().any(|inset| inset < sigma)

@@ -87,11 +87,11 @@ impl Preview {
     }
 
     /// Centred in `w` × `h`, shrunk to fit and never enlarged.
-    fn paint(&self, images: &Images, w: f32, h: f32) -> El {
+    fn paint(&self, images: &Images, w: f32, h: f32, blur_allowed: bool) -> El {
         const INSET: f32 = 10.0;
         let [x, y, bw, bh] = self.bounds;
         let k = ((w - INSET * 2.0) / bw).min((h - INSET * 2.0) / bh).min(1.0);
-        let paint = Paint { blur_allowed: true, layout: &self.layout, styled: &self.styled, doc: &self.doc, media: &sheet_render::NoMedia, images, skip: None, scale: 2.0 };
+        let paint = Paint { blur_allowed, layout: &self.layout, styled: &self.styled, doc: &self.doc, media: &sheet_render::NoMedia, images, skip: None, scale: 2.0 };
         let mut world = el().absolute(((w - bw * k) / 2.0 - x * k).round(), ((h - bh * k) / 2.0 - y * k).round())
             .size(self.layout.size.0, self.layout.size.1).scale_xy(k, k).origin(0.0, 0.0);
         for &r in paint.roots().iter() {
@@ -395,10 +395,10 @@ fn section_title(t: &Theme, name: &str, toggle: Option<(&str, bool, impl Fn(&mut
     title.child(label(name.to_owned(), ty::MEDIUM, t.ink).truncate().grow(1.).min_w(0.))
 }
 
-pub(crate) fn panel(t: &Theme, ed: &Editor, kits: &Kits, width: f32) -> El {
+pub(crate) fn panel(t: &Theme, ed: &Editor, kits: &Kits, width: f32, blur_allowed: bool) -> El {
     if let Some(name) = &kits.item {
         let kit = kits.kit();
-        if kit.item(name).is_some() { return component(t, &kit, name, width) }
+        if kit.item(name).is_some() { return component(t, &kit, name, width, blur_allowed) }
     }
     let hint = tr!("Search components");
     let search = field_input(t, text_input(&kits.query, ty::SM).key("components/search").single_line().w_full().color(t.ink)
@@ -548,7 +548,7 @@ fn heading(t: &Theme, title: impl Into<String>, count: usize) -> El {
 }
 
 /// One component: its variants, states and examples.
-fn component(t: &Theme, kit: &Rc<Kit>, name: &str, width: f32) -> El {
+fn component(t: &Theme, kit: &Rc<Kit>, name: &str, width: f32, blur_allowed: bool) -> El {
     let Some(item) = kit.item(name) else { return el() };
     let back = |s: &mut App| s.kits.item = None;
     let head = row().w_full().px(PAD - 6.0).pt(8.0).pb(4.0).gap(2.0).items_center()
@@ -570,11 +570,11 @@ fn component(t: &Theme, kit: &Rc<Kit>, name: &str, width: f32) -> El {
                     let t = &s.view_theme.get();
                     let mut cells = row().w_full().gap(GAP).pb(GAP);
                     for choice in choices.iter().skip(i * columns).take(columns) {
-                        cells = cells.child(tile(t, s, &row_kit, choice.clone(), w, h));
+                        cells = cells.child(tile(t, s, &row_kit, choice.clone(), w, h, blur_allowed));
                     }
                     cells
                 },
-            ).virtual_rows_version((Rc::as_ptr(kit), name, &key, columns, w.to_bits())),
+            ).virtual_rows_version((Rc::as_ptr(kit), name, &key, columns, w.to_bits(), blur_allowed)),
         );
     }
     col().w_full().grow(1.0).min_h(0.0).child(head).child(hint)
@@ -599,13 +599,13 @@ fn library_row(t: &Theme, kit: &Rc<Kit>, name: &str) -> El {
 }
 
 /// Live previews are reserved for the variants and examples of an open component.
-fn tile(t: &Theme, s: &App, kit: &Rc<Kit>, choice: Choice, w: f32, h: f32) -> El {
+fn tile(t: &Theme, s: &App, kit: &Rc<Kit>, choice: Choice, w: f32, h: f32, blur_allowed: bool) -> El {
     let preview = s.kits.preview(kit, &choice, &s.images);
     // Kits draw on their own light page, as they land on the canvas.
     let mut stage = el().size(w, h).radius(8.0).continuous_corners().clip_rounded(8.0).fill(Color::WHITE)
         .border(1.0, t.line).group_border(t.component.alpha(0.6));
     stage = match &preview {
-        Some(p) => stage.child(el().absolute(0.0, 0.0).size(w, h).inert().a11y_hidden().child(p.paint(&s.images, w, h))),
+        Some(p) => stage.child(el().absolute(0.0, 0.0).size(w, h).inert().a11y_hidden().child(p.paint(&s.images, w, h, blur_allowed))),
         None => stage.center().child(icon("component", 18.0, Color::BLACK.alpha(0.2))),
     };
     let add = place(kit.clone(), choice.clone());

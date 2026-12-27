@@ -1654,6 +1654,8 @@
   "The browser stopped the download of {{0}}. Allow downloads for this page and try again.": "ブラウザが{{0}}のダウンロードをブロックしました。このページからのダウンロードを許可して、もう一度お試しください。",
   "Choose an image format.": "画像形式を選択してください。",
   "Backdrop blur was left out: SVG 1.1 can't blur what is behind a layer.": "背景のぼかしは省略されました。SVG 1.1ではレイヤーの背後をぼかせません。",
+  "Backdrop color filters were left out because SVG 1.1 cannot filter the artwork behind a layer.": "SVG 1.1ではレイヤー背後の画像にフィルターを適用できないため、背景のカラーフィルターを省略しました。",
+  "Native materials retain their tint. SVG 1.1 cannot blur or refract the artwork behind a layer.": "ネイティブ素材の色合いは維持されます。SVG 1.1ではレイヤー背後の画像にぼかしや屈折を適用できません。",
   "Blend modes were kept as CSS, which SVG 1.1 doesn't have: some apps ignore them.": "ブレンドモードはSVG 1.1にないため、CSSとして残しました。一部のアプリでは無視されます。",
   "Blended backgrounds were flattened to pictures: SVG 1.1 can't mix the layers of one box.": "背景のブレンドを画像に統合しました。SVG 1.1では1つのボックス内のレイヤーをブレンドできません。",
   "Smooth conic gradients were flattened to pictures: SVG 1.1 has no such paint.": "滑らかな円錐グラデーションはSVG 1.1でサポートされないため、画像に変換しました。",

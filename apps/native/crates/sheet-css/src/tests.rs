@@ -7,17 +7,27 @@ use crate::style::{ComputedStyle, Display, FlexDirection};
 
 #[test]
 fn design_materials_allow_an_explicit_blur_and_ordered_backdrop_filters() {
-    use crate::paint::ColorFilter;
     let s = style_of("<div style='-sheet-material:liquid-glass dark;backdrop-filter:blur(3px) saturate(120%) blur(4px) brightness(0.8)'></div>");
-    assert_eq!(s.backdrop_blur(), 5.);
-    assert_eq!(s.effects.as_ref().expect("effects").backdrop_colors,
-        [ColorFilter::Saturate(1.2), ColorFilter::Brightness(0.8)]);
+    assert_eq!(s.backdrop_blur(), 3.);
     let filter = s.effects.as_ref().expect("effects").backdrop_css();
-    assert_eq!(filter, "blur(5px) saturate(1.2) brightness(0.8)");
+    assert_eq!(filter, "blur(3px) saturate(1.2) blur(4px) brightness(0.8)");
     assert!(crate::cascade::supports_declaration("backdrop-filter", &filter));
+    let adjacent = style_of("<div style='backdrop-filter:brightness(2) blur(3px) blur(4px) saturate(1)'></div>");
+    assert_eq!(adjacent.effects.as_ref().expect("effects").backdrop_css(), "brightness(2) blur(5px) saturate(1)");
     let clear = style_of("<div style='-sheet-material:liquid-glass;-webkit-backdrop-filter:blur(0px)'></div>");
     assert_eq!(clear.backdrop_blur(), 0.);
     assert!(clear.material().is_some());
+}
+
+#[test]
+fn design_materials_inherit_the_effective_filter_without_inheriting_the_material() {
+    let parent = style_of("<div style='-sheet-material:vibrancy'></div>");
+    for property in ["backdrop-filter", "-webkit-backdrop-filter"] {
+        let child = crate::style::compute(&[(property.into(), "inherit".into())].into(), &parent, 16., (800., 600.));
+        assert_eq!(child.material(), None);
+        assert_eq!(child.backdrop_blur(), 28.);
+        assert_eq!(child.effects.as_ref().expect("effects").backdrop_css(), "blur(28px) saturate(1.65)");
+    }
 }
 
 #[test]

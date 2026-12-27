@@ -1681,11 +1681,9 @@ fn effects(t: &Theme, ed: &Editor) -> El {
     let mut rows = col().w_full().gap(12.0).child(material_picker(t, ed, material));
     let mut active = material.is_some();
     for fx in &EFFECTS {
-        let backdrop = fx.property == "backdrop-filter" && material.is_some();
+        let backdrop = fx.property == "backdrop-filter";
         let (value, amount) = if backdrop {
-            let value = ed.inspection.declared.get(fx.property).or_else(|| ed.inspection.declared.get("-webkit-backdrop-filter"))
-                .map(|v| sheet_css::cascade::split_important(v).0).unwrap_or_default();
-            (value, ed.target_style().map_or(0., |s| s.backdrop_blur()))
+            (ed.backdrop_input(), ed.target_style().map_or(0., |s| s.backdrop_blur()))
         } else {
             let value = ed.style(fx.property).unwrap_or("");
             (value.to_owned(), effect_amount(value, fx))
@@ -1694,7 +1692,7 @@ fn effects(t: &Theme, ed: &Editor) -> El {
         let (property, function, unit, max, neutral) = (fx.property, fx.function, fx.unit, fx.max, fx.neutral);
         let s = slider(t, &format!("effects/{}", fx.key), crate::i18n::text(fx.title), format!("{}{}", amount.round(), fx.unit), amount / max, move |s: &mut App, v, phase, _| {
             let n = (v * max).round();
-            let arg = (backdrop || (n - neutral).abs() > 0.01).then(|| format!("{n}{unit}"));
+            let arg = ((backdrop && material.is_some()) || (n - neutral).abs() > 0.01).then(|| format!("{n}{unit}"));
             let next = crate::props::with_filter(&value, function, arg.as_deref());
             s.with_editor(|e, db| match phase {
                 Slide::Moving => e.preview_styles(BTreeMap::from([(property.to_owned(), next)])),

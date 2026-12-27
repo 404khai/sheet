@@ -269,8 +269,9 @@ fn blur_reach(styled: &StyledTree, layout: &Layout, root: usize) -> f32 {
     let mut stack = vec![root];
     while let Some(i) = stack.pop() {
         let b = &layout.boxes[i];
-        let blur = if b.anonymous { 0.0 } else { styled.nodes[b.styled].style.backdrop_blur() };
-        if blur > 0.0 { reach = reach.max(3.0 * blur + 2.0); }
+        if !b.anonymous && let Some(fx) = &styled.nodes[b.styled].style.effects {
+            reach = reach.max(fx.backdrop_blurs().filter(|v| *v > 0.).map(|v| 3. * v + 2.).sum());
+        }
         stack.extend(&b.children);
     }
     reach

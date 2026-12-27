@@ -272,17 +272,15 @@ pub fn filter_arg<'a>(value: &'a str, name: &str) -> Option<&'a str> {
     shadow_parts("filter", value).into_iter().filter_map(sheet_css::tokens::function).find(|(n, _)| n == name).map(|(_, body)| body.trim())
 }
 
-/// `value` with `name(arg)` in place of its old `name(…)` (or appended), or removed with
+/// `value` with `name(arg)` in place of its first `name(…)` (or appended), or removed with
 /// `None`; other functions keep their order. `None` when nothing is left.
 pub fn with_filter(value: &str, name: &str, arg: Option<&str>) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     let mut placed = false;
     for part in shadow_parts("filter", value) {
-        if sheet_css::tokens::function(part).is_some_and(|(n, _)| n == name) {
-            if let (Some(a), false) = (arg, placed) {
-                parts.push(format!("{name}({a})"));
-                placed = true;
-            }
+        if !placed && sheet_css::tokens::function(part).is_some_and(|(n, _)| n == name) {
+            if let Some(a) = arg { parts.push(format!("{name}({a})")); }
+            placed = true;
         } else {
             parts.push(part.to_owned());
         }

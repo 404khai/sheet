@@ -29,6 +29,93 @@ fn design_materials_export_as_portable_css_without_mutating_authored_styles() {
 }
 
 #[test]
+fn design_materials_use_measured_container_sizes_and_keep_the_condition() {
+    let db = Db::in_memory().expect("db");
+    let (doc, _) = sample("<style>@container (min-width:300px){.panel{-sheet-material:vibrancy}}</style>\
+        <main style='width:500px;container-type:inline-size'><nav class='panel'>Library</nav></main>");
+    for target in [Target::Html, Target::React(Lang::Jsx)] {
+        let out = export(&db, &doc, None, Styling::Inline, target, Options::default()).expect("export");
+        assert!(out.code.contains("@container (min-width:300px)") && out.code.contains("blur(28px) saturate(1.65)"), "{}", out.code);
+        assert!(!out.code.contains("-sheet-material"));
+    }
+    let mut play = doc;
+    assert!(materials::for_browser(&mut play, None));
+    let page = play.preview_page("test");
+    assert!(page.contains("@container") && page.contains("blur(28px) saturate(1.65)"), "{page}");
+    let panel = play.nodes.values().filter_map(Node::as_element).find(|e| e.tag == "nav").expect("panel");
+    let styled = sheet_render::lay_out(&play, &None, &sheet_render::Images::default()).0;
+    assert_eq!(styled.nodes[styled.by_id[&panel.id]].style.backdrop_blur(), 28.);
+}
+
+#[test]
+fn design_materials_keep_hover_and_media_filters_fills_and_shadows_live() {
+    use sheet_css::{Env, StyledTree, cascade::DynamicState};
+    let (mut doc, id) = sample("<style>.panel{-sheet-material:liquid-glass;backdrop-filter:blur(6px);background:white}\
+        .panel:hover{backdrop-filter:blur(20px);background-color:red;box-shadow:none}\
+        @media (max-width:480px){.panel{backdrop-filter:brightness(2) blur(4px) saturate(1);background:blue;box-shadow:none}}\
+        </style><nav class='panel' data-ui-surface='authored' style='width:260px;height:60px'>Explore</nav>");
+    let db = Db::in_memory().expect("db");
+    for target in [Target::Html, Target::React(Lang::Jsx), Target::EffectUi] {
+        let out = export(&db, &doc, None, Styling::Inline, target, Options::default()).expect("export");
+        for expected in [".panel:hover", "blur(20px)", "@media", "brightness(2) blur(4px) saturate(1)", "blur(6px) saturate(1.35)"] {
+            assert!(out.code.contains(expected), "missing {expected} in {}", out.code);
+        }
+    }
+    materials::for_browser(&mut doc, None);
+    assert_eq!(doc.element(&id).expect("panel").attributes["data-ui-surface"], "authored");
+    let inline = &doc.element(&id).expect("panel").styles;
+    for name in ["backdrop-filter", "-webkit-backdrop-filter", "background-color", "box-shadow"] {
+        assert!(!inline.contains_key(name), "an inline {name} would defeat state selectors");
+    }
+    let style = |width, hover: bool| {
+        let state = DynamicState { hovered: hover.then_some(id.as_str()), ..Default::default() };
+        let tree = StyledTree::build_live(&doc, &doc.roots, Env { viewport: (width, 800.) }, &Default::default(), state);
+        tree.nodes[tree.by_id[&id]].style.clone()
+    };
+    let rest = style(820., false);
+    let filter = |s: &sheet_css::ComputedStyle| s.effects.as_ref().expect("filter").backdrop_css();
+    assert_eq!(filter(&rest), "blur(6px) saturate(1.35)", "{}", doc.to_css());
+    assert!((0.1..0.9).contains(&rest.background_color.a) && !rest.shadows().is_empty(), "{}", doc.to_css());
+    let hovered = style(820., true);
+    assert_eq!(filter(&hovered), "blur(20px)");
+    assert_eq!(hovered.background_color.to_hex(), "#ff0000");
+    assert!(hovered.shadows().is_empty());
+    let narrow = style(350., false);
+    assert_eq!(filter(&narrow), "brightness(2) blur(4px) saturate(1)");
+    assert_eq!(narrow.background_color.to_hex(), "#0000ff");
+    assert!(narrow.shadows().is_empty());
+}
+
+#[test]
+fn design_materials_tint_and_saturate_fill_only_and_blur_only_component_overrides() {
+    let db = Db::in_memory().expect("db");
+    let (design, call) = mcp(&db);
+    let revision = call("listComponents", json!({}))["revision"].clone();
+    call("importComponent", json!({"symbol":"Toolbar","expectedRevision":revision,
+        "code":r#"export function Toolbar() { return <nav className="bar">Edit</nav> }"#}));
+    call("writeHtml", json!({"html":"<style>.bar{-sheet-material:liquid-glass}</style><main><Toolbar /><Toolbar /></main>"}));
+    let doc = db.get(&design).expect("design").document;
+    let instance = doc.instances.values().find(|i| doc.template_owner(&i.root_id).is_none()).expect("instance");
+    for (name, value) in [("background-color", "red"), ("backdrop-filter", "blur(13px)"), ("-webkit-backdrop-filter", "blur(13px)")] {
+        let properties = [(name.into(), Some(value.into()))].into();
+        let edited = doc.apply(&Transaction::new("Custom panel", vec![sheet_model::Operation::InstanceSetOverride {
+            instance_id: instance.id.clone(), id: instance.root_id.clone(),
+            value: if name == "background-color" { Override::Attributes { attributes: Default::default(), properties } }
+                else { Override::CustomProperties { properties } },
+        }])).expect("override").document;
+        let styled = sheet_render::style_page(&edited, &edited.roots, (800., 600.));
+        let style = &styled.nodes[styled.by_id[&instance.root_id]].style;
+        let expected = if name == "background-color" { style.box_color().expect("tint").to_hex() }
+            else { "blur(13px) saturate(1.35)".into() };
+        for target in [Target::Html, Target::React(Lang::Jsx), Target::React(Lang::Tsx)] {
+            let out = export(&db, &edited, None, Styling::Inline, target, Options::default()).expect("export");
+            assert!(out.code.contains(&expected), "missing {expected} for {name} in {}", out.code);
+            assert!(!out.code.contains("\"red\"") && !out.code.contains("background-color:red"));
+        }
+    }
+}
+
+#[test]
 fn design_materials_keep_component_instance_overrides_in_browser_code() {
     let db = Db::in_memory().expect("db");
     let (design, call) = mcp(&db);
@@ -38,18 +125,24 @@ fn design_materials_keep_component_instance_overrides_in_browser_code() {
     call("writeHtml", json!({"html":"<style>.bar{-sheet-material:liquid-glass}</style><main><Toolbar /><Toolbar /></main>"}));
     let doc = db.get(&design).expect("design").document;
     let instance = doc.instances.values().find(|i| doc.template_owner(&i.root_id).is_none()).expect("instance");
-    let doc = doc.apply(&Transaction::new("Dark panel", vec![sheet_model::Operation::InstanceSetOverride {
+    let update = |material: &str| doc.apply(&Transaction::new("Panel", vec![sheet_model::Operation::InstanceSetOverride {
         instance_id: instance.id.clone(), id: instance.root_id.clone(),
         value: sheet_model::Override::CustomProperties { properties: [
-            ("-sheet-material".into(), Some("vibrancy dark".into())),
+            ("-sheet-material".into(), Some(material.into())),
         ].into() },
     }])).expect("override").document;
+    let dark = update("vibrancy dark");
     for target in [Target::Html, Target::React(Lang::Jsx)] {
-        let out = export(&db, &doc, None, Styling::Inline, target, Options::default()).expect("export");
+        let out = export(&db, &dark, None, Styling::Inline, target, Options::default()).expect("export");
         assert!(out.code.contains("blur(6px) saturate(1.35)"), "{}", out.code);
         assert!(out.code.contains("blur(28px) saturate(1.65)"), "{}", out.code);
         assert!(!out.code.contains("-sheet-material") && !out.code.contains("SheetMaterial"));
     }
+    let none = update("none");
+    let html = export(&db, &none, None, Styling::Inline, Target::Html, Options::default()).expect("HTML");
+    assert_eq!(html.code.matches("data-ui-surface=\"").count(), 1, "{}", html.code);
+    let jsx = export(&db, &none, None, Styling::Inline, Target::React(Lang::Jsx), Options::default()).expect("JSX");
+    assert!(jsx.code.contains("\"data-ui-surface\": undefined"), "{}", jsx.code);
 }
 
 #[test]

@@ -7,6 +7,9 @@ use rune::{El, wgpu};
 use rune_fx::{Fx, FxFrame, FxOptions, FxRenderer, FxSlot, LensParams, Shape, rgb};
 use sheet_model::material::Material;
 
+mod color;
+pub(crate) use color::apply as color;
+
 const CHROME: u32 = 0x4c45;
 const DESIGN: u32 = 0x5347;
 
@@ -19,9 +22,18 @@ pub fn chrome(e: El, data: [f32; 4]) -> El {
 /// contents. Applying opacity here keeps a translucent lens out of its own empty layer.
 pub(crate) fn design(e: El, material: Material, w: f32, h: f32, frost: f32) -> El {
     let bevel = if material.kind.glass() { (w.min(h) * 0.38).clamp(2., 16.) } else { 0. };
+    slot(e, bevel, if material.dark { 0.1 } else { 1. }, frost)
+}
+
+/// A separate frost pass when a color step comes between the blur and lens.
+pub(crate) fn frost(e: El, sigma: f32) -> El {
+    slot(e, 0., 1., sigma)
+}
+
+fn slot(e: El, bevel: f32, shade: f32, frost: f32) -> El {
     let frost = frost.min(64.);
     e.effect(DESIGN)
-        .effect_data([frost, 0., if material.dark { 0.1 } else { 1. }, bevel])
+        .effect_data([frost, 0., shade, bevel])
         .effect_applies_opacity(true)
         .effect_backdrop(true)
         .effect_backdrop_bounded(true)
@@ -75,6 +87,7 @@ fn shape(slot: &EffectSlot<'_>) -> Shape {
 pub struct GlassCompositor {
     key: Option<(DeviceKey, wgpu::TextureFormat)>,
     fx: Option<FxRenderer>,
+    colors: color::Colors,
     active: bool,
 }
 
@@ -89,54 +102,68 @@ impl<S: 'static> Compositor<S> for GlassCompositor {
     }
 
     fn render(&mut self, frame: &mut Frame<'_, S>) {
-        // All our lenses use bounded copies. The empty side table lets normal frames
+        // All our effects use bounded copies. The empty side table lets normal frames
         // take Rune's default path without even scanning the display list.
         self.active = false;
-        if frame.rt.effect_backdrops().is_empty() || frame.rt.system_reduced_transparency()
-            || rune_fx::fx_support(&frame.device.limits()).is_err()
-        {
+        if frame.rt.effect_backdrops().is_empty() || frame.rt.system_reduced_transparency() {
             frame.draw_ui();
             return;
         }
         let key = (frame.device_key(), frame.format);
         if self.key != Some(key) {
             self.fx = None;
+            self.colors = color::Colors::default();
             self.key = Some(key);
         }
         let (device, queue, size, format) = (frame.device, frame.queue, frame.size, frame.format);
         let mut at = Vec::new();
         let mut layers = Vec::new();
         let mut placements = Vec::new();
-        for slot in frame.rt.effect_slots().filter(|slot| slot.scale > 0.0 && matches!(slot.mark, DESIGN | CHROME)) {
+        let lenses = rune_fx::fx_support(&device.limits()).is_ok();
+        let mut has_colors = false;
+        for slot in frame.rt.effect_slots().filter(|slot| slot.scale > 0.0) {
+            has_colors |= slot.mark == color::MARK;
+            if !lenses || !matches!(slot.mark, DESIGN | CHROME) { continue; }
             let mut layer = Fx::lens(lens(&slot)).on(shape(&slot));
             layer.opacity = slot.opacity;
             at.push(slot.index);
             layers.push(layer);
             placements.push(FxSlot::default().scale(slot.scale).clip(slot.instance.clip, slot.instance.fade));
         }
-        if layers.is_empty() {
+        if layers.is_empty() && !has_colors {
             frame.draw_ui();
             return;
         }
         self.active = true;
         let clear = frame.rt.core().clear_color_for([size.0 as f32, size.1 as f32]);
         frame.prepare_ui();
-        let fx = self.fx.get_or_insert_with(|| {
-            let mut fx = FxRenderer::new(device, format, FxOptions { dither: true });
-            fx.add_format(device, frame.ui.layer_format());
-            fx
-        });
-        fx.set_srgb_blend(frame.rt.srgb_blend());
-        fx.set_fade_stops(frame.rt.fade_stops());
-        fx.prepare_with_encoder(
-            device,
-            queue,
-            frame.encoder,
-            &FxFrame { viewport: [size.0, size.1], scale: 1.0, layers: &layers, backdrop: None, sources: &[] },
-            &placements,
-        );
+        if !layers.is_empty() {
+            let fx = self.fx.get_or_insert_with(|| {
+                let mut fx = FxRenderer::new(device, format, FxOptions { dither: true });
+                fx.add_format(device, frame.ui.layer_format());
+                fx
+            });
+            fx.set_srgb_blend(frame.rt.srgb_blend());
+            fx.set_fade_stops(frame.rt.fade_stops());
+            fx.prepare_with_encoder(
+                device,
+                queue,
+                frame.encoder,
+                &FxFrame { viewport: [size.0, size.1], scale: 1.0, layers: &layers, backdrop: None, sources: &[] },
+                &placements,
+            );
+        }
+        let mut color_index = 0;
         frame.ui.draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site: &EffectSite<'_>| {
             let Some(backdrop) = site.backdrop else { return };
+            if site.mark == color::MARK {
+                if let EffectPhase::Draw(pass) = phase {
+                    self.colors.draw(device, queue, pass, site, backdrop, color_index);
+                    color_index += 1;
+                }
+                return;
+            }
+            let Some(fx) = &mut self.fx else { return };
             let Ok(k) = at.binary_search(&site.index) else { return };
             match phase {
                 EffectPhase::Backdrop(enc) => {

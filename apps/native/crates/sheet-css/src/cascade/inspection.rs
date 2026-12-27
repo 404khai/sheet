@@ -141,8 +141,10 @@ impl ComputedStyle {
         };
         values.insert("display".into(), display.into());
         values.insert("background-color".into(), self.background_color.to_hex());
-        if let Some(fx) = &self.effects && let Some(material) = fx.material {
+        if let Some(material) = self.material() {
             values.insert(sheet_model::material::PROPERTY.into(), material.css());
+        }
+        if let Some(fx) = &self.effects && !fx.backdrop_filter.is_empty() {
             values.insert("backdrop-filter".into(), fx.backdrop_css());
         }
         values.insert("opacity".into(), self.opacity.to_string());
@@ -173,10 +175,15 @@ impl ComputedStyle {
 
 impl StyledTree {
     pub fn inspect(doc: &Document, page: &PageId, env: Env, ids: &HashSet<NodeId>, sizes: &ContainerSizes, state: DynamicState<'_>) -> HashMap<NodeId, Inspection> {
+        Self::inspect_roots(doc, &doc.visible_roots(page), env, ids, sizes, state)
+    }
+
+    /// Also used by portable component exports, whose template roots live outside the page.
+    pub fn inspect_roots(doc: &Document, roots: &[NodeId], env: Env, ids: &HashSet<NodeId>, sizes: &ContainerSizes, state: DynamicState<'_>) -> HashMap<NodeId, Inspection> {
         let mut snapshots = HashMap::new();
         let mut trace = Trace::default();
         let capture = Capture { trace: Some(&mut trace), ..Capture::new(ids, &mut snapshots) };
-        let tree = Self::build_inner(doc, &doc.visible_roots(page), env, sizes, state, Some(capture), None);
+        let tree = Self::build_inner(doc, roots, env, sizes, state, Some(capture), None);
         snapshots.into_iter().filter_map(|(id, declared)| {
             let &at = tree.by_id.get(&id)?;
             let effective = tree.nodes[at].style.effective_properties();

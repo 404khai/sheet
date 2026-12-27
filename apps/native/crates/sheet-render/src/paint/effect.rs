@@ -11,24 +11,52 @@ use super::*;
 
 /// The outer element sees the artwork behind the entire box, even when its
 /// paint has been split into several layers for masks, borders or filters.
-pub(super) fn backdrop(mut e: El, s: &ComputedStyle, radii: &Radii, w: f32, h: f32, nested: bool, blur_allowed: bool) -> El {
-    let Some(fx) = s.effects.as_deref() else { return e };
-    let sigma = fx.backdrop_blur();
-    if sigma <= 0. && fx.material.is_none() { return e; }
+pub(super) fn backdrop(mut e: El, s: &ComputedStyle, radii: &Radii, [w, h]: [f32; 2], nested: bool, blur_allowed: bool, base: impl FnOnce() -> El) -> El {
+    let Some(fx) = s.effects.as_deref().filter(|fx| !fx.backdrop_filter.is_empty()) else { return e };
     if nested { e = e.corners(circular(radii)); }
-    let mut blur = rune::BackdropBlur::new(sigma);
-    if let Some(material) = fx.material {
-        // The lens shader has a single corner radius. Other outlines still get
-        // the frosted body and rim, without a second, mismatched silhouette.
-        if (material.kind.glass() || !blur_allowed && sigma > 0.) && plain_corners(radii, w, h).is_some_and(|r| r == [r[0]; 4]) {
-            let frost = if blur_allowed { 0. } else { sigma };
-            e = crate::glass::design(e, material, w, h, frost);
+    // The lens shader has a single corner radius. Other outlines still get
+    // the frosted body and rim, without a second, mismatched silhouette.
+    let material = fx.material.filter(|_| plain_corners(radii, w, h).is_some_and(|r| r == [r[0]; 4]));
+    let lens = material.filter(|m| m.kind.glass());
+    let mut before = Vec::new();
+    let layer = || el().absolute(0., 0.).size(w, h).corners(circular(radii)).opacity(s.opacity);
+    let mut steps = fx.backdrop_filter.as_slice();
+    let mut frost = 0.;
+    while let Some((&op, rest)) = steps.split_first() {
+        steps = rest;
+        match op {
+            FilterOp::Blur(v) if v > 0. => {
+                if !blur_allowed && let Some(m) = material {
+                    // The common software-GPU preset fits in one frost/lens slot.
+                    if steps == [FilterOp::Color(ColorFilter::Saturate(m.kind.saturation()))] {
+                        frost = v;
+                        break;
+                    }
+                    before.push(crate::glass::frost(layer(), v));
+                    continue;
+                }
+                // Rune can apply the next color matrix in the same blur pass.
+                // A later function must read the clamped result of this one.
+                let mut blur = rune::BackdropBlur::new(v);
+                if blur_allowed && let [FilterOp::Color(color), rest @ ..] = steps {
+                    blur = blur.color_matrix(color_matrix(*color));
+                    steps = rest;
+                }
+                if steps.is_empty() { e = e.backdrop_blur(blur); }
+                else { before.push(layer().backdrop_blur(blur)); }
+            }
+            FilterOp::Color(color) if !color_matrix(color).is_identity() => {
+                if steps.is_empty() && lens.is_none() { e = crate::glass::color(e, color); }
+                else { before.push(crate::glass::color(layer(), color)); }
+            }
+            _ => {}
         }
     }
-    for step in fx.backdrop_color_steps() {
-        blur = blur.color_matrix(color_matrix(step));
+    if let Some(m) = material && (lens.is_some() || frost > 0.) {
+        e = crate::glass::design(e, m, w, h, frost);
     }
-    if sigma > 0. { e.backdrop_blur(blur) } else { e }
+    if before.is_empty() { return e; }
+    base().children(before).child(e.absolute(0., 0.).key("backdrop/face"))
 }
 
 /// Clip shapes and masks are drawn at up to this many pixels a side.

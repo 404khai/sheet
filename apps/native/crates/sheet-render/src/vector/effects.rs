@@ -230,8 +230,10 @@ impl Writer<'_> {
         g = faded(g, s);
         if fx.material.is_some() {
             self.note("Native materials retain their tint. SVG 1.1 cannot blur or refract the artwork behind a layer.");
-        } else if fx.backdrop_blur() > 0.0 {
+        } else if fx.backdrop_blurs().any(|v| v > 0.) {
             self.note("Backdrop blur was left out: SVG 1.1 can't blur what is behind a layer.");
+        } else if fx.backdrop_filter.iter().any(|op| matches!(op, FilterOp::Color(_))) {
+            self.note("Backdrop color filters were left out because SVG 1.1 cannot filter the artwork behind a layer.");
         }
         let mut style = Vec::new();
         if let Some(mode) = blend_name(fx.blend) {

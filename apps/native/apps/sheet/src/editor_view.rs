@@ -777,7 +777,7 @@ fn component_menu(_kits: &crate::kits::Kits, id: &str, at: crate::menu::Anchor) 
     .item(Item::new("delete", tr!("Delete component")).icon(&solid::TRASH).destructive())
 }
 
-fn left_panel(t: &Theme, ed: &Editor, kits: &crate::kits::Kits, keys: &Bindings, width: f32, page_control: Option<El>) -> El {
+fn left_panel(t: &Theme, s: &App, ed: &Editor, width: f32, page_control: Option<El>, blur_allowed: bool) -> El {
     let mut tabs = sidebars::tabs("left-tabs", tr!("Navigator")).w_full().px(10.);
     for (tab, key, glyph, name) in [
         (LeftTab::Layers, "left-tabs/layers", "layers", tr!("Layers")),
@@ -794,10 +794,10 @@ fn left_panel(t: &Theme, ed: &Editor, kits: &crate::kits::Kits, keys: &Bindings,
             })));
     }
     let (key, body) = match ed.left {
-        LeftTab::Layers => ("navigator/layers", col().child(layers(t, ed, keys, page_control)).child(components_link(t))),
+        LeftTab::Layers => ("navigator/layers", col().child(layers(t, ed, &s.prefs.shortcuts, page_control)).child(components_link(t))),
         LeftTab::Assets => ("navigator/assets", assets(t, ed, width)),
         LeftTab::Icons => ("navigator/icons", icons(t, ed)),
-        LeftTab::Components => ("navigator/components", crate::kits::panel(t, ed, kits, width)),
+        LeftTab::Components => ("navigator/components", crate::kits::panel(t, ed, &s.kits, width, blur_allowed)),
         LeftTab::Shaders => ("navigator/shaders", shaders(t, ed)),
     };
     col().w(width).h_full().min_h(0.).child(tabs.mt(8.).mb(8.)).child(sidebars::tab_content(key, body).grow(1.))
@@ -1046,6 +1046,10 @@ impl App {
     }
 }
 
+fn blur_allowed(cx: &Cx<App>) -> bool {
+    cx.blur_allowed() && !cx.system_reduced_transparency()
+}
+
 pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let t = &s.theme(cx);
     #[cfg(target_os = "macos")]
@@ -1071,8 +1075,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
             })
         })
     } else {
-        let raster_allowed = cx.blur_allowed() && !cx.system_reduced_transparency();
-        surface.child(canvas(t, ed, cx.env().scale, zoom_held, zoom_out, raster_allowed))
+        surface.child(canvas(t, ed, cx.env().scale, zoom_held, zoom_out, blur_allowed(cx)))
     };
     let mut center = el().key("canvas-card").grow(1.0).h_full().min_w(0.0).child(surface);
     if !playing {
@@ -1109,7 +1112,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     #[cfg(target_os = "macos")]
     let mut root = macos::workspace(t, s, ed, cx, &layout, center);
     #[cfg(not(target_os = "macos"))]
-    let mut root = workspace(t, s, ed, cx.chrome_insets(), &layout, center);
+    let mut root = workspace(t, s, ed, cx, &layout, center);
     if cx.is_reduced_motion() { root = root.instant_entrances(); }
     if let Some(picker) = &ed.frame_picker {
         root = root.child(crate::frame_picker::dialog(t, picker, s.prefs.device_frames, cx.window_size()));
@@ -1137,12 +1140,12 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn workspace(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layout: &sidebars::Layout, center: El) -> El {
+fn workspace(t: &Theme, s: &App, ed: &Editor, cx: &Cx<App>, layout: &sidebars::Layout, center: El) -> El {
     let center = crate::widgets::card(t, center).key("canvas-island");
     let mut panels = row().w_full().grow(1.0).min_h(0.0).px(GUTTER).pb(GUTTER);
     if let Some(width) = layout.layers {
         panels = panels
-            .child(crate::theme::island(t, left_panel(t, ed, &s.kits, &s.prefs.shortcuts, width, None)).key("left-island"))
+            .child(crate::theme::island(t, left_panel(t, s, ed, width, None, blur_allowed(cx))).key("left-island"))
             .child(Sidebar::Layers.divider(t, width, layout.canvas));
     }
     panels = panels.child(center);
@@ -1151,7 +1154,7 @@ fn workspace(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layout
             .child(right_panel(t, ed, &s.prefs.shortcuts, width));
     }
     col().key("editor-main").w_full().h_full()
-        .child(titlebar(t, s, ed, chrome, layout.layers.is_some(), layout.single_panel))
+        .child(titlebar(t, s, ed, cx.chrome_insets(), layout.layers.is_some(), layout.single_panel))
         .child(panels.key("editor-panels"))
 }
 

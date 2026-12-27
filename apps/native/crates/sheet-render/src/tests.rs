@@ -400,6 +400,74 @@ fn material_frame(css: &str) -> Document {
 }
 
 #[test]
+fn design_materials_svg_reports_which_backdrop_effect_was_omitted() {
+    for (css, expected) in [
+        ("backdrop-filter:blur(4px)", "Backdrop blur was left out"),
+        ("backdrop-filter:brightness(.5)", "Backdrop color filters were left out"),
+        ("-sheet-material:liquid-glass", "Native materials retain their tint"),
+    ] {
+        let export = crate::vector::svg(Arc::new(material_frame(css)), &opts(None, 1.)).expect("SVG");
+        assert!(export.notes.iter().any(|n| n.starts_with(expected)), "{css}: {:?}", export.notes);
+    }
+}
+
+#[test]
+fn design_materials_color_only_backdrops_keep_sharp_edges_and_foreground() {
+    for scale in [1, 2] {
+        let doc = material_frame("backdrop-filter:brightness(.5)");
+        let Some(shot) = capture_or_skip(doc, &opts(None, scale as f32)) else { return };
+        if shot.gpu_limited { return; }
+        let image = decode(&shot);
+        for (x, y, expected) in [(17, 17, [16, 32, 96]), (83, 36, [8, 16, 48]), (84, 36, [118, 24, 16]), (80, 50, [0, 255, 0])] {
+            let pixel = image.get_pixel(x * scale, y * scale);
+            assert!(near(pixel, expected), "{scale}x ({x}, {y}): {pixel:?}");
+        }
+    }
+}
+
+#[test]
+fn design_materials_filter_straight_color_and_alpha_once_in_layer_exports() {
+    let doc = Document::empty("translucent", "Tint", 0.);
+    let html = "<main style='position:relative;width:120px;height:60px;background:#a0402080'>\
+        <div style='position:absolute;inset:10px;backdrop-filter:brightness(.5) opacity(.5)'></div></main>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let root = plan.roots[0].clone();
+    let doc = doc.apply(&sheet_model::Transaction::new("Tint", plan.operations)).expect("apply").document;
+    let Some(shot) = capture_or_skip(doc, &opts(Some(&root), 1.)) else { return };
+    if shot.gpu_limited { return; }
+    let image = decode(&shot);
+    let original = image.get_pixel(4, 4);
+    assert!(near(original, [160, 64, 32]) && original[3].abs_diff(128) <= 1, "{original:?}");
+    let filtered = image.get_pixel(60, 30);
+    assert!(near(filtered, [80, 32, 16]) && filtered[3].abs_diff(64) <= 1, "{filtered:?}");
+}
+
+#[test]
+fn design_materials_apply_brightness_under_a_zero_blur_lens() {
+    let panel = "-sheet-material:liquid-glass-clear;backdrop-filter:blur(0px)";
+    let Some(light) = capture_or_skip(material_frame(panel), &opts(None, 1.)) else { return };
+    let Some(dark) = capture_or_skip(material_frame(&format!("{panel} brightness(.5)")), &opts(None, 1.)) else { return };
+    if light.gpu_limited || dark.gpu_limited { return; }
+    let (light, dark) = (decode(&light), decode(&dark));
+    let red = |pane: &image::RgbaImage, x| i32::from(pane.get_pixel(x, 36)[0]);
+    assert!(red(&light, 84) > red(&dark, 84) + 60);
+    assert!(red(&dark, 84) > red(&dark, 83) + 70);
+    assert!(near(dark.get_pixel(80, 50), [0, 255, 0]));
+    assert!(near(dark.get_pixel(17, 17), [16, 32, 96]));
+}
+
+#[test]
+fn design_materials_clamp_brightness_before_an_authored_later_blur() {
+    let panel = |filter| material_frame(&format!("-sheet-material:vibrancy;backdrop-filter:{filter} saturate(1)"));
+    let Some(first) = capture_or_skip(panel("brightness(2) blur(4px)"), &opts(None, 1.)) else { return };
+    let Some(last) = capture_or_skip(panel("blur(4px) brightness(2)"), &opts(None, 1.)) else { return };
+    if first.gpu_limited || last.gpu_limited { return; }
+    let red = |c: &Captured| i32::from(decode(c).get_pixel(83, 36)[0]);
+    let (first, last) = (red(&first), red(&last));
+    assert!(last > first + 30, "brightness before blur: {first}, after blur: {last}");
+}
+
+#[test]
 fn design_materials_refract_a_stripe_inside_the_glass_only() {
     let doc = material_frame("-sheet-material:liquid-glass-clear;backdrop-filter:blur(0px)");
     let Some(shot) = capture_or_skip(doc, &opts(None, 1.)) else { return };

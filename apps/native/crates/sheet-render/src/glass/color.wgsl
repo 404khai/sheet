@@ -1,0 +1,46 @@
+// A bounded effect slot supplies the scissor and an exact copy of the pixels
+// behind it. Keep the shape and clipping coverage identical to Rune's blur.
+struct Params {
+    rect: vec4<f32>,
+    radii: vec4<f32>,
+    clip: vec4<f32>,
+    fade: vec4<u32>,
+    origin_stops: vec4<f32>,
+    // opacity, sRGB blending, slant, alpha multiplier
+    flags: vec4<f32>,
+    red: vec4<f32>,
+    green: vec4<f32>,
+    blue: vec4<f32>,
+}
+@group(0) @binding(0) var<uniform> u: Params;
+@group(0) @binding(1) var backdrop: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let v = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(v * 2.0 - vec2<f32>(1.0), 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let screen = pos.xy + u.origin_stops.xy;
+    let half = u.rect.zw * 0.5;
+    let dist = sd_slanted(screen - (u.rect.xy + half), half, u.radii, u.flags.z);
+    let clip = clip_alpha_stops(screen, u.clip, u.fade, u.origin_stops.zw);
+    let coverage = clamp(0.5 - dist, 0.0, 1.0) * clip * u.flags.x;
+    if (coverage <= 0.0) { discard; }
+
+    let src = textureLoad(backdrop, vec2<i32>(floor(screen)), 0);
+    // CSS color functions work on straight sRGB, even in a linear target.
+    var c = clamp(src.rgb / max(src.a, 0.000001), vec3<f32>(0.0), vec3<f32>(1.0));
+    if (u.flags.y == 0.0) {
+        c = select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), 12.92 * c, c <= vec3<f32>(0.0031308));
+    }
+    let v = vec4<f32>(c, 1.0);
+    c = clamp(vec3<f32>(dot(u.red, v), dot(u.green, v), dot(u.blue, v)), vec3<f32>(0.0), vec3<f32>(1.0));
+    if (u.flags.y == 0.0) {
+        c = select(pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+    }
+    let a = src.a * u.flags.w;
+    return mix(src, vec4<f32>(c * a, a), coverage);
+}

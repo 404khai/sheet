@@ -1591,7 +1591,7 @@ impl Paint<'_> {
             && (s.position == Position::Static || s.z_index.is_none())
             && s.effects.as_deref().is_none_or(|fx| {
                 fx.blend == Blend::Normal && fx.clip.is_none() && fx.mask_images.is_empty() && fx.filter.is_empty()
-                    && fx.material.is_none() && fx.backdrop_blur() == 0.0
+                    && fx.backdrop_filter.is_empty()
             })
     }
 
@@ -2403,7 +2403,7 @@ impl Paint<'_> {
                 layers: self.layers(group.layers, s, w, h, b.padding, &radii), clips: group.clips, soft: false,
             };
             let still = wrapper.is_none() && !b.unclipped_svg
-                && s.effects.as_deref().is_some_and(|fx| fx.filter_blur() > 0.0 && fx.material.is_none() && fx.backdrop_blur() <= 0.0)
+                && s.effects.as_deref().is_some_and(|fx| fx.filter_blur() > 0.0 && fx.backdrop_filter.is_empty())
                 && b.children.iter().all(|&child| {
                     let [left, top, right, bottom] = self.layout.boxes[child].paint_bounds;
                     left >= x && top >= y && right <= x + w && bottom <= y + h
@@ -2416,7 +2416,7 @@ impl Paint<'_> {
             let own = if nested { el().absolute(0.0, 0.0).size(w.max(0.0), h.max(0.0)) } else { base() };
             let layered = layered || shell.layered(w, h);
             let e = effects.apply(shell.around(own, s, w, h, content), w, h, &effect::masks(self.doc, self.styled, b, self.images), layered, &base);
-            effect::backdrop(e, s, &radii, w, h, nested, self.blur_allowed)
+            effect::backdrop(e, s, &radii, [w, h], nested, self.blur_allowed, base)
         };
         if let Some(id) = id {
             e = wrap(id, rect, group.clips, e);
