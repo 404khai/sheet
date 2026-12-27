@@ -470,6 +470,9 @@ fn substitute_traced<'a>(value: &'a str, vars: &HashMap<String, Rc<str>>, depth:
         };
         let start = trace.as_ref().map_or(0, |t| t.len());
         let resolved = vars.get(name).and_then(|v| {
+            // An unregistered custom property's initial value is guaranteed
+            // invalid. Resetting it exposes the fallback in var(--x, ...).
+            if v.trim().eq_ignore_ascii_case("initial") { return None; }
             if let Some(t) = trace.as_deref_mut() && !t.iter().any(|n| n == name) { t.push(name.to_owned()); }
             substitute_traced(v, vars, depth + 1, trace.as_deref_mut())
         }).or_else(|| {
@@ -598,16 +601,21 @@ pub struct LiveStyles {
     pub inputs: LiveInputs,
 }
 
+/// Custom properties in scope at each inspected element. Siblings with no
+/// local declarations share their parent's map.
+pub type VariableScopes = HashMap<NodeId, Rc<HashMap<String, Rc<str>>>>;
+
 struct Capture<'a> {
     root: &'a str,
     ids: &'a HashSet<NodeId>,
     snapshots: &'a mut HashMap<NodeId, BTreeMap<String, String>>,
     trace: Option<&'a mut Trace>,
+    scopes: Option<&'a mut VariableScopes>,
 }
 
 impl<'a> Capture<'a> {
     fn new(ids: &'a HashSet<NodeId>, snapshots: &'a mut HashMap<NodeId, BTreeMap<String, String>>) -> Self {
-        Self { root: "", ids, snapshots, trace: None }
+        Self { root: "", ids, snapshots, trace: None, scopes: None }
     }
 }
 
@@ -1071,6 +1079,9 @@ impl StyledTree {
                             if let (Some(mut values), Some(c)) = (captured, capture.as_mut()) {
                                 if e.id == c.root {
                                     capture_inherited_text(&style, &mut values);
+                                }
+                                if let Some(scopes) = &mut c.scopes {
+                                    scopes.insert(e.id.clone(), own_vars.clone());
                                 }
                                 c.snapshots.insert(e.id.clone(), values);
                             }

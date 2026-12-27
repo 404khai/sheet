@@ -175,14 +175,16 @@ impl ComputedStyle {
 
 impl StyledTree {
     pub fn inspect(doc: &Document, page: &PageId, env: Env, ids: &HashSet<NodeId>, sizes: &ContainerSizes, state: DynamicState<'_>) -> HashMap<NodeId, Inspection> {
-        Self::inspect_roots(doc, &doc.visible_roots(page), env, ids, sizes, state)
+        Self::inspect_roots(doc, &doc.visible_roots(page), env, ids, sizes, state, None)
     }
 
     /// Also used by portable component exports, whose template roots live outside the page.
-    pub fn inspect_roots(doc: &Document, roots: &[NodeId], env: Env, ids: &HashSet<NodeId>, sizes: &ContainerSizes, state: DynamicState<'_>) -> HashMap<NodeId, Inspection> {
+    pub fn inspect_roots(doc: &Document, roots: &[NodeId], env: Env, ids: &HashSet<NodeId>, sizes: &ContainerSizes,
+        state: DynamicState<'_>, scopes: Option<&mut super::VariableScopes>,
+    ) -> HashMap<NodeId, Inspection> {
         let mut snapshots = HashMap::new();
         let mut trace = Trace::default();
-        let capture = Capture { trace: Some(&mut trace), ..Capture::new(ids, &mut snapshots) };
+        let capture = Capture { trace: Some(&mut trace), scopes, ..Capture::new(ids, &mut snapshots) };
         let tree = Self::build_inner(doc, roots, env, sizes, state, Some(capture), None);
         snapshots.into_iter().filter_map(|(id, declared)| {
             let &at = tree.by_id.get(&id)?;

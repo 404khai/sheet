@@ -6,6 +6,12 @@ use crate::length::Length;
 use crate::style::{ComputedStyle, Display, FlexDirection};
 
 #[test]
+fn resetting_a_custom_property_reveals_the_fallback_instead_of_the_inherited_value() {
+    let style = style_of("<style>:root{--surface:red}</style><nav style='--surface:INITIAL;background-color:var(--surface,#ee4411)'></nav>");
+    assert_eq!(style.background_color.to_hex(), "#ee4411");
+}
+
+#[test]
 fn design_materials_allow_an_explicit_blur_and_ordered_backdrop_filters() {
     let s = style_of("<div style='-sheet-material:liquid-glass dark;backdrop-filter:blur(3px) saturate(120%) blur(4px) brightness(0.8)'></div>");
     assert_eq!(s.backdrop_blur(), 3.);

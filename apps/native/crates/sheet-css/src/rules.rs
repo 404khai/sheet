@@ -9,7 +9,7 @@
 use sheet_model::{Condition, Document, Index};
 
 use crate::cascade::media_matches;
-use crate::selector::{Element, matches, parse_list};
+use crate::selector::{Element, Selector, matches, parse_list};
 
 /// When a rule applies to the element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,9 +170,13 @@ pub fn rules_for(doc: &Document, viewport: (f32, f32), id: &str) -> Vec<Matched>
 pub fn preview_selector_matches(doc: &Document, index: &Index, selector: &str) -> bool {
     let Some(list) = parse_list(selector) else { return false };
     let scope = DocEl { doc, index, id: None, roots: &doc.roots, hovered: None, assume_interaction: false };
-    list.iter().any(|selector| matches(selector, scope)
-        || doc.nodes.values().filter_map(|node| node.as_element()).any(|element| {
-            let rest = scope.at(&element.id);
-            matches(selector, rest) || matches(selector, DocEl { assume_interaction: true, ..rest })
-        }))
+    list.iter().any(|selector| matches(selector, scope)) || doc.nodes.values().filter_map(|node| node.as_element())
+        .any(|element| preview_matches_element(doc, index, &list, &element.id))
+}
+
+/// Whether a selector could apply to this box at rest or during interaction.
+/// The receiving browser still evaluates the selector and its conditions.
+pub fn preview_matches_element(doc: &Document, index: &Index, list: &[Selector], id: &str) -> bool {
+    let rest = DocEl { doc, index, id: Some(id), roots: &doc.roots, hovered: None, assume_interaction: false };
+    list.iter().any(|selector| matches(selector, rest) || matches(selector, DocEl { assume_interaction: true, ..rest }))
 }

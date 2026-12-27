@@ -48,6 +48,91 @@ fn design_materials_use_measured_container_sizes_and_keep_the_condition() {
 }
 
 #[test]
+fn design_material_rules_can_activate_switch_and_clear_after_export() {
+    use sheet_css::{Env, StyledTree, cascade::DynamicState};
+    let (mut doc, id) = sample("<style>.panel:hover{-sheet-material:liquid-glass}\
+        @media (max-width:500px){.panel{-sheet-material:vibrancy-sidebar dark}.panel:hover{-sheet-material:none}}\
+        @container (max-width:210px){.tray{-sheet-material:vibrancy-popover}}\
+        </style><main style='container-type:inline-size;width:500px'><nav class='panel'>Edit</nav><div class='tray'>Share</div></main>");
+    let db = Db::in_memory().expect("db");
+    for target in [Target::Html, Target::React(Lang::Jsx), Target::React(Lang::Tsx), Target::EffectUi] {
+        let out = export(&db, &doc, None, Styling::Inline, target, Options::default()).expect("export");
+        for token in [".panel:hover", "@media (max-width:500px)", "@container (max-width:210px)", "blur(6px) saturate(1.35)", "blur(36px) saturate(1.8)", "blur(22px) saturate(1.5)"] {
+            assert!(out.code.contains(token), "missing {token} in {}", out.code);
+        }
+        assert!(!out.code.contains("-sheet-material"));
+    }
+    assert!(materials::for_browser(&mut doc, None));
+    let find = |tag: &str| doc.nodes.values().filter_map(Node::as_element).find(|e| e.tag == tag).expect("layer").id.clone();
+    let nav = find("nav");
+    let tray = find("div");
+    let style = |target: &str, width, container, hover: bool| {
+        let state = DynamicState { hovered: hover.then_some(target), ..Default::default() };
+        let sizes = [(id.clone(), (container, 80.))].into();
+        let tree = StyledTree::build_live(&doc, &doc.roots, Env { viewport: (width, 800.) }, &sizes, state);
+        let style = &tree.nodes[tree.by_id[target]].style;
+        (style.backdrop_blur(), style.background_color.is_visible(), !style.shadows().is_empty())
+    };
+    assert_eq!(style(&nav, 820., 500., false), (0., false, false));
+    assert_eq!(style(&nav, 820., 500., true), (6., true, true));
+    assert_eq!(style(&nav, 375., 500., false), (36., true, false));
+    assert_eq!(style(&nav, 375., 500., true), (0., false, false));
+    assert_eq!(style(&tray, 820., 500., false), (0., false, false));
+    assert_eq!(style(&tray, 820., 200., false), (22., true, false));
+}
+
+#[test]
+fn design_materials_activated_on_hover_apply_to_existing_fills_and_filters() {
+    use sheet_css::{Env, StyledTree, cascade::DynamicState};
+    let (mut doc, _) = sample("<style>.photo{background:white;backdrop-filter:blur(13px)}\
+        .photo:hover, .item:hover{-sheet-material:var(--panel)}\
+        .tools:hover{-sheet-material:liquid-glass;backdrop-filter:blur(8px);background:white}\
+        </style><main style='--panel:vibrancy'><div class='photo'></div>\
+        <nav class='item' style='--panel:vibrancy-sidebar;background:white;backdrop-filter:blur(7px)'></nav>\
+        <aside class='tools'></aside></main>");
+    let original = doc.clone();
+    assert!(materials::for_browser(&mut doc, None));
+    for (tag, filter) in [("div", "blur(13px) saturate(1.65)"), ("nav", "blur(7px) saturate(1.8)"), ("aside", "blur(8px) saturate(1.35)")] {
+        let id = &doc.nodes.values().filter_map(Node::as_element).find(|e| e.tag == tag).expect("layer").id;
+        for hover in [false, true] {
+            let style = |doc: &Document| {
+                let state = DynamicState { hovered: hover.then_some(id.as_str()), ..Default::default() };
+                let tree = StyledTree::build_live(doc, &doc.roots, Env { viewport: (800., 500.) }, &Default::default(), state);
+                tree.nodes[tree.by_id[id]].style.clone()
+            };
+            let (native, browser) = (style(&original), style(&doc));
+            let color = |s: &sheet_css::ComputedStyle| s.box_color().map(|c| c.to_hex());
+            assert_eq!(color(&browser), color(&native), "{tag}, hover={hover}");
+            let filters = |s: &sheet_css::ComputedStyle| s.effects.as_ref().map(|fx| fx.backdrop_css()).unwrap_or_else(|| "none".into());
+            assert_eq!(filters(&browser), filters(&native), "{tag}, hover={hover}");
+            if hover { assert_eq!(filters(&browser), filter); }
+        }
+    }
+}
+
+#[test]
+fn design_material_none_restores_the_authored_fill_filter_and_shadow() {
+    use sheet_css::{Env, StyledTree, cascade::DynamicState};
+    let (mut doc, id) = sample("<style>.panel{-sheet-material:liquid-glass;background:#ee4411;backdrop-filter:blur(8px)}\
+        .panel:hover{-sheet-material:none}</style><nav class='panel'>Edit</nav>");
+    materials::for_browser(&mut doc, None);
+    for hover in [false, true] {
+        let state = DynamicState { hovered: hover.then_some(id.as_str()), ..Default::default() };
+        let tree = StyledTree::build_live(&doc, &doc.roots, Env { viewport: (800., 500.) }, &Default::default(), state);
+        let s = &tree.nodes[tree.by_id[&id]].style;
+        let filter = s.effects.as_ref().expect("filter").backdrop_css();
+        assert_eq!(s.shadows().is_empty(), hover);
+        if hover {
+            assert_eq!(s.background_color.to_hex(), "#ee4411");
+            assert_eq!(filter, "blur(8px)");
+        } else {
+            assert!(s.background_color.a < 1.);
+            assert_eq!(filter, "blur(8px) saturate(1.35)");
+        }
+    }
+}
+
+#[test]
 fn design_materials_keep_hover_and_media_filters_fills_and_shadows_live() {
     use sheet_css::{Env, StyledTree, cascade::DynamicState};
     let (mut doc, id) = sample("<style>.panel{-sheet-material:liquid-glass;backdrop-filter:blur(6px);background:white}\
@@ -88,12 +173,21 @@ fn design_materials_keep_hover_and_media_filters_fills_and_shadows_live() {
 
 #[test]
 fn design_materials_tint_and_saturate_fill_only_and_blur_only_component_overrides() {
+    check_material_overrides(r#"export function Toolbar() { return <nav className="bar">Edit</nav> }"#,
+        "<style>.bar{-sheet-material:liquid-glass}</style>");
+}
+
+#[test]
+fn design_materials_project_instance_edits_over_an_inline_template_material() {
+    check_material_overrides(r#"export function Toolbar() { return <nav style={{ "-sheet-material": "liquid-glass" }}>Edit</nav> }"#, "");
+}
+
+fn check_material_overrides(code: &str, css: &str) {
     let db = Db::in_memory().expect("db");
     let (design, call) = mcp(&db);
     let revision = call("listComponents", json!({}))["revision"].clone();
-    call("importComponent", json!({"symbol":"Toolbar","expectedRevision":revision,
-        "code":r#"export function Toolbar() { return <nav className="bar">Edit</nav> }"#}));
-    call("writeHtml", json!({"html":"<style>.bar{-sheet-material:liquid-glass}</style><main><Toolbar /><Toolbar /></main>"}));
+    call("importComponent", json!({"symbol":"Toolbar","expectedRevision":revision,"code":code}));
+    call("writeHtml", json!({"html":format!("{css}<main><Toolbar /><Toolbar /></main>")}));
     let doc = db.get(&design).expect("design").document;
     let instance = doc.instances.values().find(|i| doc.template_owner(&i.root_id).is_none()).expect("instance");
     for (name, value) in [("background-color", "red"), ("backdrop-filter", "blur(13px)"), ("-webkit-backdrop-filter", "blur(13px)")] {
@@ -112,6 +206,25 @@ fn design_materials_tint_and_saturate_fill_only_and_blur_only_component_override
             assert!(out.code.contains(&expected), "missing {expected} for {name} in {}", out.code);
             assert!(!out.code.contains("\"red\"") && !out.code.contains("background-color:red"));
         }
+    }
+}
+
+#[test]
+fn design_materials_export_scoped_component_instances_without_an_existing_override() {
+    let db = Db::in_memory().expect("db");
+    let (design, call) = mcp(&db);
+    let revision = call("listComponents", json!({}))["revision"].clone();
+    call("importComponent", json!({"symbol":"Toolbar","expectedRevision":revision,
+        "code":r#"export function Toolbar() { return <nav className="bar" style={{ backgroundColor: "white", backdropFilter: "blur(4px)" }}>Edit</nav> }"#}));
+    call("writeHtml", json!({"html":"<style>.scope .bar{-sheet-material:liquid-glass}</style><main><div class='scope'><Toolbar /></div><Toolbar /></main>"}));
+    let doc = db.get(&design).expect("design").document;
+    assert!(doc.instances.values().all(|i| i.overrides.is_empty()));
+    let html = export(&db, &doc, None, Styling::Inline, Target::Html, Options::default()).expect("HTML");
+    let marker = html.code.split_once("data-ui-surface=\"").expect("live qualifier").1.split('"').next().expect("name");
+    for lang in [Lang::Jsx, Lang::Tsx] {
+        let out = export(&db, &doc, None, Styling::Inline, Target::React(lang), Options::default()).expect("React");
+        assert_eq!(out.code.matches(&format!("\"data-ui-surface\": \"{marker}\"")).count(), 1, "{}", out.code);
+        assert!(out.code.contains("\"backgroundColor\": \"var(") && out.code.contains("\"backdropFilter\": \"var("), "{}", out.code);
     }
 }
 
