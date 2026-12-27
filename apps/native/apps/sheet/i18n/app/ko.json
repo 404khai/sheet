@@ -521,6 +521,7 @@
   "Find layers on this page": "이 페이지에서 레이어 찾기",
   "Finding Figma imports…": "Figma 가져오기 찾는 중…",
   "Finish editing before you review component links.": "컴포넌트 연결을 검토하기 전에 편집을 마치세요.",
+  "Finish or discard the unsaved text edit before closing this tab.": "이 탭을 닫기 전에 저장하지 않은 텍스트 편집을 완료하거나 취소하세요.",
   "Finish or discard the unsaved text edit in “{{0}}” before restarting.": "다시 시작하기 전에 “{{0}}”의 저장하지 않은 텍스트 편집을 완료하거나 취소하세요.",
   "Finish pen path": "펜 패스 완료",
   "Finish the current edit before importing from Figma.": "Figma에서 가져오기 전에 현재 편집을 마치세요.",

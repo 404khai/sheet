@@ -619,9 +619,26 @@ impl App {
     }
 
     /// Closes design `id`'s tab, freeing its document, layout and history.
-    /// Closing the tab shows the next one, or the files.
+    /// Closing the tab shows the next one, or the files. Text still being typed is saved
+    /// first; if it can't be, the tab stays open and says why.
     pub fn close_tab(&mut self, id: &str) {
+        if self.figma_import.is_importing() || !self.save_typed_text(id) { return; }
         self.close_tab_inner(id, None);
+    }
+
+    /// Saves the text being typed in design `id`. False, showing the design with the
+    /// reason, when it could not be saved.
+    fn save_typed_text(&mut self, id: &str) -> bool {
+        let App { db: Ok(db), screen, background, .. } = self else { return true };
+        let shown = match screen { Screen::Editor(ed) => Some(ed), Screen::Home(_) => None };
+        let Some(ed) = shown.into_iter().chain(background).find(|ed| ed.design.id == id && ed.canvas_text.is_some()) else { return true };
+        ed.status = None;
+        ed.commit_canvas_text(db);
+        if ed.canvas_text.is_none() { return true; }
+        ed.status.get_or_insert_with(|| "Finish or discard the unsaved text edit before closing this tab.".into());
+        ed.status_seen = None;
+        if self.editor().is_none_or(|ed| ed.design.id != id) { self.open(id); }
+        false
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1824,6 +1841,15 @@ fn save_cameras_on_quit(app: &mut App, _: &mut Tx) {
 fn save_on_quit(app: &mut App) {
     let App { db, screen, background, .. } = app;
     let Ok(db) = db else { return };
+    let shown = match screen { Screen::Editor(ed) => Some(ed), Screen::Home(_) => None };
+    for ed in shown.into_iter().chain(background.iter_mut()) {
+        // An input method may still be composing. Keep what it shows, as a field losing its window does.
+        if let Some(ct) = &mut ed.canvas_text && ct.edit.finish_composition() { ct.update_runs(); }
+        ed.commit_canvas_text(db);
+        if ed.canvas_text.is_some() {
+            eprintln!("sheet: could not save the text being typed in “{}” on quit ({}).", ed.design.name, ed.status.as_deref().unwrap_or("the design did not accept it"));
+        }
+    }
     if let Err(e) = db.clear_editor_focus() {
         eprintln!("sheet: could not clear editor selection on quit ({e}). It will expire automatically.");
     }
