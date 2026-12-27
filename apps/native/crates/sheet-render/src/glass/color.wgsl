@@ -9,9 +9,9 @@ struct Params {
     // opacity, sRGB blending, slant, alpha multiplier
     flags: vec4<f32>,
     count: f32,
-    rows: array<vec4<f32>, MAX_ROWS>,
+    rows: array<vec4<f32>ROW_COUNT>,
 }
-@group(0) @binding(0) var<uniform> u: Params;
+@group(0) @binding(0) var<PARAM_SPACE> u: Params;
 @group(0) @binding(1) var backdrop: texture_2d<f32>;
 
 @vertex

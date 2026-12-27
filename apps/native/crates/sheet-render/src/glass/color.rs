@@ -22,11 +22,14 @@ pub(crate) fn apply(e: El, step: ColorFilter, index: usize, last: bool) -> El {
 }
 
 // Seven vec4s of geometry and flags followed by three rows per matrix.
-const MAX_STEPS: usize = 64;
-const UNIFORM_SIZE: u64 = ((7 + 3 * MAX_STEPS) * 16) as u64;
+// On devices without storage buffers the array must fit a 16 KiB uniform.
+const HEADER: u64 = 7 * 16;
+const MATRIX: u64 = 3 * 16;
+const UNIFORM_STEPS: usize = ((16 * 1024 - HEADER) / MATRIX) as usize;
 
 #[derive(Default)]
 pub(super) struct Runs {
+    limit: usize,
     pending: Vec<ColorFilter>,
     layers: Vec<(u32, Vec<ColorMatrix>)>,
 }
@@ -41,7 +44,7 @@ impl Runs {
             4 => Sepia(v), 5 => Invert(v), 6 => Opacity(v), _ => HueRotate(v),
         });
         if slot.backdrop {
-            let steps = crate::paint::effect::color_steps(&self.pending, MAX_STEPS);
+            let steps = crate::paint::effect::color_steps(&self.pending, self.limit);
             self.layers.push((slot.index, steps));
             self.pending.clear();
         }
@@ -57,7 +60,7 @@ impl Runs {
 
 // As with subtree filters, only opacity changes alpha. The last column of
 // the three RGB rows holds the constant bias.
-fn uniforms(site: &EffectSite<'_>, steps: &[ColorMatrix]) -> Vec<[[u8; 4]; 4]> {
+fn params(site: &EffectSite<'_>, steps: &[ColorMatrix]) -> Vec<[[u8; 4]; 4]> {
     let alpha = steps.iter().map(|m| m.to_rows()[3][3]).product();
     let i = site.instance;
     let header = [
@@ -74,29 +77,49 @@ fn uniforms(site: &EffectSite<'_>, steps: &[ColorMatrix]) -> Vec<[[u8; 4]; 4]> {
 pub(super) struct Colors {
     pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
     buffers: Vec<wgpu::Buffer>,
+    used: usize,
+    storage: bool,
 }
 
 impl Colors {
+    pub fn begin_frame(&mut self, limits: &wgpu::Limits) -> Runs {
+        self.used = 0;
+        // A runtime-sized array keeps one-step filters small and preserves
+        // every intermediate clamp even for long sequences.
+        let bytes = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        self.storage = limits.max_storage_buffers_per_shader_stage > 0 && bytes >= HEADER + MATRIX;
+        let limit = if self.storage { ((bytes - HEADER) / MATRIX) as usize } else { UNIFORM_STEPS };
+        Runs { limit, ..Default::default() }
+    }
+
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pass: &mut wgpu::RenderPass<'_>,
-        site: &EffectSite<'_>, backdrop: &wgpu::TextureView, index: usize, steps: &[ColorMatrix],
+        site: &EffectSite<'_>, backdrop: &wgpu::TextureView, steps: &[ColorMatrix],
     ) {
         let k = self.pipelines.iter().position(|p| p.0 == site.format).unwrap_or_else(|| {
-            let (pipeline, layout) = pipeline(device, site.format);
+            let (pipeline, layout) = pipeline(device, site.format, self.storage);
             self.pipelines.push((site.format, pipeline, layout));
             self.pipelines.len() - 1
         });
         let (_, pipeline, layout) = &self.pipelines[k];
-        let data = uniforms(site, steps);
+        let data = params(site, steps);
         let bytes = data.as_flattened().as_flattened();
         // Queue writes precede submission. Each draw in a frame needs its own
-        // uniform storage, even when the backdrop texture can be reused.
-        if self.buffers.len() == index {
-            self.buffers.push(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("backdrop color"), size: UNIFORM_SIZE,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
-            }));
+        // buffer, even when the backdrop texture can be reused.
+        let (size, usage) = if self.storage {
+            (bytes.len() as u64, wgpu::BufferUsages::STORAGE)
+        } else {
+            (HEADER + UNIFORM_STEPS as u64 * MATRIX, wgpu::BufferUsages::UNIFORM)
+        };
+        if self.buffers.get(self.used).is_none_or(|b| b.size() < size) {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("backdrop color"), size,
+                usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+            });
+            if let Some(old) = self.buffers.get_mut(self.used) { *old = buffer; }
+            else { self.buffers.push(buffer); }
         }
-        let buffer = &self.buffers[index];
+        let buffer = &self.buffers[self.used];
+        self.used += 1;
         queue.write_buffer(buffer, 0, bytes);
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("backdrop color"), layout, entries: &[
@@ -110,18 +133,23 @@ impl Colors {
     }
 }
 
-fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
+fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, storage: bool) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
     use wgpu::*;
     // A headless capture can be the first user of runtime WGSL.
     wgpu::register_wgsl_compiler();
     let label = Some("backdrop color");
+    let (ty, space, length) = if storage {
+        (BufferBindingType::Storage { read_only: true }, "storage, read", String::new())
+    } else {
+        (BufferBindingType::Uniform, "uniform", format!(", {}", 3 * UNIFORM_STEPS))
+    };
     let source = [rune::render::CLIP_WGSL, include_str!("color.wgsl")].join("\n")
-        .replace("MAX_ROWS", &(3 * MAX_STEPS).to_string());
+        .replace("PARAM_SPACE", space).replace("ROW_COUNT", &length);
     let module = device.create_shader_module(ShaderModuleDescriptor { label, source: ShaderSource::Wgsl(source.into()) });
     let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor { label, entries: &[
         BindGroupLayoutEntry {
             binding: 0, visibility: ShaderStages::FRAGMENT, count: None,
-            ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            ty: BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
         },
         BindGroupLayoutEntry {
             binding: 1, visibility: ShaderStages::FRAGMENT, count: None,

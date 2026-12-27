@@ -116,7 +116,7 @@ impl<S: 'static> Compositor<S> for GlassCompositor {
         let mut layers = Vec::new();
         let mut placements = Vec::new();
         let lenses = rune_fx::fx_support(&device.limits()).is_ok();
-        let mut colors = color::Runs::default();
+        let mut colors = self.colors.begin_frame(&device.limits());
         for slot in frame.rt.effect_slots().filter(|slot| slot.scale > 0.0) {
             if slot.mark == color::MARK { colors.record(&slot); continue; }
             if !lenses || !matches!(slot.mark, DESIGN | CHROME) { continue; }
@@ -149,13 +149,11 @@ impl<S: 'static> Compositor<S> for GlassCompositor {
                 &placements,
             );
         }
-        let mut color_index = 0;
         frame.ui.draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site: &EffectSite<'_>| {
             let Some(backdrop) = site.backdrop else { return };
             if site.mark == color::MARK {
                 if let EffectPhase::Draw(pass) = phase && let Some(run) = colors.get(site.index) {
-                    self.colors.draw(device, queue, pass, site, backdrop, color_index, run);
-                    color_index += 1;
+                    self.colors.draw(device, queue, pass, site, backdrop, run);
                 }
                 return;
             }

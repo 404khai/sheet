@@ -446,6 +446,23 @@ fn design_materials_composite_color_runs_at_element_opacity_once() {
 }
 
 #[test]
+fn design_materials_keep_intermediate_clamps_in_long_color_runs() {
+    let doc = Document::empty("translucent", "Tint", 0.);
+    let html = format!("<main style='position:relative;width:80px;height:60px;background:#ccc'>\
+        <div style='position:absolute;inset:8px;opacity:.5;backdrop-filter:{}brightness(.25)'></div></main>",
+        "brightness(2) ".repeat(70));
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Tint", plan.operations)).expect("apply").document;
+    let Some(shot) = capture_or_skip(doc, &opts(None, 1.)) else { return };
+    if shot.gpu_limited { return; }
+    // Every doubling clamps to white. The final quarter brightness gives 64,
+    // mixed once at 50% opacity with the original 204.
+    let image = decode(&shot);
+    let pixel = image.get_pixel(40, 30);
+    assert!(near(pixel, [134; 3]), "{pixel:?}");
+}
+
+#[test]
 fn design_materials_filter_straight_color_and_alpha_once_in_layer_exports() {
     let doc = Document::empty("translucent", "Tint", 0.);
     let html = "<main style='position:relative;width:120px;height:60px;background:#a0402080'>\
