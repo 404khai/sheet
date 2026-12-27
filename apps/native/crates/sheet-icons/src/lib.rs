@@ -658,7 +658,7 @@ pub fn variant_operations(doc: &Document, id: &str, variant: Variant) -> Result<
     let keep = children.len().min(next.shapes.len());
     for (child, (_, attrs)) in children.iter().rev().zip(next.shapes.iter().rev()) {
         let attributes = ["d", "opacity"].map(|key| (key.into(), attrs.get(key).cloned())).into();
-        ops.push(Operation::NodePatch { id: child.clone(), patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } });
+        ops.push(Operation::NodePatch { id: child.clone(), patch: NodePatch::Element { tag: None, attributes, styles: Default::default() } });
     }
     for child in &children[..children.len() - keep] {
         ops.push(Operation::NodeDelete { id: child.clone() });
@@ -676,7 +676,7 @@ pub fn variant_operations(doc: &Document, id: &str, variant: Variant) -> Result<
         }
     }
     let attributes = BTreeMap::from([(VARIANT.into(), (variant != Variant::Regular).then(|| variant.id().to_owned()))]);
-    ops.push(Operation::NodePatch { id: id.to_owned(), patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } });
+    ops.push(Operation::NodePatch { id: id.to_owned(), patch: NodePatch::Element { tag: None, attributes, styles: Default::default() } });
     Ok(ops)
 }
 
@@ -707,7 +707,7 @@ pub fn replace_operations(doc: &Document, id: &str, library: Library, name: &str
     let mut attributes: BTreeMap<String, Option<String>> = ["stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", VARIANT]
         .map(|key| (key.to_owned(), None)).into();
     attributes.extend(fresh.into_iter().map(|(k, v)| (k.into(), Some(v))));
-    let mut ops = vec![Operation::NodePatch { id: id.to_owned(), patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } }];
+    let mut ops = vec![Operation::NodePatch { id: id.to_owned(), patch: NodePatch::Element { tag: None, attributes, styles: Default::default() } }];
     ops.extend(children.iter().map(|child| Operation::NodeDelete { id: child.clone() }));
     ops.extend(shape_nodes(id, &next).map(|node| Operation::NodeInsert { node }));
     Ok(ops)
@@ -733,7 +733,7 @@ pub struct Style {
 
 /// One `node.patch` restyling icon `id`; `None` when the style asks for nothing.
 pub fn style_operation(id: &str, style: &Style) -> Option<Operation> {
-    let mut styles = BTreeMap::new();
+    let mut styles = sheet_model::PropsPatch::new();
     let mut attributes = BTreeMap::new();
     if let Some(c) = &style.color {
         styles.insert("color".into(), Some(c.clone()));

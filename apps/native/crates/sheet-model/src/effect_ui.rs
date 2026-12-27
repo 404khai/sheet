@@ -219,7 +219,7 @@ impl<'d> Writer<'d> {
             attrs.push((k.clone(), expr.clone()));
         }
 
-        let styling = if self.patched.contains(&e.id) { Styling::Inline } else { self.styling };
+        let styling = if self.patched.contains(&e.id) || crate::tailwind::ambiguous(&e.styles) { Styling::Inline } else { self.styling };
         let style = if is_custom {
             let mut declarations = Vec::new();
             if !e.styles.is_empty() {

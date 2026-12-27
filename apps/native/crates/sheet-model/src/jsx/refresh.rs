@@ -16,6 +16,21 @@ fn delta<T: Clone + PartialEq>(before: &impl crate::key::PropertyMap<T>, after: 
     out
 }
 
+fn prop_delta(before: &crate::Props, after: &crate::Props) -> crate::PropsPatch {
+    let mut out = crate::PropsPatch::new();
+    for (key, value) in before.iter() {
+        if after.get(key.as_str()) != Some(value) {
+            out.insert(key.clone(), after.get(key.as_str()).cloned());
+        }
+    }
+    for (key, value) in after.iter() {
+        if !before.contains_key(key.as_str()) {
+            out.insert(key.clone(), Some(value.clone()));
+        }
+    }
+    out
+}
+
 fn patch_node(before: &Node, after: &Node) -> Result<Option<NodePatch>, String> {
     match (before, after) {
         (Node::Text(a), Node::Text(b)) => Ok((a.text != b.text).then(|| NodePatch::Text { text: b.text.clone() })),
@@ -23,7 +38,7 @@ fn patch_node(before: &Node, after: &Node) -> Result<Option<NodePatch>, String> 
             let tag = (a.tag != b.tag).then(|| b.tag.clone());
             let mut attributes = delta(&a.attributes, &b.attributes);
             attributes.retain(|k, _| !k.starts_with("data-sheet") && k != crate::NAME_ATTRIBUTE);
-            let styles = delta(&a.styles, &b.styles);
+            let styles = prop_delta(&a.styles, &b.styles);
             Ok((tag.is_some() || !attributes.is_empty() || !styles.is_empty()).then_some(NodePatch::Element { tag, attributes, styles }))
         }
         _ => Err(format!("Part `{}` changed layer kind. Give the replacement a new key.", before.id())),

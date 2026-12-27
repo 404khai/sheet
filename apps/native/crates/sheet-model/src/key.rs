@@ -155,6 +155,10 @@ pub struct Props<V = String> {
     entries: Vec<(Key, V)>,
 }
 
+/// A transaction patch for declaration or attribute maps: `None` removes a name, `Some` sets
+/// it. Entries stay in the order the patch lists them.
+pub type PropsPatch = Props<Option<String>>;
+
 impl<V> Default for Props<V> {
     fn default() -> Self {
         Props { entries: Vec::new() }
@@ -234,6 +238,11 @@ impl<V> Props<V> {
         self.entries.retain_mut(|(k, v)| f(k, v));
     }
 
+    /// Reorders the entries in place, keeping each key's value.
+    pub fn sort_by<F: FnMut(&Key, &Key) -> std::cmp::Ordering>(&mut self, mut compare: F) {
+        self.entries.sort_by(|a, b| compare(&a.0, &b.0));
+    }
+
     pub fn entry(&mut self, key: Key) -> Entry<'_, V> {
         match self.position(key.as_str()) {
             Some(i) => Entry::Occupied(&mut self.entries[i].1),
@@ -265,9 +274,10 @@ impl<'a, V> Entry<'a, V> {
 }
 
 impl<V: PartialEq> PartialEq for Props<V> {
-    /// Same names and values, whatever order they were written in.
+    /// Same names, values and order: reordered declarations can compute differently.
     fn eq(&self, other: &Self) -> bool {
-        self.len() == other.len() && self.iter().all(|(k, v)| other.get(k.as_str()) == Some(v))
+        self.len() == other.len()
+            && self.iter().zip(other.iter()).all(|((ak, av), (bk, bv))| ak == bk && av == bv)
     }
 }
 
@@ -340,9 +350,21 @@ impl<V> FromIterator<(Key, V)> for Props<V> {
     }
 }
 
-impl<V, const N: usize> From<[(Key, V); N]> for Props<V> {
-    fn from(items: [(Key, V); N]) -> Self {
+impl<const N: usize> From<[(Key, String); N]> for Props<String> {
+    fn from(items: [(Key, String); N]) -> Self {
         items.into_iter().collect()
+    }
+}
+
+impl<const N: usize> From<[(String, Option<String>); N]> for Props<Option<String>> {
+    fn from(items: [(String, Option<String>); N]) -> Self {
+        items.into_iter().map(|(k, v)| (Key::new(&k), v)).collect()
+    }
+}
+
+impl From<std::collections::BTreeMap<String, Option<String>>> for Props<Option<String>> {
+    fn from(map: std::collections::BTreeMap<String, Option<String>>) -> Self {
+        map.into_iter().map(|(k, v)| (Key::new(&k), v)).collect()
     }
 }
 
@@ -421,4 +443,68 @@ impl<K: Borrow<str> + Ord + From<String>, V> PropertyMap<V> for std::collections
     fn remove_prop(&mut self, name: &str) -> Option<V> {
         self.remove(name)
     }
+}
+
+
+/// Whether `name` is a CSS shorthand that expands to longhands.
+pub fn is_shorthand(name: &str) -> bool {
+    matches!(
+        name,
+        "container"
+            | "margin"
+            | "padding"
+            | "inset"
+            | "border-width"
+            | "border-style"
+            | "border-color"
+            | "border"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "border-radius"
+            | "gap"
+            | "grid-gap"
+            | "grid-row-gap"
+            | "grid-column-gap"
+            | "place-items"
+            | "place-content"
+            | "place-self"
+            | "flex-flow"
+            | "flex"
+            | "overflow"
+            | "grid-column"
+            | "grid-row"
+            | "background"
+            | "mask"
+            | "font"
+            | "text-decoration"
+            | "-webkit-text-stroke"
+            | "outline"
+            | "margin-inline"
+            | "margin-block"
+            | "padding-inline"
+            | "padding-block"
+            | "inset-inline"
+            | "inset-block"
+            | "border-inline"
+            | "border-block"
+            | "border-inline-start"
+            | "border-inline-end"
+            | "border-block-start"
+            | "border-block-end"
+            | "border-inline-width"
+            | "border-inline-style"
+            | "border-inline-color"
+            | "border-block-width"
+            | "border-block-style"
+            | "border-block-color"
+    )
+}
+
+/// The property `name` is another name for: the prefixed ones a shorthand sets go by the standard
+/// one, so the shorthand and the longhand reset each other.
+pub fn standard_name(name: &str) -> &str {
+    let standard = name.strip_prefix("-webkit-");
+    standard.filter(|n| matches!(*n, "background-clip" | "mask" | "mask-image" | "mask-position" | "mask-size" | "mask-repeat")).unwrap_or(name)
 }

@@ -158,7 +158,8 @@ impl Editor {
         }
         let mut css = value.to_owned();
         if declaration.important && !split_important(value).1 { css.push_str(" !important"); }
-        let styles = BTreeMap::from([(declaration.property.clone(), Some(css))]);
+        let mut styles = sheet_model::PropsPatch::new();
+        styles.insert(declaration.property.clone().into(), Some(css));
         let op = match &declaration.origin {
             Origin::Rule { sheet, rule, .. } => Operation::RulePatch {
                 stylesheet_id: sheet.clone(), id: rule.clone(),

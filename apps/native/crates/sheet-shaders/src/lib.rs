@@ -391,7 +391,7 @@ pub fn node(shader: &Shader, opts: &Options) -> Node {
 /// the node is not a shader or nothing was asked for.
 pub fn patch_operation(node: Option<&Node>, params: Option<&Value>, width: Option<f64>, height: Option<f64>) -> Option<Operation> {
     let (shader, current) = info(node)?;
-    let mut styles = BTreeMap::new();
+    let mut styles = sheet_model::PropsPatch::new();
     if let Some(w) = width {
         styles.insert("width".into(), Some(px(w)));
     }

@@ -174,7 +174,8 @@ impl Document {
                         attributes.insert(interactions::ID_ATTRIBUTE.into(), e.id.clone());
                     }
                     // Tailwind: styles as utilities beside the classes kept for variants.
-                    if html.tailwind {
+                    let tailwind = html.tailwind && !crate::tailwind::ambiguous(&styles);
+                    if tailwind {
                         attributes.remove(crate::tailwind::MARK);
                         let tw = crate::tailwind::classes(&styles);
                         let class = [attributes.remove("class").unwrap_or_default(), tw].into_iter().filter(|c| !c.is_empty()).collect::<Vec<_>>().join(" ");
@@ -193,7 +194,7 @@ impl Document {
                         out.push('"');
                     }
                 }
-                if !html.tailwind && !styles.is_empty() {
+                if (!html.tailwind || crate::tailwind::ambiguous(&styles)) && !styles.is_empty() {
                     out.push_str(" style=\"");
                     write_escaped_declarations(&styles, out);
                     out.push('"');

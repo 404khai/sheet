@@ -110,7 +110,20 @@ fn replacing_an_icon_preserves_its_explicit_paint_and_undo() {
         let ops = crate::replace_operations(&doc, &id, lib, "star", Variant::Regular).expect("replace");
         let applied = doc.apply(&Transaction::new("Replace", ops)).expect("apply");
         assert_eq!(applied.document.element(&id).expect("same root").attributes[paint], "#ff0000");
-        assert_eq!(applied.document.apply(&applied.inverse).expect("undo").document.nodes, doc.nodes);
+        let undone = applied.document.apply(&applied.inverse).expect("undo").document;
+        assert_eq!(undone.nodes.len(), doc.nodes.len());
+        for (id, node) in doc.nodes.iter() {
+            match (node, undone.nodes.get(id).expect("same layer")) {
+                (Node::Element(before), Node::Element(after)) => {
+                    assert_eq!(before.attributes.len(), after.attributes.len());
+                    for (key, value) in before.attributes.iter() {
+                        assert_eq!(after.attributes.get(key.as_str()), Some(value));
+                    }
+                    assert_eq!(before.styles, after.styles);
+                }
+                (before, after) => assert_eq!(before, after),
+            }
+        }
         doc = applied.document;
     }
 }

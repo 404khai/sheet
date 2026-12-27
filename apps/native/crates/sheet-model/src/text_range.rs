@@ -350,7 +350,7 @@ impl TextRangePlan {
             if let Some(e) = piece.source.and_then(|s| s.wrapper) {
                 holder.clone_from(&e.id);
                 if e.styles != piece.styles {
-                    let styles = piece.styles.into_iter().filter(|(k, v)| e.styles.get(k) != Some(v)).map(|(k, v)| (k.to_string(), Some(v))).collect();
+                    let styles = piece.styles.into_iter().filter(|(k, v)| e.styles.get(k) != Some(v)).map(|(k, v)| (k, Some(v))).collect();
                     self.operations.push(Operation::NodePatch {
                         id: e.id.clone(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles },
                     });

@@ -351,7 +351,7 @@ impl Sheets {
         struct Entry {
             viewport: (u32, u32),
             order: Vec<String>,
-            sheets: HashMap<String, sheet_model::StyleSheet>,
+            sheets: BTreeMap<String, sheet_model::StyleSheet>,
             compiled: Arc<Sheets>,
         }
         thread_local! {

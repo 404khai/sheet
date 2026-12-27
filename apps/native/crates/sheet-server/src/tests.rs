@@ -2830,7 +2830,13 @@ fn browser_capture_replaces_a_frame_in_place() {
         assert_eq!(kept.parent_id.as_deref(), page.as_str());
         kept.styles.insert("width".into(), "500px".into());
         kept.styles.insert("height".into(), "300px".into());
-        assert_eq!(after.element(&frame), Some(&kept));
+        let replaced = after.element(&frame).expect("frame");
+        let by_name = |props: &sheet_model::Props| props.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(by_name(&replaced.styles), by_name(&kept.styles));
+        assert_eq!(
+            (replaced.id.clone(), replaced.parent_id.clone(), replaced.order, replaced.tag.clone(), replaced.attributes.clone()),
+            (kept.id.clone(), kept.parent_id.clone(), kept.order, kept.tag.clone(), kept.attributes.clone()),
+        );
         let old = before.descendants(&before.index(), &frame);
         let new = after.descendants(&after.index(), &frame);
         assert_eq!((old.len(), new.len()), (4, 4));

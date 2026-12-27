@@ -36,8 +36,8 @@ use sheet_model::{ApplyError, Document, Node, NodeId, Operation, PageId, Transac
 
 use sheet_render::lay_out;
 
-fn style_operation(doc: &Document, id: &str, styles: BTreeMap<String, Option<String>>) -> Option<Operation> {
-    layer_style_operation(bound_instance(doc, id), id, styles)
+fn style_operation(doc: &Document, id: &str, styles: impl Into<sheet_model::PropsPatch>) -> Option<Operation> {
+    layer_style_operation(bound_instance(doc, id), id, styles.into())
 }
 
 fn bound_instance<'a>(doc: &'a Document, id: &str) -> Option<&'a sheet_model::Instance> {
@@ -1244,7 +1244,7 @@ impl Editor {
             return;
         }
         let attributes = BTreeMap::from([(export_presets::ATTRIBUTE.to_owned(), export_presets::serialize(presets))]);
-        let op = Operation::NodePatch { id, patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } };
+        let op = Operation::NodePatch { id, patch: NodePatch::Element { tag: None, attributes, styles: Default::default() } };
         self.transact(db, Transaction::new(label, vec![op]));
     }
 
@@ -3525,7 +3525,7 @@ impl Editor {
             id: id.to_owned(), parent_id: Some(slot.to_owned()), order: self.doc.next_order(Some(slot)),
         }];
         if self.movable(id).is_some() {
-            let styles = ["position", "left", "top", "right", "bottom", "inset"].into_iter().map(|k| (k.to_owned(), None)).collect();
+            let styles: sheet_model::PropsPatch = ["position", "left", "top", "right", "bottom", "inset"].into_iter().map(|k| (k.into(), None)).collect();
             let Some(op) = style_operation(&self.doc, id, styles) else { return };
             ops.push(op);
         }
@@ -4021,7 +4021,7 @@ impl Editor {
             ops.push(Operation::InstanceSetOverride { instance_id, id, value: Override::Attributes { attributes, properties } });
         } else {
             let attributes = BTreeMap::from([(key.to_owned(), Some(value.to_owned()))]);
-            let patch = NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() };
+            let patch = NodePatch::Element { tag: None, attributes, styles: Default::default() };
             ops.push(Operation::NodePatch { id, patch });
         }
         self.transact(db, Transaction::new("Edit status bar", ops));
@@ -4363,7 +4363,7 @@ impl Editor {
                     ("right", "auto".into()), ("bottom", "auto".into()), ("margin", "0px".into()),
                     ("box-sizing", "border-box".into()), ("width", fmt_px(w)), ("height", fmt_px(h)),
                 ];
-                let styles = child.into_iter().map(|(key, value)| (key.to_owned(), Some(value))).collect();
+                let styles: sheet_model::PropsPatch = child.into_iter().map(|(key, value)| (key.into(), Some(value))).collect();
                 let Some(op) = style_operation(&self.doc, id, styles) else { return };
                 ops.push(op);
             }
@@ -4795,7 +4795,7 @@ impl Editor {
             Some(id) => {
                 let mut attributes = BTreeMap::new();
                 attributes.insert(sheet_model::PAGE_ATTRIBUTE.to_owned(), Some(name));
-                Operation::NodePatch { id: id.clone(), patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } }
+                Operation::NodePatch { id: id.clone(), patch: NodePatch::Element { tag: None, attributes, styles: Default::default() } }
             }
         };
         self.transact(db, Transaction::new("Rename page", vec![op]));

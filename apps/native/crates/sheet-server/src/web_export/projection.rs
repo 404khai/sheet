@@ -24,7 +24,7 @@ impl Subjects {
             if let Some(class) = element.attributes.get("class") {
                 subjects.classes.extend(class.split_ascii_whitespace().map(str::to_owned));
             }
-            if styling == Styling::Tailwind {
+            if styling == Styling::Tailwind && !sheet_model::tailwind::ambiguous(&element.styles) {
                 subjects.classes.extend(sheet_model::tailwind::classes(&element.styles).split_ascii_whitespace().map(str::to_owned));
             }
             for interaction in doc.interactions(&element.id) {

@@ -185,7 +185,7 @@ fn rebase(
     }
     let other = (destination != page).then(|| sheet_render::lay_out(doc, &destination, images));
     let (target_styles, target_layout) = other.as_ref().map_or((&styled, &layout), |(s, l)| (s, l));
-    let mut styles = BTreeMap::new();
+    let mut styles = sheet_model::PropsPatch::new();
     let mut origin = [0., 0.];
     let mut flow = false;
     if let Some(p) = parent {

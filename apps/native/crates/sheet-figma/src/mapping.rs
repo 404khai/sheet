@@ -1371,7 +1371,7 @@ fn tokens(doc: &Document, graph: &SceneGraph) -> (HashMap<Guid, String>, Option<
             .ordered_stylesheets()
             .last()
             .map_or(0.0, |sheet| sheet.order + 1024.0),
-        rules: HashMap::new(),
+        rules: Default::default(),
         rule_order: Vec::new(),
     };
     for (index, (selector, declarations)) in declarations.into_iter().enumerate() {
