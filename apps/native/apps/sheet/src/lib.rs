@@ -300,7 +300,7 @@ impl App {
             sheet_server::background::claim(&addr, path, presence.clone()).map_err(|e| e.to_string())
         };
         let onboarding = (!headless && (onboarding::ALWAYS || !prefs.onboarded))
-            .then(|| onboarding::Onboarding::new(prefs.agent_transport.endpoint(&server)));
+            .then(|| onboarding::Onboarding::new(prefs.agent_transport.endpoint(&server, &db)));
         let git_tour = (!headless && db.is_ok() && onboarding.is_none() && git_tour::due(&prefs)).then(git_tour::Tour::new);
         App {
             db,

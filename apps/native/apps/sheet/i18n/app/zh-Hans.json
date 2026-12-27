@@ -1744,6 +1744,7 @@
   "Keep HTTP agents and paired browsers connected. Installed releases also start at login when needed. Stdio works with this off.": "保持 HTTP 智能体和已配对浏览器的连接。安装版会在需要时随登录启动。关闭此选项也可以使用 Stdio。",
   "Check the launcher and reread agent files without starting a server.": "检查启动程序并重新读取智能体配置文件，不启动服务器。",
   "Stdio unavailable": "Stdio 不可用",
+  "Open a library saved on disk before setting up Stdio.": "请先打开保存在磁盘上的资料库，再设置 Stdio。",
   "Install the complete app in a permanent location and make sure sheet-mcp is executable beside Sheet.": "请将完整的应用安装在固定位置，并确保 Sheet 所在目录下的 sheet-mcp 可执行。",
   "Executable": "可执行文件",
   "Copy executable path": "复制可执行文件路径",

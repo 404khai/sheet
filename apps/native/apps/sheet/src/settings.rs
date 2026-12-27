@@ -45,10 +45,17 @@ impl AgentTransport {
         if id == "stdio" { Self::Stdio } else { Self::Http }
     }
 
-    pub(crate) fn endpoint(self, server: &Result<std::net::SocketAddr, String>) -> Option<Endpoint> {
+    pub(crate) fn endpoint(
+        self, server: &Result<std::net::SocketAddr, String>, db: &Result<sheet_db::Db, String>,
+    ) -> Option<Endpoint> {
         match self {
             Self::Http => server.as_ref().ok().map(|addr| Endpoint::Http(format!("http://{addr}/mcp"))),
-            Self::Stdio => Endpoint::bundled(&std::env::current_exe().ok()?),
+            Self::Stdio => {
+                // An agent may start outside Sheet's environment and working directory.
+                let path = db.as_ref().ok()?.database_path()?;
+                let custom = (path != sheet_db::profile_path()).then_some(path);
+                Endpoint::bundled(&std::env::current_exe().ok()?, custom)
+            }
         }
     }
 
@@ -300,7 +307,15 @@ impl App {
     }
 
     pub(crate) fn agent_endpoint(&self) -> Option<Endpoint> {
-        self.prefs.agent_transport.endpoint(&self.server)
+        self.prefs.agent_transport.endpoint(&self.server, &self.db)
+    }
+
+    pub(crate) fn stdio_unavailable(&self) -> &'static str {
+        if self.db.as_ref().is_ok_and(|db| db.database_path().is_some()) {
+            tr!("Install the complete app in a permanent location and make sure sheet-mcp is executable beside Sheet.")
+        } else {
+            tr!("Open a library saved on disk before setting up Stdio.")
+        }
     }
 
     fn choose_transport(&mut self, transport: AgentTransport) {
@@ -326,7 +341,7 @@ impl App {
         };
         let target = match &endpoint {
             Endpoint::Http(url) => url.as_str(),
-            Endpoint::Stdio(_) => "sheet-mcp --stdio",
+            Endpoint::Stdio { .. } => "sheet-mcp --stdio",
         };
         let line = match sheet_setup::install_agent(agent, &endpoint, &home()) {
             Ok((_, Installed::AlreadyInstalled)) => format!("{} is configured for {target}. Restart the agent if needed.", agent.label()),

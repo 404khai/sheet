@@ -18,17 +18,17 @@ use json::Json;
 pub const SERVER_NAME: &str = "sheet";
 pub const SKILL_NAME: &str = "sheet-design-guide";
 
-/// The live HTTP address or the absolute path to the bundled stdio executable.
+/// The live HTTP address or the bundled stdio executable and an optional custom library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Endpoint {
     Http(String),
-    Stdio(String),
+    Stdio { command: String, database: Option<String> },
 }
 
 impl Endpoint {
     /// Updates replace the app in place. Keep the path beside it, without resolving the
     /// launcher through a symlink, searching PATH or pinning a copy in the update cache.
-    pub fn bundled(exe: &Path) -> Option<Self> {
+    pub fn bundled(exe: &Path, database: Option<&Path>) -> Option<Self> {
         if !exe.is_absolute() || !background::stays(exe) { return None; }
         let path = exe.with_file_name(if cfg!(windows) { "sheet-mcp.exe" } else { "sheet-mcp" });
         let meta = std::fs::metadata(&path).ok()?;
@@ -36,12 +36,17 @@ impl Endpoint {
         #[cfg(unix)]
         if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 == 0 { return None; }
         let command = path.to_str().filter(|s| !s.contains(char::is_control))?;
-        Some(Self::Stdio(command.to_owned()))
+        let database = match database {
+            Some(path) if path.is_absolute() => Some(path.to_str()?.to_owned()),
+            Some(_) => return None,
+            None => None,
+        };
+        Some(Self::Stdio { command: command.to_owned(), database })
     }
 
     fn change(&self, exists: bool, was_stdio: bool, mut clear_empty: impl FnMut(&str) -> bool) -> Result<Installed, String> {
         if !exists { return Ok(Installed::Installed); }
-        if was_stdio == matches!(self, Self::Stdio(_)) { return Ok(Installed::Updated); }
+        if was_stdio == matches!(self, Self::Stdio { .. }) { return Ok(Installed::Updated); }
         // Clients can write empty defaults such as Claude's "env": {}. Drop those from the
         // proposed edit on a switch, but abandon the entire edit for any custom value.
         let incompatible: &[&str] = if was_stdio {
@@ -64,10 +69,14 @@ fn sheet_command<'a>(agent: Agent, command: &str, mut args: impl Iterator<Item =
     if !matches!(name, Some("sheet-mcp" | "sheet-mcp.exe")) || args.next() != Some(Some("--stdio")) {
         return false;
     }
-    match args.next() {
+    let mut next = args.next();
+    if agent == Agent::PrimeAgent && next == Some(Some("--client=prime-agent")) {
+        next = args.next();
+    }
+    match next {
         None => true,
-        Some(Some("--client=prime-agent")) => agent == Agent::PrimeAgent && args.next().is_none(),
-        _ => false,
+        Some(Some(arg)) => arg.strip_prefix("--database=").is_some_and(|p| Path::new(p).is_absolute()) && args.next().is_none(),
+        Some(None) => false,
     }
 }
 
@@ -144,12 +153,21 @@ impl Agent {
         }
     }
 
+    // Arguments are separate values in every client. Keep the client's own environment
+    // intact, even when it would otherwise select a different library.
+    fn stdio_args(self, database: Option<&str>) -> Vec<String> {
+        let mut args = vec!["--stdio".into()];
+        if self == Self::PrimeAgent { args.push("--client=prime-agent".into()); }
+        if let Some(path) = database { args.push(format!("--database={path}")); }
+        args
+    }
+
     /// The other two clients have dedicated TOML and JSONC writers.
     fn json_entry(self, endpoint: &Endpoint) -> (&'static str, Json) {
         let key = if matches!(self, Self::VsCode | Self::GithubCopilot) { "servers" } else { "mcpServers" };
         let mut entry = Json::Object(Vec::new());
         if matches!(self, Self::ClaudeCode | Self::VsCode | Self::GithubCopilot | Self::PrimeAgent) {
-            entry.set("type", Json::str(match endpoint { Endpoint::Http(_) => "http", Endpoint::Stdio(_) => "stdio" }));
+            entry.set("type", Json::str(match endpoint { Endpoint::Http(_) => "http", Endpoint::Stdio { .. } => "stdio" }));
         }
         // Prime Agent's client gives no name of its own, so name it on both transports.
         match endpoint {
@@ -158,11 +176,10 @@ impl Agent {
                 Self::Antigravity => entry.set("serverUrl", Json::str(url)),
                 _ => entry.set("url", Json::str(url)),
             },
-            Endpoint::Stdio(command) => {
-                let mut args = vec![Json::str("--stdio")];
-                if self == Self::PrimeAgent { args.push(Json::str("--client=prime-agent")); }
+            Endpoint::Stdio { command, database } => {
+                let args = self.stdio_args(database.as_deref());
                 entry.set("command", Json::str(command));
-                entry.set("args", Json::Array(args));
+                entry.set("args", Json::Array(args.into_iter().map(Json::String).collect()));
             }
         }
         (key, entry)
@@ -391,12 +408,14 @@ fn opencode_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String
             fields.insert("url".into(), json!(url));
             fields.insert("enabled".into(), json!(true));
         }
-        Endpoint::Stdio(command) => {
+        Endpoint::Stdio { command, database } => {
             fields.remove("url");
             // OpenCode's native local server is enabled by default.
             fields.remove("enabled");
             fields.insert("type".into(), json!("local"));
-            fields.insert("command".into(), json!([command, "--stdio"]));
+            let mut argv = vec![command.clone()];
+            argv.extend(Agent::OpenCode.stdio_args(database.as_deref()));
+            fields.insert("command".into(), json!(argv));
         }
     }
     if target.is_some() && before == fields {
@@ -487,9 +506,10 @@ fn codex_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String), 
             changed |= sheet.remove("args").is_some();
             vec![("url", Value::from(url.as_str()))]
         }
-        Endpoint::Stdio(command) => {
+        Endpoint::Stdio { command, database } => {
             changed |= sheet.remove("url").is_some();
-            vec![("command", Value::from(command.as_str())), ("args", Value::Array(Array::from_iter(["--stdio"])))]
+            let args = Agent::Codex.stdio_args(database.as_deref());
+            vec![("command", Value::from(command.as_str())), ("args", Value::Array(Array::from_iter(args)))]
         }
     };
     for (key, value) in [("enabled", true), ("disabled", false)] {

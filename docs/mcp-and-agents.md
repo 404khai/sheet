@@ -48,7 +48,9 @@ To work on demand without a login item, configure your agents for **Stdio** and 
 
 **OpenCode** can run a separate `sheet-mcp --stdio` process for every open project directory. Even with `pool: true`, [OpenCode's shared connections](https://opencode.ai/docs/mcp-servers/#shared-connections) require MCP 2026-07-28 discovery (`server/discover`). OpenCode 2.6.7 falls back to the 2025-11-25 handshake with Sheet. Choose **HTTP endpoint** to use one Sheet server process across directories.
 
-Sheet writes the absolute path to the `sheet-mcp` executable (`sheet-mcp.exe` on Windows) beside the installed app. Updates replace it in place. If you move Sheet or change the HTTP port, select the matching transport and click **Repair**. For a development build, run `cargo build -p sheet -p sheet-server` from `apps/native` to build both executables. If you use a custom library, give the agent the same [environment variables](#environment-variables) as Sheet.
+Sheet writes the absolute path to the `sheet-mcp` executable (`sheet-mcp.exe` on Windows) beside the installed app. Updates replace it in place. If you move Sheet or change the HTTP port, select the matching transport and click **Repair**. For a development build, run `cargo build -p sheet -p sheet-server` from `apps/native` to build both executables.
+
+If you open a custom library with [`SHEET_DATA_DIR` or `SHEET_SQLITE_PATH`](#environment-variables), Stdio setup appends `--database=<absolute file path>` as one argument. This takes precedence over the agent's environment and leaves its settings intact. If you move the library, open it in Sheet, click **Repair** beside the agent, and restart the agent.
 
 ### Configuration files
 

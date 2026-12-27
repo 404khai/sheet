@@ -79,6 +79,24 @@ pub const APP_NAME: &str = if cfg!(debug_assertions) { "Sheet Dev" } else { "She
 pub const DEFAULT_ADDR: &str = if cfg!(debug_assertions) { "127.0.0.1:4101" } else { "127.0.0.1:4100" };
 pub const DESIGN_URL_PREFIX: &str = if cfg!(debug_assertions) { "sheet-dev://design/" } else { "sheet://design/" };
 
+/// A library selected during setup takes precedence over the agent's own environment.
+/// If it moved, fail before opening SQLite would create an empty replacement.
+#[cfg(not(target_arch = "wasm32"))]
+fn stdio_database(flags: &[String]) -> Result<PathBuf, &'static str> {
+    let mut paths = flags.iter().filter_map(|arg| {
+        if arg == "--database" { Some("") } else { arg.strip_prefix("--database=") }
+    });
+    let Some(path) = paths.next() else { return Ok(sheet_db::default_path()) };
+    let path = Path::new(path);
+    if !path.is_absolute() || paths.next().is_some() {
+        return Err("Supply a single --database=<absolute path> or repair the agent in Sheet.");
+    }
+    if !path.is_file() {
+        return Err("The configured library is unavailable. Open it in Sheet and repair the agent in Settings → Agents.");
+    }
+    Ok(path.to_owned())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 /// The standalone server's command line, shared by `sheet-mcp` and `sheet mcp`: `--stdio`
 /// speaks MCP on stdin and stdout, otherwise Streamable HTTP on `SHEET_MCP_ADDR` (default
@@ -95,15 +113,26 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
     if flags.iter().any(|a| a == sheet_kits::engine::WORKER) {
         return sheet_kits::engine::worker();
     }
-    let path = sheet_db::default_path();
     if flags.iter().any(|a| a == "--background") {
-        return background::run(path);
+        return background::run(sheet_db::default_path());
     }
+    let stdio = flags.iter().any(|a| a == "--stdio");
+    let path = if stdio {
+        match stdio_database(&flags) {
+            Ok(path) => path,
+            Err(message) => {
+                eprintln!("[sheet-mcp] {message}");
+                return 1;
+            }
+        }
+    } else {
+        sheet_db::default_path()
+    };
     // Opening first creates the library a new installation does not have yet.
     let _projects = Db::open(&path)
         .and_then(|_| sheet_db::repository::projects::SyncWorker::start(&path))
         .inspect_err(|e| eprintln!("[sheet-mcp] project folders are not syncing ({e})"));
-    if flags.iter().any(|a| a == "--stdio") {
+    if stdio {
         eprintln!("[sheet-mcp] stdio ready, database {}", path.display());
         let client = flags.iter().find_map(|arg| arg.strip_prefix("--client="));
         return match serve_stdio_as(path, Presence::default(), std::io::stdin().lock(), std::io::stdout().lock(), client) {

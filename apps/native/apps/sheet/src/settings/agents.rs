@@ -119,12 +119,11 @@ pub(super) fn diagnostics(t: &Theme, app: &App, settings: &Settings, report: Opt
         let refresh = secondary(t, "settings/mcp/refresh", tr!("Check configuration"))
             .help(tr!("Check the launcher and reread agent files without starting a server."))
             .disabled(report.is_none()).on_press(App::check_connection);
-        let Some(Endpoint::Stdio(command)) = &settings.endpoint else {
+        let Some(Endpoint::Stdio { command, .. }) = &settings.endpoint else {
             return col().w_full().gap(6.0).pb(16.0)
                 .child(row().w_full().items_center().justify_between()
                     .child(super::heading(t, tr!("Stdio unavailable"))).child(refresh))
-                .child(label(tr!("Install the complete app in a permanent location and make sure sheet-mcp is executable beside Sheet."),
-                    ty::SM, t.destructive).wrap().w_full());
+                .child(label(app.stdio_unavailable(), ty::SM, t.destructive).wrap().w_full());
         };
         return row().w_full().items_center().gap(12.0).pb(16.0)
             .child(super::heading(t, tr!("Executable")))
@@ -252,7 +251,7 @@ mod tests {
         assert!(app.server.is_err());
         let command = "/opt/Sheet Install/bin/sheet-mcp";
         app.prefs.agent_transport = AgentTransport::Stdio;
-        let mut settings = Settings::open(Some(Endpoint::Stdio(command.into())));
+        let mut settings = Settings::open(Some(Endpoint::Stdio { command: command.into(), database: None }));
         settings.section = Section::Agents;
         let mut configured = [Configuration::Missing; Agent::ALL.len()];
         configured[0] = Configuration::OtherTransport;
@@ -271,6 +270,7 @@ mod tests {
         rt.frame(0.016);
         assert!(rt.find("settings/agent/grok-build").is_none());
         assert!(rt.find("settings/mcp/copy-path").is_none());
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Open a library saved on disk before setting up Stdio.")));
         assert!(rt.find("settings/agents/transport/http").is_some());
     }
 

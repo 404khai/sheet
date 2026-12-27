@@ -527,11 +527,11 @@ fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
                     }
                 }),
         )
-    } else if matches!(o.endpoint, Some(Endpoint::Stdio(_))) {
+    } else if matches!(o.endpoint, Some(Endpoint::Stdio { .. })) {
         grid.child(label(tr!("Each agent starts sheet-mcp --stdio on demand. No background server is needed."), ty::SM, t.muted_fg)
             .w(432.).wrap().align(rune::Align::Center))
     } else if s.prefs.agent_transport == crate::settings::AgentTransport::Stdio {
-        grid.child(label(tr!("Install the complete app in a permanent location and make sure sheet-mcp is executable beside Sheet."), ty::SM, t.destructive)
+        grid.child(label(s.stdio_unavailable(), ty::SM, t.destructive)
             .w(432.).wrap().align(rune::Align::Center))
     } else {
         grid.child(label(tr!("MCP is offline. You can connect later in Settings."), MEDIUM, t.muted_fg).mt(4.))

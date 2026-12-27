@@ -1744,6 +1744,7 @@
   "Keep HTTP agents and paired browsers connected. Installed releases also start at login when needed. Stdio works with this off.": "HTTP エージェントとペアリング済みブラウザーの接続を維持します。インストール版は必要に応じてログイン時にも起動します。オフでも Stdio は使えます。",
   "Check the launcher and reread agent files without starting a server.": "サーバーを起動せずに実行ファイルを確認し、エージェントの設定を再読み込みします。",
   "Stdio unavailable": "Stdio は利用できません",
+  "Open a library saved on disk before setting up Stdio.": "Stdio を設定する前に、ディスクに保存されたライブラリを開いてください。",
   "Install the complete app in a permanent location and make sure sheet-mcp is executable beside Sheet.": "アプリ一式を常用する場所にインストールし、Sheet と同じフォルダーで sheet-mcp を実行できることを確認してください。",
   "Executable": "実行ファイル",
   "Copy executable path": "実行ファイルのパスをコピー",

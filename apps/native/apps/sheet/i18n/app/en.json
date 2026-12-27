@@ -1744,6 +1744,7 @@
   "Keep HTTP agents and paired browsers connected. Installed releases also start at login when needed. Stdio works with this off.": "Keep HTTP agents and paired browsers connected. Installed releases also start at login when needed. Stdio works with this off.",
   "Check the launcher and reread agent files without starting a server.": "Check the launcher and reread agent files without starting a server.",
   "Stdio unavailable": "Stdio unavailable",
+  "Open a library saved on disk before setting up Stdio.": "Open a library saved on disk before setting up Stdio.",
   "Install the complete app in a permanent location and make sure sheet-mcp is executable beside Sheet.": "Install the complete app in a permanent location and make sure sheet-mcp is executable beside Sheet.",
   "Executable": "Executable",
   "Copy executable path": "Copy executable path",

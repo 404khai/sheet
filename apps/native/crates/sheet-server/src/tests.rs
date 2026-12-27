@@ -1940,6 +1940,23 @@ fn stdio_rejects_legacy_direct_mcp_names_without_mutation() {
 }
 
 #[test]
+fn stdio_uses_the_configured_library_and_rejects_stale_or_ambiguous_paths() {
+    let dir = tempfile::tempdir().expect("library");
+    let path = dir.path().join("Designs = 工作.db");
+    let flag = format!("--database={}", path.display());
+    assert_eq!(crate::stdio_database(&["--stdio".into()]).expect("default"), sheet_db::default_path());
+    assert!(crate::stdio_database(std::slice::from_ref(&flag)).is_err());
+    assert!(!path.exists());
+    sheet_db::Db::open(&path).expect("open database");
+    let args = ["--stdio".into(), "--client=prime-agent".into(), flag.clone()];
+    assert_eq!(crate::stdio_database(&args).expect("active library"), path);
+    assert!(crate::stdio_database(&[flag.clone(), flag]).is_err());
+    for invalid in ["--database", "--database=", "--database=relative.db"] {
+        assert!(crate::stdio_database(&[invalid.into()]).is_err());
+    }
+}
+
+#[test]
 fn stdio_can_identify_prime_agent_despite_a_generic_client_name() {
     let dir = tempfile::tempdir().expect("stdio database");
     let input = [

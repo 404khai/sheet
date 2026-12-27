@@ -24,24 +24,30 @@ fn launcher(home: &Path) -> PathBuf {
     path
 }
 
+fn stdio(home: &Path) -> Endpoint {
+    let exe = launcher(home).with_file_name("sheet");
+    Endpoint::bundled(&exe, None).expect("stdio launcher")
+}
+
 #[test]
 fn stdio_needs_a_usable_sibling_and_keeps_its_install_path() {
     let h = tempfile::tempdir().expect("home");
     let command = launcher(h.path());
     let exe = command.with_file_name(if cfg!(windows) { "Sheet.exe" } else { "sheet" });
-    let expected = Endpoint::Stdio(command.to_str().expect("path").to_owned());
-    assert_eq!(Endpoint::bundled(&exe), Some(expected.clone()));
-    assert_eq!(Endpoint::bundled(Path::new("sheet")), None);
+    let expected = Endpoint::Stdio { command: command.to_str().expect("path").to_owned(), database: None };
+    assert_eq!(Endpoint::bundled(&exe, None), Some(expected.clone()));
+    assert_eq!(Endpoint::bundled(&exe, Some(Path::new("relative.db"))), None);
+    assert_eq!(Endpoint::bundled(Path::new("sheet"), None), None);
     std::fs::remove_file(&command).expect("remove launcher");
-    assert_eq!(Endpoint::bundled(&exe), None);
+    assert_eq!(Endpoint::bundled(&exe, None), None);
     #[cfg(unix)]
     {
         let version = launcher(&h.path().join("v2"));
         std::os::unix::fs::symlink(&version, &command).expect("launcher link");
-        assert_eq!(Endpoint::bundled(&exe), Some(expected));
+        assert_eq!(Endpoint::bundled(&exe, None), Some(expected));
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&version, std::fs::Permissions::from_mode(0o644)).expect("disable");
-        assert_eq!(Endpoint::bundled(&exe), None);
+        assert_eq!(Endpoint::bundled(&exe, None), None);
     }
 }
 
@@ -50,7 +56,7 @@ fn every_agent_can_set_up_stdio_and_switch_both_ways() {
     use serde_json::json;
     let h = tempfile::tempdir().expect("home");
     let command = launcher(h.path()).to_str().expect("path").to_owned();
-    let stdio = Endpoint::Stdio(command.clone());
+    let stdio = Endpoint::Stdio { command: command.clone(), database: None };
     for agent in Agent::ALL {
         // VS Code can use the real APPDATA on Windows. Exercise every writer on a private path.
         let path = h.path().join(agent.id());
@@ -95,9 +101,58 @@ fn every_agent_can_set_up_stdio_and_switch_both_ways() {
 }
 
 #[test]
+fn custom_libraries_round_trip_through_every_stdio_writer() {
+    let h = tempfile::tempdir().expect("home");
+    let command = launcher(h.path());
+    let exe = command.with_file_name("sheet");
+    let path = h.path().join("Designs = 工作.db");
+    let argument = format!("--database={}", path.display());
+    let custom = Endpoint::bundled(&exe, Some(&path)).expect("custom library");
+    let default = Endpoint::bundled(&exe, None).expect("default library");
+    let moved = Endpoint::bundled(&exe, Some(&h.path().join("moved.db"))).expect("moved library");
+    for agent in Agent::ALL {
+        let config = h.path().join(agent.id());
+        let plan = |endpoint: &Endpoint| planned_config(agent, endpoint, &config).expect("plan");
+        let (status, text) = plan(&custom);
+        assert_eq!(status, Installed::Installed);
+        if agent == Agent::Codex {
+            let doc = text.parse::<toml_edit::DocumentMut>().expect("TOML");
+            let args = doc["mcp_servers"]["sheet"]["args"].as_array().expect("args");
+            assert!(args.iter().map(|arg| arg.as_str()).eq([Some("--stdio"), Some(argument.as_str())]));
+        } else {
+            let doc = jsonc_value(&text);
+            match agent {
+                Agent::OpenCode => assert_eq!(doc["mcp"]["servers"]["sheet"]["command"],
+                    serde_json::json!([command, "--stdio", argument])),
+                Agent::PrimeAgent => assert_eq!(doc["mcpServers"]["sheet"]["args"],
+                    serde_json::json!(["--stdio", "--client=prime-agent", argument])),
+                _ => {
+                    let key = if matches!(agent, Agent::VsCode | Agent::GithubCopilot) { "servers" } else { "mcpServers" };
+                    assert_eq!(doc[key]["sheet"]["args"], serde_json::json!(["--stdio", argument]));
+                }
+            }
+        }
+        write_atomic(&config, &text).expect("install");
+        assert_eq!(plan(&custom), (Installed::AlreadyInstalled, text));
+        let (status, updated) = plan(&moved);
+        assert_eq!(status, Installed::Updated);
+        assert!(updated.contains("moved.db") && !updated.contains("工作.db"));
+        write_atomic(&config, &updated).expect("repair");
+        assert_eq!(plan(&moved), (Installed::AlreadyInstalled, updated));
+        for (endpoint, change) in [(&default, Installed::Updated), (&http(), Installed::Switched)] {
+            let (status, text) = plan(endpoint);
+            assert_eq!(status, change);
+            assert!(!text.contains("--database="));
+        }
+    }
+}
+
+#[test]
 fn stdio_repairs_a_moved_install_and_preserves_local_options() {
     let h = tempfile::tempdir().expect("home");
-    let stdio = Endpoint::Stdio(launcher(h.path()).to_string_lossy().into_owned());
+    let exe = launcher(h.path()).with_file_name("sheet");
+    let stdio = Endpoint::bundled(&exe, None).expect("stdio launcher");
+    let custom = Endpoint::bundled(&exe, Some(&h.path().join("custom.db"))).expect("custom library");
     for (agent, old) in [
         (Agent::ClaudeCode, r#"{"mcpServers":{"sheet":{"command":"/old/sheet-mcp","args":["--stdio"],"env":{"X":"keep"},"disabled":true}}}"#),
         (Agent::Codex, "[mcp_servers.sheet]\ncommand = '/old/sheet-mcp' # install\nargs = ['--stdio']\nenabled = false\nenv = { X = 'keep' }\n"),
@@ -112,6 +167,9 @@ fn stdio_repairs_a_moved_install_and_preserves_local_options() {
         assert!(!current.contains("\"disabled\": true") && !current.contains("enabled = false"), "{current}");
         if agent == Agent::Codex { assert!(current.contains("# install") && current.contains("args = ['--stdio']")); }
         assert_eq!(configuration(agent, &stdio, h.path()), Configuration::Current);
+        assert_eq!(install_agent(agent, &custom, h.path()), Ok((path.clone(), Installed::Updated)));
+        let current = std::fs::read_to_string(&path).expect("custom");
+        assert!(current.contains("keep") && current.contains("custom.db"), "{current}");
         assert_eq!(configuration(agent, &http(), h.path()), Configuration::Invalid);
         assert!(install_agent(agent, &http(), h.path()).is_err());
         assert_eq!(std::fs::read_to_string(&path).expect("preserved"), current);
@@ -121,7 +179,7 @@ fn stdio_repairs_a_moved_install_and_preserves_local_options() {
 #[test]
 fn clients_can_switch_with_empty_transport_defaults() {
     let h = tempfile::tempdir().expect("home");
-    let stdio = Endpoint::Stdio(launcher(h.path()).to_string_lossy().into_owned());
+    let stdio = stdio(h.path());
     for (agent, old, target, removed) in [
         (Agent::ClaudeCode, r#"{"mcpServers":{"sheet":{"type":"stdio","command":"sheet-mcp","args":["--stdio"],"env":{}}}}"#, http(), "env"),
         (Agent::Codex, "[mcp_servers.sheet]\ncommand='sheet-mcp'\nargs=['--stdio']\nenv={}\nenv_vars=[]\n", http(), "env"),
@@ -140,11 +198,12 @@ fn clients_can_switch_with_empty_transport_defaults() {
 #[test]
 fn switching_does_not_replace_unrelated_commands_or_drop_credentials() {
     let h = tempfile::tempdir().expect("home");
-    let stdio = Endpoint::Stdio(launcher(h.path()).to_string_lossy().into_owned());
+    let stdio = stdio(h.path());
     for (agent, original) in [
         (Agent::Antigravity, r#"{"mcpServers":{"sheet":{"command":"wrapper","args":["--stdio"]}}}"#),
         (Agent::Codex, "[mcp_servers.sheet]\ncommand = 'custom'\nargs = ['--stdio']\n"),
         (Agent::Codex, "[mcp_servers.sheet]\ncommand = 'sheet-mcp'\nargs = ['--stdio', 'custom']\n"),
+        (Agent::Codex, "[mcp_servers.sheet]\ncommand = 'sheet-mcp'\nargs = ['--stdio', '--database=relative.db']\n"),
         (Agent::OpenCode, r#"{"mcp":{"servers":{"sheet":{"type":"local","command":["custom","--stdio"]}}}}"#),
         (Agent::ClaudeCode, r#"{"mcpServers":{"sheet":{"url":"old","headers":{"Authorization":"keep"}}}}"#),
         (Agent::OpenCode, r#"{"mcp":{"servers":{"sheet":{"type":"remote","url":"old","oauth":{"client_secret":"keep"}}}}}"#),
@@ -162,7 +221,7 @@ fn switching_does_not_replace_unrelated_commands_or_drop_credentials() {
 fn opencode_switches_the_existing_jsonc_entry_in_place() {
     let h = tempfile::tempdir().expect("home");
     let path = h.path().join(".config/opencode/opencode.jsonc");
-    let stdio = Endpoint::Stdio(launcher(h.path()).to_string_lossy().into_owned());
+    let stdio = stdio(h.path());
     write_atomic(&path, r#"{
   // keep this file
   "mcp": { "servers": {
@@ -186,7 +245,7 @@ fn opencode_switches_the_existing_jsonc_entry_in_place() {
         let servers = &cfg["mcp"]["servers"];
         assert_eq!(servers["sheet"]["timeout"]["startup"], 10000);
         assert_eq!(servers["other"]["command"], serde_json::json!(["custom"]));
-        if matches!(endpoint, Endpoint::Stdio(_)) { assert!(servers["sheet"].get("enabled").is_none()); }
+        if matches!(endpoint, Endpoint::Stdio { .. }) { assert!(servers["sheet"].get("enabled").is_none()); }
         assert!(!path.with_extension("json").exists());
     }
 }

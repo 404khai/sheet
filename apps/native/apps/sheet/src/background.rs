@@ -15,7 +15,7 @@ use crate::settings::{AgentTransport, home};
 fn wanted(app: &App, path: &Path) -> bool {
     app.prefs.background_agents && (background::used(path)
         || app.db.as_ref().is_ok_and(Web::needed)
-        || AgentTransport::Http.endpoint(&app.server).is_some_and(|http| configured_for_http(&http, &home())))
+        || AgentTransport::Http.endpoint(&app.server, &app.db).is_some_and(|http| configured_for_http(&http, &home())))
 }
 
 // The picker is a setup preference. There may still be HTTP clients among stdio clients.
@@ -83,7 +83,7 @@ mod tests {
     fn stdio_entries_do_not_request_an_http_server_but_mixed_setups_do() {
         let dir = tempfile::tempdir().expect("agent home");
         let http = Endpoint::Http("http://127.0.0.1:4100/mcp".into());
-        let stdio = Endpoint::Stdio("/opt/Sheet/bin/sheet-mcp".into());
+        let stdio = Endpoint::Stdio { command: "/opt/Sheet/bin/sheet-mcp".into(), database: None };
         for agent in Agent::ALL {
             install_agent(agent, &stdio, dir.path()).expect("stdio setup");
         }
