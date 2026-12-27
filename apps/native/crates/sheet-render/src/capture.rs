@@ -794,6 +794,13 @@ fn draw_pixels<S: 'static>(gpu: Option<&Arc<Gpu>>, width: u32, height: u32, rt: 
 /// which ends the process in release builds, so this reads through its own staging buffer.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn draw_gpu_pixels<S: 'static>(gpu: &Arc<Gpu>, width: u32, height: u32, rt: &mut Runtime<S>) -> Option<Vec<u8>> {
+    draw_gpu_pixels_with(gpu, width, height, rt, crate::glass::GlassCompositor::default())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn draw_gpu_pixels_with<S: 'static>(
+    gpu: &Arc<Gpu>, width: u32, height: u32, rt: &mut Runtime<S>, mut compositor: impl rune::compose::Compositor<S>,
+) -> Option<Vec<u8>> {
     // Resolve images and build the frame before reserving GPU capacity.
     rt.frame(0.0);
     let _draw = DrawSlots::acquire(width, height);
@@ -821,7 +828,7 @@ pub(super) fn draw_gpu_pixels<S: 'static>(gpu: &Arc<Gpu>, width: u32, height: u3
         renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.core_mut().images);
         renderer.set_sync_element_shaders(true);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        render(Some(&mut crate::glass::GlassCompositor::default()), rt, CompositorArgs {
+        render(Some(&mut compositor), rt, CompositorArgs {
             device: &gpu.device, queue: &gpu.queue, encoder: &mut encoder, target: &target.view,
             format: OFFSCREEN_FORMAT, size: (width, height), dt: 0., update_ms: 0., ui: &mut renderer,
         });

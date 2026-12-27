@@ -9,6 +9,7 @@ struct Params {
     // opacity, sRGB blending, slant, alpha multiplier
     flags: vec4<f32>,
     count: f32,
+    frost: f32,
     rows: array<vec4<f32>ROW_COUNT>,
 }
 @group(0) @binding(0) var<PARAM_SPACE> u: Params;
@@ -18,6 +19,11 @@ struct Params {
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     let v = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
     return vec4<f32>(v * 2.0 - vec2<f32>(1.0), 0.0, 1.0);
+}
+
+fn frost_tap(p: vec2<f32>) -> vec4<f32> {
+    let bounds = u.rows[0];
+    return textureLoad(backdrop, vec2<i32>(clamp(floor(p), bounds.xy, bounds.zw)), 0);
 }
 
 @fragment
@@ -30,6 +36,15 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (coverage <= 0.0) { discard; }
 
     let src = textureLoad(backdrop, vec2<i32>(floor(screen)), 0);
+    if (u.frost > 0.0) {
+        var sum = vec4<f32>(0.0);
+        for (var i = 1u; i <= u32(u.frost); i++) {
+            let d = u.rows[i];
+            sum += frost_tap(screen + d.xy) + frost_tap(screen - d.xy)
+                 + frost_tap(screen + d.zw) + frost_tap(screen - d.zw);
+        }
+        return mix(src, sum / (4.0 * u.frost), coverage);
+    }
     // CSS color functions work on straight sRGB, even in a linear target.
     var c = clamp(src.rgb / max(src.a, 0.000001), vec3<f32>(0.0), vec3<f32>(1.0));
     if (u.flags.y == 0.0) {

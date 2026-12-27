@@ -25,7 +25,7 @@ pub(crate) fn design(e: El, material: Material, w: f32, h: f32) -> El {
     slot(e, bevel, if material.dark { 0.1 } else { 1. }, 0.)
 }
 
-/// The blur pyramid on GPUs where Rune disables ordinary backdrop blur.
+/// The compositor selects a blur implementation for the active device.
 pub(crate) fn frost(e: El, sigma: f32) -> El {
     slot(e, 0., 1., sigma)
 }
@@ -98,6 +98,12 @@ impl<S: 'static> Compositor<S> for GlassCompositor {
     }
 
     fn render(&mut self, frame: &mut Frame<'_, S>) {
+        self.render_with_limits(frame, &frame.device.limits());
+    }
+}
+
+impl GlassCompositor {
+    pub(crate) fn render_with_limits<S: 'static>(&mut self, frame: &mut Frame<'_, S>, limits: &wgpu::Limits) {
         // All our effects use bounded copies. The empty side table lets normal frames
         // take Rune's default path without even scanning the display list.
         self.active = false;
@@ -115,11 +121,20 @@ impl<S: 'static> Compositor<S> for GlassCompositor {
         let mut at = Vec::new();
         let mut layers = Vec::new();
         let mut placements = Vec::new();
-        let lenses = rune_fx::fx_support(&device.limits()).is_ok();
-        let mut colors = self.colors.begin_frame(&device.limits());
+        let lenses = rune_fx::fx_support(limits).is_ok();
+        let mut colors = self.colors.begin_frame(limits);
         for slot in frame.rt.effect_slots().filter(|slot| slot.scale > 0.0) {
             if slot.mark == color::MARK { colors.record(&slot); continue; }
-            if !lenses || !matches!(slot.mark, DESIGN | CHROME) { continue; }
+            if !matches!(slot.mark, DESIGN | CHROME) { continue; }
+            // Rune's lens requires storage buffers and a single corner radius.
+            // The fallback samples the same backdrop with all four radii.
+            let frost = slot.mark == DESIGN && slot.data[3] == 0. && slot.data[0] > 0.;
+            let radii = slot.instance.radii;
+            if frost && (!lenses || radii != [radii[0]; 4]) {
+                colors.frost(slot.index);
+                continue;
+            }
+            if !lenses { continue; }
             let mut layer = Fx::lens(lens(&slot)).on(shape(&slot));
             layer.opacity = slot.opacity;
             at.push(slot.index);
@@ -151,8 +166,8 @@ impl<S: 'static> Compositor<S> for GlassCompositor {
         }
         frame.ui.draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site: &EffectSite<'_>| {
             let Some(backdrop) = site.backdrop else { return };
-            if site.mark == color::MARK {
-                if let EffectPhase::Draw(pass) = phase && let Some(run) = colors.get(site.index) {
+            if let Some(run) = colors.get(site.index) {
+                if let EffectPhase::Draw(pass) = phase {
                     self.colors.draw(device, queue, pass, site, backdrop, run);
                 }
                 return;

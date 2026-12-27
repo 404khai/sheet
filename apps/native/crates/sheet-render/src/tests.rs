@@ -539,12 +539,31 @@ fn design_materials_keep_an_isolated_glass_export_transparent_at_retina_scale() 
 
 #[test]
 fn design_materials_frost_on_a_gpu_with_automatic_blur_disabled() {
+    check_material_frost(false);
+}
+
+#[test]
+fn design_materials_frost_without_storage_buffers() {
+    check_material_frost(true);
+}
+
+fn check_material_frost(without_storage: bool) {
+    struct WebGlLimits;
+    impl<S: 'static> rune::compose::Compositor<S> for WebGlLimits {
+        fn animating(&self) -> bool { false }
+        fn render(&mut self, frame: &mut rune::compose::Frame<'_, S>) {
+            let limits = rune::wgpu::Limits::downlevel_webgl2_defaults();
+            assert_eq!(limits.max_storage_buffers_per_shader_stage, 0);
+            assert!(rune_fx::fx_support(&limits).is_err());
+            crate::glass::GlassCompositor::default().render_with_limits(frame, &limits);
+        }
+    }
     let gpu = match capture::gpu() {
         Ok(gpu) => gpu,
-        Err(_) if std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() => return,
+        Err(e) if std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() => return eprintln!("skipping material frost: no GPU ({e})"),
         Err(e) => panic!("gpu: {e}"),
     };
-    if rune_fx::fx_support(&gpu.device.limits()).is_err() || sheet_shaders::gpu::is_warp(&gpu) { return; }
+    if sheet_shaders::gpu::is_warp(&gpu) { return eprintln!("skipping material frost: captures on WARP use CPU painting"); }
     let draw = |filter: &str| {
         let doc = material_frame(&format!("-sheet-material:vibrancy-sidebar;backdrop-filter:blur(36px) {filter}"));
         let (styled, layout) = lay_out(&doc, &None, no_images());
@@ -555,7 +574,11 @@ fn design_materials_frost_on_a_gpu_with_automatic_blur_disabled() {
         let view = rune::el().size(w, h).child(paint.boxed(root, [x, y], &|_| None).expect("frame"));
         let mut rt = rune::Runtime::new(view, |view, _| view.clone(), (168., 112.), rune::Env::new(false, 1.));
         rt.set_blur_policy(rune::BlurPolicy::Disabled);
-        let pixels = capture::draw_gpu_pixels(&gpu, 168, 112, &mut rt).expect("GPU frost");
+        let pixels = if without_storage {
+            capture::draw_gpu_pixels_with(&gpu, 168, 112, &mut rt, WebGlLimits)
+        } else {
+            capture::draw_gpu_pixels(&gpu, 168, 112, &mut rt)
+        }.expect("GPU frost");
         image::RgbaImage::from_raw(168, 112, pixels).expect("an RGBA frame")
     };
     let pane = draw("saturate(1.8)");
@@ -575,8 +598,14 @@ fn design_materials_frost_on_a_gpu_with_automatic_blur_disabled() {
     assert!(near(pane.get_pixel(17, 17), [16, 32, 96]), "{:?}", pane.get_pixel(17, 17));
     assert!(near(pane.get_pixel(76, 50), [0, 255, 0]));
     let red = |x| pane.get_pixel(x, 36)[0];
-    assert!(red(83).abs_diff(red(84)) < 12, "the GPU should soften the seam");
+    assert!(red(83).abs_diff(red(84)) < 12, "the GPU should soften the seam: {} to {}", red(83), red(84));
     assert!(red(50) < red(118), "the panel should pick up the artwork");
+    // The identity saturation produces no color slot. Frost must still run
+    // on its own and respect different corner radii.
+    let panel = draw("saturate(1);border-radius:24px 0 0 24px");
+    assert!(panel.get_pixel(83, 36)[0].abs_diff(panel.get_pixel(84, 36)[0]) < 12);
+    assert!(near(panel.get_pixel(17, 17), [16, 32, 96]));
+    assert!(!near(panel.get_pixel(150, 17), [236, 48, 32]));
 }
 
 #[test]

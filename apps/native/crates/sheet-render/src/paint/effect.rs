@@ -16,8 +16,8 @@ pub(super) fn backdrop(mut e: El, s: &ComputedStyle, radii: &Radii, [w, h]: [f32
     if nested { e = e.corners(circular(radii)); }
     // The lens shader has a single corner radius. Other outlines still get
     // the frosted body and rim, without a second, mismatched silhouette.
-    let material = fx.material.filter(|_| plain_corners(radii, w, h).is_some_and(|r| r == [r[0]; 4]));
-    let lens = material.filter(|m| m.kind.glass());
+    let corners = plain_corners(radii, w, h);
+    let lens = fx.material.filter(|m| m.kind.glass() && corners.is_some_and(|r| r == [r[0]; 4]));
     let mut before = Vec::new();
     let layer = || el().absolute(0., 0.).size(w, h).corners(circular(radii)).opacity(s.opacity);
     let mut steps = fx.backdrop_filter.iter().copied().filter(|op| match op {
@@ -29,7 +29,7 @@ pub(super) fn backdrop(mut e: El, s: &ComputedStyle, radii: &Radii, [w, h]: [f32
     while let Some(op) = steps.next() {
         match op {
             FilterOp::Blur(v) => {
-                if !blur_allowed && material.is_some() {
+                if !blur_allowed && fx.material.is_some() && corners.is_some() {
                     before.push(crate::glass::frost(layer(), v));
                     continue;
                 }

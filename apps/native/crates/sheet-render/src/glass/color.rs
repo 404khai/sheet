@@ -1,5 +1,5 @@
-//! Color-only backdrop steps. Rune's blur pyramid has a minimum positive
-//! radius, so a filter before the first blur needs an exact texel read.
+//! Color-only backdrop steps and a uniform-buffer frost fallback. A color
+//! step before the first blur needs an exact texel read.
 
 use rune::compose::EffectSlot;
 use rune::render::EffectSite;
@@ -27,11 +27,16 @@ const HEADER: u64 = 7 * 16;
 const MATRIX: u64 = 3 * 16;
 const UNIFORM_STEPS: usize = ((16 * 1024 - HEADER) / MATRIX) as usize;
 
+pub(super) enum Filter {
+    Color(Vec<ColorMatrix>),
+    Frost,
+}
+
 #[derive(Default)]
 pub(super) struct Runs {
     limit: usize,
     pending: Vec<ColorFilter>,
-    layers: Vec<(u32, Vec<ColorMatrix>)>,
+    layers: Vec<(u32, Filter)>,
 }
 
 impl Runs {
@@ -45,30 +50,59 @@ impl Runs {
         });
         if slot.backdrop {
             let steps = crate::paint::effect::color_steps(&self.pending, self.limit);
-            self.layers.push((slot.index, steps));
+            self.layers.push((slot.index, Filter::Color(steps)));
             self.pending.clear();
         }
     }
 
+    pub fn frost(&mut self, index: u32) { self.layers.push((index, Filter::Frost)); }
+
     pub fn is_empty(&self) -> bool { self.layers.is_empty() }
 
-    pub fn get(&self, index: u32) -> Option<&[ColorMatrix]> {
+    pub fn get(&self, index: u32) -> Option<&Filter> {
         let i = self.layers.binary_search_by_key(&index, |layer| layer.0).ok()?;
         Some(&self.layers[i].1)
     }
 }
 
+// Stratify a Gaussian disk by radius. Each offset and its quarter turns
+// form a symmetric group, so even a wide blur has a fixed sampling cost.
+const FROST_GROUPS: usize = 16;
+static FROST: std::sync::LazyLock<[[f32; 4]; FROST_GROUPS]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let fraction = (i as f32 + 0.5) / FROST_GROUPS as f32;
+        let r = (-2. * (1. - fraction).ln()).sqrt();
+        let golden_angle = std::f32::consts::PI * (3. - 5_f32.sqrt());
+        let (sin, cos) = ((i as f32 + 0.5) * golden_angle).sin_cos();
+        [r * cos, r * sin, -r * sin, r * cos]
+    })
+});
+
 // As with subtree filters, only opacity changes alpha. The last column of
 // the three RGB rows holds the constant bias.
-fn params(site: &EffectSite<'_>, steps: &[ColorMatrix]) -> Vec<[[u8; 4]; 4]> {
+fn params(site: &EffectSite<'_>, filter: &Filter) -> Vec<[[u8; 4]; 4]> {
+    let (steps, frost) = match filter {
+        Filter::Color(matrices) => (matrices.as_slice(), 0.),
+        Filter::Frost => (&[][..], FROST.len() as f32),
+    };
     let alpha = steps.iter().map(|m| m.to_rows()[3][3]).product();
     let i = site.instance;
     let header = [
         i.rect, i.radii, i.clip, i.fade.map(f32::from_bits),
         [site.origin[0], site.origin[1], site.fade_stops[0], site.fade_stops[1]],
         [site.opacity, u8::from(site.srgb_blend) as f32, site.slant, alpha],
-        [steps.len() as f32, 0., 0., 0.],
+        [steps.len() as f32, frost, 0., 0.],
     ];
+    if matches!(filter, Filter::Frost) {
+        // A bounded copy only contains the scissor in window coordinates.
+        // Sampling past it could pick up a previous layer's pixels.
+        let [x, y, w, h] = site.scissor.map(|v| v as f32);
+        let [ox, oy] = site.origin.map(f32::floor);
+        let bounds = [x + ox, y + oy, x + ox + w - 1., y + oy + h - 1.];
+        let sigma = site.data[0] * site.scale;
+        let offsets = FROST.iter().map(|row| row.map(|v| v * sigma));
+        return header.into_iter().chain([bounds]).chain(offsets).map(|row| row.map(f32::to_ne_bytes)).collect();
+    }
     let rows = steps.iter().flat_map(|m| m.to_rows().into_iter().take(3)).map(|[r, g, b, _, bias]| [r, g, b, bias]);
     header.into_iter().chain(rows).map(|row| row.map(f32::to_ne_bytes)).collect()
 }
@@ -93,7 +127,7 @@ impl Colors {
     }
 
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pass: &mut wgpu::RenderPass<'_>,
-        site: &EffectSite<'_>, backdrop: &wgpu::TextureView, steps: &[ColorMatrix],
+        site: &EffectSite<'_>, backdrop: &wgpu::TextureView, filter: &Filter,
     ) {
         let k = self.pipelines.iter().position(|p| p.0 == site.format).unwrap_or_else(|| {
             let (pipeline, layout) = pipeline(device, site.format, self.storage);
@@ -101,7 +135,7 @@ impl Colors {
             self.pipelines.len() - 1
         });
         let (_, pipeline, layout) = &self.pipelines[k];
-        let data = params(site, steps);
+        let data = params(site, filter);
         let bytes = data.as_flattened().as_flattened();
         // Queue writes precede submission. Each draw in a frame needs its own
         // buffer, even when the backdrop texture can be reused.
