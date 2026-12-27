@@ -17,6 +17,12 @@ const GAP: f32 = 8.;
 const PILL: f32 = 30.;
 pub(super) const SLIDE: rune::Curve = rune::Curve::tween(0.23, rune::Easing::cubic(0.22, 0.72, 0.22, 1.));
 
+/// Focus already compensates for the sidebar offset in window coordinates.
+/// A second slide on an ancestor would move the frame twice.
+pub(super) fn canvas_slide(ed: &Editor) -> rune::Anim {
+    if ed.focus_motion.is_some() { rune::Anim::INSTANT } else { rune::Anim::new(SLIDE) }
+}
+
 pub(super) fn editor_theme(t: Theme) -> Theme {
     let background = Color::srgb(if t.dark { 0x111114 } else { 0xeeeef1 });
     Theme {
@@ -289,8 +295,8 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
 pub(super) fn workspace(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &Layout, center: El) -> El {
     let controls = window_controls(t, s, ed, cx, layout);
     let pane = el().key("canvas-island").grow(1.).min_w(0.).h_full().fill(t.canvas)
-        .animated_changes().motion(rune::Spring::NONE).frame_motion(SLIDE).paint_order(1);
-    let center = window_material::raised(t, pane, center.frame_motion(SLIDE));
+        .animated_changes().motion(rune::Spring::NONE).frame_motion(canvas_slide(ed)).paint_order(1);
+    let center = window_material::raised(t, pane, center.frame_motion(canvas_slide(ed)));
     let mut panels = row().key("editor-panels").w_full().h_full().padding(GUTTER);
     if let Some(width) = layout.layers {
         panels = panels.child(layers(t, s, ed, width, layout, super::blur_allowed(cx)))

@@ -248,29 +248,50 @@ mod tests {
     }
 
     #[test]
+    fn first_draw_keeps_the_frame_anchored_when_the_layers_panel_changes_width() {
+        let (mut rt, [toggle, ..]) = fixture();
+        crate::workflow_tests::show_layers(&mut rt);
+        rt.settle_all();
+        rt.frame(0.016);
+        click(&mut rt, &toggle);
+        let root = format!("root/{}", session(&rt).current);
+        for action in ["canvas/maximize", "prototype/stop"] {
+            rt.frame(0.4);
+            let before = rt.find(&root).expect("frame before");
+            let (x, y) = rt.find(action).expect("button");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.);
+            let after = rt.find(&root).expect("first frame");
+            assert!((before.0 - after.0).abs() <= 1., "{action}: {before:?} -> {after:?}");
+            assert!(editor(&rt).focus_motion.is_some());
+        }
+    }
+
+    #[test]
     fn focus_motion_reverses_from_the_displayed_position_and_respects_reduce_motion() {
         let (mut rt, [toggle, ..]) = fixture();
         click(&mut rt, &toggle);
-        let screen_x = |ed: &Editor| {
-            let [x, ..] = ed.displayed_rect(&toggle).unwrap();
-            ed.viewport[0] + ed.live_pan.get()[0] + x * ed.live_zoom.get()
-        };
-        let initial = screen_x(editor(&rt));
+        let frame = session(&rt).current.clone();
+        let root = format!("root/{frame}");
+        let screen_x = |rt: &Runtime<App>| rt.presented(&root).expect("presented frame").0[0];
+        let initial = screen_x(&rt);
         let camera = editor(&rt).editing_camera();
         rt.click("canvas/maximize");
         rt.frame(0.055);
-        let mid = screen_x(editor(&rt));
+        let mid = screen_x(&rt);
         let ed = editor(&rt);
-        let [x, ..] = ed.displayed_rect(&toggle).unwrap();
+        let [x, ..] = ed.displayed_rect(&frame).unwrap();
         let goal = ed.viewport[0] + ed.pan[0] + x * ed.zoom;
         assert!(initial < mid && mid < goal, "{initial} -> {mid} -> {goal}");
         assert_eq!(ed.editing_camera(), camera);
         rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
         rt.frame(0.);
-        assert!((screen_x(editor(&rt)) - mid).abs() < 1.);
+        assert!((screen_x(&rt) - mid).abs() < 1., "reversed at {mid} to {}", screen_x(&rt));
         rt.frame(0.3);
         assert!(editor(&rt).focus_motion.is_none());
-        assert_eq!(screen_x(editor(&rt)), initial);
+        assert!((screen_x(&rt) - initial).abs() < 0.1);
         rt.update(|app, tx| {
             app.editor().unwrap().agent_motion.reduced.set(true);
             app.toggle_play(tx);

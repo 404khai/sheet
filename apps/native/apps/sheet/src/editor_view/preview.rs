@@ -1,5 +1,6 @@
 //! Canvas controls stay in screen points, including on a zoomed-out board.
 use rune::{Color, Cursor, El, Transition, Tx, el};
+use sheet_model::frames::{DeviceFrame, DeviceKind};
 
 use crate::editor::Editor;
 use crate::icons::solid;
@@ -9,6 +10,28 @@ use crate::App;
 
 pub(super) const MODE_WIDTH: f32 = 134.;
 pub(super) const BUTTON: f32 = 26.;
+
+pub(super) fn outline(t: &Theme, ed: &Editor, id: &str, rect: [f32; 4], on: bool) -> El {
+    let mut corners = [0.; 4];
+    let mut bounds = rect;
+    if let Some(device) = ed.doc.nodes.get(id).and_then(DeviceFrame::of) {
+        let k = device.scale(rect[2].into(), rect[3].into()) as f32;
+        if device.is_phone() { bounds = device.bounds(rect); }
+        let pad = (rect[0] - bounds[0]) + 1.;
+        let r = device.corner_radius * k + pad;
+        corners = match device.kind {
+            DeviceKind::Duo => [8. * k + pad, r, r, 8. * k + pad],
+            DeviceKind::MacBookAir | DeviceKind::MacBookPro => [r, r, 0., 0.],
+            _ => [r; 4],
+        };
+    }
+    let [x, y, w, h] = bounds;
+    el().key(format!("live/outline/{id}")).absolute(x - 1., y - 1.)
+        .size(w + 2., h + 2.).corners(corners).continuous_corners().inert().a11y_hidden()
+        .border(1., t.selection.alpha(if on { 1. } else { 0.45 }))
+        .animated_changes().motion(rune::Spring::NONE)
+        .transition(Transition::opacity()).transition_motion(mo::FADE_IN, rune::Anim::INSTANT)
+}
 
 pub(super) fn mode_switch(t: &Theme, ed: &Editor) -> Option<El> {
     if !ed.live_canvas && !ed.has_playable_frames() { return None; }
@@ -38,7 +61,7 @@ pub(super) fn maximize(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
     let [x, y, w, h] = ed.displayed_rect(id)?.map(|v| v * ed.zoom);
     let [_, _, vw, vh] = ed.viewport;
     let [px, py] = ed.pan;
-    let outset = ed.doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of)
+    let outset = ed.doc.nodes.get(id).and_then(DeviceFrame::of)
         .map_or(0., |device| device.outsets(w.into(), h.into())[1] as f32);
     let right = (x + w + px).min(vw - 8.).max(BUTTON + 8.);
     let top = (y + py - outset - BUTTON - 6.).min(vh - BUTTON - 8.).max(8.);
@@ -49,7 +72,7 @@ pub(super) fn maximize(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
         .focusable(true).felt().cursor(Cursor::Pointer).hover_group_pointer()
         .animated_changes().motion(mo::HOVER).press_scale(mo::PRESS)
         .transition(Transition::opacity().combined(Transition::scale(0.9)).combined(Transition::offset(0., 3.)))
-        .transition_motion(mo::ENTER, mo::FADE_OUT);
+        .transition_motion(mo::ENTER, rune::Anim::INSTANT);
     let base = if t.dark { Color::WHITE } else { Color::BLACK };
     Some(crate::theme::solid(t, button.radius(8.).continuous_corners())
         .hover(t.float.mix(base, 0.045))

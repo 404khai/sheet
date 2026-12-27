@@ -49,10 +49,11 @@ impl Editor {
 
     /// The new viewport is only known at layout. Reproject the starting
     /// position into it so an open navigator never introduces a sideways jump.
-    pub(crate) fn project_focus(&self) {
+    pub(crate) fn project_focus(&self, left: f32) {
         let Some(motion) = &self.focus_motion else { return };
         let mix = |a: f32, b: f32| a + (b - a) * motion.progress;
-        self.live_pan.set([0, 1].map(|i| mix(motion.from_pan[i] - self.viewport[i], self.pan[i])));
+        self.live_pan.set([mix(motion.from_pan[0] - left, self.pan[0]),
+            mix(motion.from_pan[1] - self.viewport[1], self.pan[1])]);
         self.live_zoom.set(mix(motion.from_zoom, self.zoom));
     }
 
@@ -75,7 +76,7 @@ impl Editor {
         let fade = if motion.opening { (t / 0.55).min(1.) } else { ((t - 0.12) / 0.8).clamp(0., 1.) };
         let dest = if motion.opening { 0. } else { 1. };
         motion.neighbours.set(motion.from_alpha + (dest - motion.from_alpha) * Easing::EASE_IN_OUT.eval(fade));
-        self.project_focus();
+        self.project_focus(self.viewport[0]);
         tx.wake_after(Duration::ZERO);
         false
     }

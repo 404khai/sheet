@@ -1040,13 +1040,16 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     s.view_theme.set(*t);
     let playing = ed.presenting();
     let layout = sidebars::Layout::new(cx.window_width(), &s.prefs, ed);
+    // The device is drawn once before on_layout reports the new canvas origin.
+    // Project that very first sample into the new column as well.
+    ed.project_focus(GUTTER + layout.layers.map_or(0., |w| w + GUTTER));
     let agents = crate::agent_motion::badges_width(ed);
     let stack_zoom = !cfg!(target_os = "macos") && layout.canvas < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER + agents);
     let zoom_controls = || row().gap(8.).items_center()
         .children(crate::agent_motion::badges(t, ed, layout.canvas - 150.)).child(zoom_pill(t, ed, &s.prefs.shortcuts));
     let surface = el().key("canvas-surface").w_full().h_full();
     #[cfg(target_os = "macos")]
-    let surface = surface.frame_motion(macos::SLIDE);
+    let surface = surface.frame_motion(macos::canvas_slide(ed));
     let zoom_held = s.zoom_key.is_some();
     let zoom_out = s.zoom_alt;
     let surface = if matches!(ed.gesture, Gesture::Resizing { .. }) {
@@ -1572,11 +1575,8 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     if ed.live_canvas {
         let current = ed.prototype.as_ref().map(|p| &p.current);
         for id in ed.hovered.as_ref().filter(|id| Some(*id) != current).into_iter().chain(current) {
-            let Some([x, y, w, h]) = rect_of(id) else { continue };
-            let on = current == Some(id);
-            layer = layer.child(el().key(format!("live/outline/{id}")).absolute(x - 1., y - 1.)
-                .size(w + 2., h + 2.).inert().a11y_hidden()
-                .border(1., t.selection.alpha(if on { 1. } else { 0.55 })));
+            let Some(rect) = rect_of(id) else { continue };
+            layer = layer.child(preview::outline(t, ed, id, rect, current == Some(id)));
         }
         return layer.children(current.and_then(|id| preview::maximize(t, ed, id)));
     }
@@ -2349,7 +2349,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                 if e.presenting() && resized {
                     e.fit_prototype();
                 } else if e.focus_motion.is_some() {
-                    e.project_focus();
+                    e.project_focus(r[0]);
                 } else if !e.fitted && !e.presenting() {
                     e.fit_or_restore();
                 } else if resized && let Some([x, y]) = comment {
@@ -2463,7 +2463,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
         .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
         .on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| s.canvas_drag(d, tx));
     #[cfg(target_os = "macos")]
-    let surface = surface.frame_motion(macos::SLIDE).children(macos::dots(t, ed));
+    let surface = surface.frame_motion(macos::canvas_slide(ed)).children(macos::dots(t, ed));
     #[cfg(target_os = "macos")]
     let world = world.instant_changes();
     // Resizing already retains the canvas. Keep the same element path so

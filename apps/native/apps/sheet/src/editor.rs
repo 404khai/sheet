@@ -1970,7 +1970,7 @@ impl Editor {
             self.dot_offset.set(pan.map(|v| v.rem_euclid(pitch)));
         }
         self.live_zoom.set(self.zoom);
-        self.project_focus();
+        self.project_focus(self.viewport[0]);
         // Shaders follow the camera: sharper when zoomed in, still once off screen.
         self.sync_shaders();
     }
