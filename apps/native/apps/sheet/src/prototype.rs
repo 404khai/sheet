@@ -1,5 +1,6 @@
 //! Live canvas playback. Session state and sampled styles never reach the transaction log.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,6 +50,8 @@ pub(crate) struct Prototype {
     page_changed: bool,
     /// What the session changed since the last refresh, in any frame.
     changed: HashSet<NodeId>,
+    /// Which other frames respond to input, given what the session changed in them.
+    playable: RefCell<HashMap<NodeId, bool>>,
     inputs: LiveInputs,
     sampled_at: f64,
     declarations: Declarations,
@@ -204,6 +207,7 @@ impl Prototype {
             local: false,
             page_changed: false,
             changed: HashSet::new(),
+            playable: Default::default(),
             inputs: LiveInputs::new(),
             sampled_at: 0.,
             declarations: HashMap::new(),
@@ -242,6 +246,7 @@ impl Prototype {
     fn reset_frame(&mut self, doc: &Document, clock: f64) {
         for id in std::mem::take(&mut self.leaving).into_keys() { self.set(id, "hidden", Some(String::new())); }
         self.scenes = Default::default();
+        self.playable.get_mut().clear();
         self.hovered = None;
         self.focused = None;
         self.active = None;
@@ -430,6 +435,9 @@ impl Prototype {
             return self.refresh(ed, clock);
         }
         self.basis = Some((Arc::new(doc), Arc::new(styled), Arc::new(layout)));
+        if !self.changed.is_empty() || self.revision != ed.revision() || self.canvas_version != ed.version {
+            self.playable.get_mut().clear();
+        }
         self.changed.clear();
         self.clamp_scroll();
         self.revision = ed.revision();
@@ -594,8 +602,14 @@ impl Prototype {
                     );
                 }
             }
+            // An animation can shorten the content for a moment. Draw within its limit,
+            // but keep the stored offset for when it grows back.
+            let shown = self.scroll.iter().filter_map(|(id, offset)| {
+                let limit = targets::scroll_limit(&render.2, *render.2.by_node.get(id)?);
+                Some((id.clone(), std::array::from_fn(|axis| offset[axis].clamp(0., limit[axis]))))
+            }).collect();
             let lay = Arc::make_mut(&mut render.2);
-            offset(lay, &render.1, &self.scroll, 0, [0.0, 0.0]);
+            offset(lay, &render.1, &shown, 0, [0.0, 0.0]);
             lay.recompute_bounds(&render.1);
         }
         self.scenes.sync(&render, &self.current, &self.scene_ids, clock, &ed.images);
@@ -1023,7 +1037,13 @@ impl Editor {
                     }
                     play.set(target, "class", Some(names.join(" ")));
                 }
-                Action::SetVariableMode { mode } => play.mode = Some(mode),
+                Action::SetVariableMode { mode } => {
+                    play.mode = Some(mode);
+                    // On an added page the mode is the page's, so it restyles every frame there.
+                    if let Some(page) = self.doc.nodes.get(&play.current).and_then(Node::parent_id) {
+                        play.changed.insert(page.to_owned());
+                    }
+                }
                 Action::PlayAnimation { target, name } => {
                     play.declarations.remove(&target);
                     play.changed.insert(target.clone());

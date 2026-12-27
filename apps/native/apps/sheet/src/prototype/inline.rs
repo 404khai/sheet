@@ -9,7 +9,7 @@ use crate::editor::{Gesture, Tool};
 
 impl Editor {
     pub(crate) fn playable_root(&self, frame: &str) -> bool {
-        self.can_play_live(frame, frame)
+        self.responds_live(frame)
     }
 
     pub(crate) fn presenting(&self) -> bool {
@@ -52,7 +52,7 @@ impl Editor {
         }?;
         let frame = frame_for(&self.doc, &hit)?;
         (self.prototype.as_ref().is_some_and(|p| p.current == frame)
-            || self.can_play_live(&frame, &frame)).then_some(frame)
+            || self.responds_live(&frame)).then_some(frame)
     }
 
     pub(crate) fn activate_inline(&mut self, frame: NodeId, tx: &mut Tx) {

@@ -433,3 +433,106 @@ fn frame_and_tab_shortcuts_work_in_live_mode_unless_a_field_has_focus() {
     press(&mut rt, Key::Tab, rune::Mods { ctrl: true, ..none });
     assert_eq!(editor(&rt).design.id, second);
 }
+
+#[test]
+fn an_animation_that_shortens_a_list_moves_its_content_but_keeps_the_scroll_position() {
+    let (mut rt, [frame, list]) = control_scene("<div style='overflow-y:scroll;width:240px;height:120px'>
+        <style>@keyframes shrink{from{height:480px}to{height:100px}}</style>
+        <div style='height:480px;animation:shrink 10s linear infinite'>Entries</div></div>", (760., 460.));
+    rt.update(|app, tx| app.with_editor(|ed, db| ed.enter_live_canvas(db, tx)));
+    rt.update(|app, tx| app.with_editor(|ed, _| ed.activate_inline(frame.clone(), tx)));
+    rt.frame(0.016);
+    let (x, y) = point(&rt, &list);
+    rt.wheel_event(WheelEvent::new(0., -520.).at(x, y));
+    rt.frame(0.016);
+    assert_eq!(session(&rt).scroll[&list][1], 360.);
+    for _ in 0..5 { rt.frame(1.); }
+    let play = session(&rt);
+    let (_, _, layout) = play.render.as_ref().unwrap();
+    let list_box = &layout.boxes[layout.by_node[&list]];
+    let entries = layout.boxes[*list_box.children.last().unwrap()].rect;
+    let list_rect = list_box.rect;
+    assert!(entries[3] < 400. && entries[3] > 120., "halfway: {entries:?}");
+    let gap = (entries[1] + entries[3]) - (list_rect[1] + list_rect[3]);
+    assert!(gap.abs() < 1., "the end of the content meets the end of the list, not {gap}");
+    assert_eq!(play.scroll[&list][1], 360.);
+}
+
+/// Two frames on an added page. Clicking the button in the first runs `action`.
+fn linked_frames(second: &str, action: impl FnOnce(&str) -> sheet_model::interactions::Action) -> (Runtime<App>, String, [String; 2]) {
+    use sheet_model::{Operation, Transaction, interactions::{Interaction, Trigger}};
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let mut button = String::new();
+    let mut other = Vec::new();
+    app.with_editor(|ed, db| {
+        ed.add_page(db);
+        for html in ["<button style='position:absolute;left:40px;top:80px;width:120px;height:40px'>Go</button>", second] {
+            ed.add_frame(db, 320., 460., "Frame");
+            let frame = ed.selected.clone().expect("frame");
+            assert!(ed.paste_html(db, html));
+            let layer = ed.index.children(&frame)[0].clone();
+            if button.is_empty() { button = layer; } else { other = vec![frame, layer]; }
+        }
+        ed.transact(db, Transaction::new("Link", vec![Operation::InteractionSet { id: button.clone(), interactions: vec![
+            Interaction { id: "go".into(), trigger: Trigger::Click, action: action(&other[0]) },
+        ] }]));
+        ed.select(None);
+    });
+    let mut rt = Runtime::new(app, crate::view, (1540., 960.), rune::Env::default());
+    rt.on_key = Some(crate::on_key);
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    rt.update(|app, tx| app.with_editor(|ed, db| ed.enter_live_canvas(db, tx)));
+    rt.frame(0.016);
+    (rt, button, other.try_into().expect("second frame"))
+}
+
+#[test]
+fn a_mode_action_restyles_the_other_frames_on_its_page() {
+    let (mut rt, button, [_, tile]) = linked_frames(
+        "<style>[data-theme='night'] .tile{opacity:.4}</style><div class='tile' style='height:80px'>Tile</div>",
+        |_| sheet_model::interactions::Action::SetVariableMode { mode: "night".into() });
+    let (x, y) = point(&rt, &button);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(0.016);
+    let drawn = editor(&rt).canvas_gen;
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    let (_, styled, _) = session(&rt).render.as_ref().unwrap();
+    assert_eq!(styled.nodes[styled.by_id[&tile]].style.opacity, 0.4);
+    assert_ne!(editor(&rt).canvas_gen, drawn);
+}
+
+#[test]
+fn a_frame_enabled_by_an_action_can_be_used() {
+    let (mut rt, button, [frame, toggle]) = linked_frames(
+        "<input type='checkbox' style='position:absolute;left:45px;top:80px;width:50px;height:50px'>",
+        |frame| sheet_model::interactions::Action::SetAttribute { target: frame.into(), name: "disabled".into(), value: None });
+    rt.state.with_editor(|ed, db| {
+        ed.transact(db, sheet_model::Transaction::new("Disable", vec![sheet_model::Operation::NodePatch {
+            id: frame.clone(),
+            patch: sheet_model::ops::NodePatch::Element { tag: None, attributes: [("disabled".into(), Some(String::new()))].into(), styles: Default::default() },
+        }]));
+    });
+    rt.frame(0.016);
+    assert!(!editor(&rt).playable_root(&frame));
+    click(&mut rt, &toggle);
+    assert!(editor(&rt).prototype.is_none(), "it is disabled until the action runs");
+    click(&mut rt, &button);
+    assert!(editor(&rt).playable_root(&frame));
+    click(&mut rt, &toggle);
+    assert_eq!(session(&rt).current, frame);
+    assert!(session(&rt).render.as_ref().unwrap().0.element(&toggle).unwrap().attributes.contains_key("checked"));
+}
+
+#[test]
+fn a_tall_phone_without_controls_only_plays_maximized() {
+    for (height, content, live) in [(2000., 2000, false), (500., 600, true)] {
+        let (rt, [frame, _]) = control_scene(&format!("<div style='height:{content}px;flex-shrink:0'>Story</div>"), (402., height));
+        let ed = editor(&rt);
+        assert_eq!(ed.has_playable_frames(), live, "{height}");
+        assert!(ed.can_play(&frame, &frame), "{height}");
+    }
+}
