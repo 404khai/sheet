@@ -614,6 +614,39 @@ pub(crate) fn needs_marker(selector: &str, markers: &HashSet<&str>) -> bool {
     })
 }
 
+/// `selector` with each run of white space as one space, except where the space counts: in quotes
+/// and right after an escape such as `\31 `, which it ends.
+fn single_spaced(selector: &str) -> String {
+    let mut out = String::with_capacity(selector.len());
+    let mut quote = None::<char>;
+    let mut chars = selector.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.push(c);
+            let Some(next) = chars.next() else { break };
+            out.push(next);
+            if next.is_ascii_hexdigit() {
+                for _ in 0..5 {
+                    let Some(digit) = chars.next_if(char::is_ascii_hexdigit) else { break };
+                    out.push(digit);
+                }
+                if chars.next_if(|c| c.is_whitespace()).is_some() { out.push(' '); }
+            }
+        } else if quote.is_none() && c.is_whitespace() {
+            while chars.next_if(|c| c.is_whitespace()).is_some() {}
+            out.push(' ');
+        } else {
+            match quote {
+                Some(q) if c == q => quote = None,
+                None if matches!(c, '"' | '\'') => quote = Some(c),
+                _ => {}
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn strip_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
@@ -679,7 +712,7 @@ fn rules_in(s: &str, conditions: &[Condition], out: &mut Vec<(String, crate::Pro
         }
         let decls = parse_declarations(body);
         if !decls.is_empty() {
-            out.push((prelude.split_whitespace().collect::<Vec<_>>().join(" "), decls, conditions.to_vec()));
+            out.push((single_spaced(prelude), decls, conditions.to_vec()));
         }
     }
 }
