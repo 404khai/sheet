@@ -1603,7 +1603,7 @@ pub(crate) fn play_bar(t: &crate::theme::Theme, ed: &Editor) -> rune::El {
     // The glass sits under each button (first child), so the button is its child.
     let glass_button = |b: El| chrome_glass(t, el().size(32.0, 32.0).radius(10.0).continuous_corners(), 10.0).child(b.size(32.0, 32.0).radius(10.0).continuous_corners());
     let exit = enter(glass_button(
-        icon_button(t, "prototype/stop", "close", tr!("Return to canvas · Esc"))
+        icon_button(t, "prototype/stop", "arrows-collapse", tr!("Return to canvas · Esc"))
             .label(tr!("Return to canvas"))
             .on_press(App::toggle_play),
     ));

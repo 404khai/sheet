@@ -1,15 +1,14 @@
 //! Canvas controls stay in screen points, including on a zoomed-out board.
-use rune::{Color, Cursor, El, Icon, Transition, Tx, el};
+use rune::{Color, Cursor, El, Transition, Tx, el};
 
 use crate::editor::Editor;
+use crate::icons::solid;
 use crate::theme::{Theme, mo};
 use crate::widgets::{Felt, Seg, segmented_commit};
 use crate::App;
 
 pub(super) const MODE_WIDTH: f32 = 134.;
 pub(super) const BUTTON: f32 = 26.;
-
-static EXPAND: Icon = Icon::svg("canvas/expand", r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8.8 2.5h4.7v4.7m0-4.7-4.7 4.7M7.2 13.5H2.5V8.8m0 4.7 4.7-4.7"/></svg>"#);
 
 pub(super) fn mode_switch(t: &Theme, ed: &Editor) -> Option<El> {
     if !ed.live_canvas && !ed.has_playable_frames() { return None; }
@@ -54,6 +53,6 @@ pub(super) fn maximize(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
     let base = if t.dark { Color::WHITE } else { Color::BLACK };
     Some(crate::theme::solid(t, button.radius(8.).continuous_corners())
         .hover(t.float.mix(base, 0.045))
-        .child(rune::icon(&EXPAND, 14.).color(if active { t.ink } else { t.muted_fg }).group_color(t.ink))
+        .child(rune::icon(&solid::ARROWS_EXPAND, 15.).color(if active { t.ink } else { t.muted_fg }).group_color(t.ink))
         .on_press(|s: &mut App, tx: &mut Tx| s.toggle_play(tx)))
 }
