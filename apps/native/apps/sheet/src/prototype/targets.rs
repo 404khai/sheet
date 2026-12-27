@@ -10,7 +10,22 @@ use super::{Device, Editor, Playback, Prototype, focusable, frame_for, parent_ch
 pub(crate) struct Targets {
     version: u64,
     playable: HashMap<NodeId, bool>,
+    any: Option<bool>,
+    dynamic_css: bool,
     devices: Option<Vec<(Device, NodeId)>>,
+}
+
+impl Targets {
+    fn sync(&mut self, ed: &Editor) {
+        if self.version == ed.version { return; }
+        // Most design files contain CSS, but no dynamic selectors or keyframes.
+        // Avoid a live cascade for every static frame when opening such a page.
+        let dynamic_css = ed.doc.stylesheets.values().flat_map(|s| s.rules.values()).any(|rule| {
+            rule.selector.contains(':')
+                || rule.conditions.iter().any(|c| matches!(c, sheet_model::Condition::Keyframes { .. }))
+        });
+        *self = Self { version: ed.version, dynamic_css, ..Default::default() };
+    }
 }
 
 pub(super) fn text_field(e: &ElementNode) -> bool {
@@ -44,6 +59,17 @@ pub(super) fn content_extent(layout: &sheet_layout::Layout, index: usize) -> [f3
 }
 
 impl Editor {
+    /// The mode switch belongs to the page, even with nothing selected.
+    pub(crate) fn has_playable_frames(&self) -> bool {
+        let mut cache = self.play_targets.borrow_mut();
+        cache.sync(self);
+        if let Some(any) = cache.any { return any; }
+        drop(cache);
+        let any = self.page_frames().iter().any(|id| self.can_play(id, id));
+        self.play_targets.borrow_mut().any = Some(any);
+        any
+    }
+
     pub(crate) fn play_frame(&self) -> Option<NodeId> {
         if !self.additional_selection.is_empty() || !self.gesture.is_idle() || self.scrub.is_some() {
             return None;
@@ -56,20 +82,18 @@ impl Editor {
         self.can_play(selected, &frame).then_some(frame)
     }
 
-    fn can_play(&self, selected: &str, frame: &str) -> bool {
+    pub(super) fn can_play(&self, selected: &str, frame: &str) -> bool {
         let mut cache = self.play_targets.borrow_mut();
-        if cache.version != self.version {
-            *cache = Targets { version: self.version, ..Default::default() };
-        }
+        cache.sync(self);
         if let Some(&value) = cache.playable.get(selected) {
             return value;
         }
-        let value = self.playable_selection(selected, frame);
+        let value = self.playable_selection(selected, frame, cache.dynamic_css);
         cache.playable.insert(selected.to_owned(), value);
         value
     }
 
-    fn playable_selection(&self, selected: &str, frame: &str) -> bool {
+    fn playable_selection(&self, selected: &str, frame: &str, dynamic_css: bool) -> bool {
         let Some(&root) = self.layout.by_node.get(frame) else { return false };
         let [_, _, w, h] = self.layout.boxes[root].rect;
         if !(w > 0. && h > 0.) {
@@ -113,19 +137,24 @@ impl Editor {
         })) {
             return true;
         }
-        if self.doc.stylesheets.is_empty() {
+        if !dynamic_css {
             return false;
         }
         let play = Prototype::new(self, frame.to_owned());
-        let doc = play.runtime_doc(self);
-        let roots = doc.visible_roots(&self.page);
+        let runtime = play.phone_viewport(self).map(|_| play.runtime_doc(self));
+        let doc = runtime.as_ref().unwrap_or(&self.doc);
         let env = sheet_css::Env { viewport: play.viewport(self) };
+        let roots = if self.page.is_none() && !sheet_css::cascade::Sheets::compile_cached(doc, env.viewport).uses_siblings() {
+            vec![frame.to_owned()]
+        } else {
+            doc.visible_roots(&self.page)
+        };
         let sizes = sheet_render::container_sizes(&self.styled, &self.layout);
-        let ids = tree_ids(&doc, frame).into_iter().collect();
-        let rest = sheet_css::StyledTree::live_styles(&doc, &roots, env, &sizes, DynamicState::default(), &ids);
+        let ids = tree_ids(doc, frame).into_iter().collect();
+        let rest = sheet_css::StyledTree::live_styles(doc, &roots, env, &sizes, DynamicState::default(), &ids);
         let animated = |id: &str, values: &BTreeMap<String, String>| {
             values.keys().any(|k| k.starts_with("animation"))
-                && Playback::new_in(&doc, id, values.clone(), values.clone(), 0., env.viewport).is_ok()
+                && Playback::new_in(doc, id, values.clone(), values.clone(), 0., env.viewport).is_ok()
         };
         if scope.iter().any(|&id| rest.declarations.get(id).is_some_and(|values| animated(id, values))) {
             return true;
@@ -134,9 +163,9 @@ impl Editor {
             let source = if source.is_empty() { frame } else { source.as_str() };
             if !scope.contains(source) { continue; }
             let focus_in = || {
-                if focusable(&doc, source) { return Some(source); }
+                if focusable(doc, source) { return Some(source); }
                 scope.iter().copied().find(|&id| {
-                    focusable(&doc, id) && !parent_chain(&doc, Some(id), source).is_empty()
+                    focusable(doc, id) && !parent_chain(doc, Some(id), source).is_empty()
                 })
             };
             for (input, subjects) in inputs {
@@ -149,14 +178,14 @@ impl Editor {
                         if state.focus.is_none() { continue; }
                     }
                     LiveInput::Focus | LiveInput::FocusVisible => {
-                        if !focusable(&doc, source) { continue; }
+                        if !focusable(doc, source) { continue; }
                         state.focus = Some(source);
                         state.focus_visible = *input == LiveInput::FocusVisible;
                     }
                 }
-                let targets = subjects.iter().flat_map(|id| tree_ids(&doc, if id.is_empty() { frame } else { id })).collect();
+                let targets = subjects.iter().flat_map(|id| tree_ids(doc, if id.is_empty() { frame } else { id })).collect();
                 let responds = |state| {
-                    let changed = sheet_css::StyledTree::live_styles(&doc, &roots, env, &sizes, state, &targets);
+                    let changed = sheet_css::StyledTree::live_styles(doc, &roots, env, &sizes, state, &targets);
                     targets.iter().any(|id| {
                         let (Some(&i), Some(&j)) = (rest.tree.by_id.get(id), changed.tree.by_id.get(id)) else { return false };
                         rest.tree.nodes[i].style != changed.tree.nodes[j].style
@@ -182,15 +211,11 @@ impl Editor {
             return devices.clone();
         }
         drop(cache);
-        let roots = match &self.page {
-            Some(page) => self.index.children(page).to_vec(),
-            None => self.doc.visible_roots(&None),
-        };
         let mut found = Vec::new();
-        for id in roots {
-            let Some(device) = self.screen_device(&id) else { continue };
-            if !found.iter().any(|(d, _)| *d == device) && self.can_play(&id, &id) {
-                found.push((device, id));
+        for id in &self.page_frames() {
+            let Some(device) = self.screen_device(id) else { continue };
+            if !found.iter().any(|(d, _)| *d == device) && self.can_play(id, id) {
+                found.push((device, id.clone()));
             }
         }
         found.sort_by_key(|(device, _)| *device);

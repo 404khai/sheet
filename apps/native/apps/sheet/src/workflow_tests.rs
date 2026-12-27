@@ -621,6 +621,34 @@ fn a_wal_change_wakes_a_quiet_window_and_survives_the_refresh_throttle() {
 }
 
 #[test]
+fn live_canvas_detects_interactions_on_the_current_page_without_a_selection() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(!ed.has_playable_frames());
+        ed.add_frame(db, 900., 500., "Static");
+        assert!(ed.paste_html(db, "<style>.other:hover{opacity:.5}</style><input disabled><div inert><input></div>"));
+        ed.select(None);
+        assert!(!ed.has_playable_frames());
+        ed.add_frame(db, 900., 500., "Interactive");
+        assert!(ed.paste_html(db, "<div class='other' style='height:80px'>Hover</div>"));
+        ed.select(None);
+        assert!(ed.has_playable_frames());
+        assert!(ed.play_frame().is_none(), "page eligibility must not invent a selection");
+        ed.add_page(db);
+        assert!(!ed.has_playable_frames(), "the previous page's frames are not visible");
+        ed.add_frame(db, 900., 500., "Settings");
+        assert!(ed.paste_html(db, "<input type='checkbox'>"));
+        ed.select(None);
+        assert!(ed.has_playable_frames());
+        ed.undo(db);
+        assert!(!ed.has_playable_frames(), "removing the only control invalidates eligibility");
+        ed.switch_page(None);
+        assert!(ed.has_playable_frames());
+    });
+}
+
+#[test]
 fn play_follows_one_live_selection_and_exits_without_a_selection() {
     let mut app = App::init_at(":memory:".into(), true);
     app.create();
