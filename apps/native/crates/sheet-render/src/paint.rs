@@ -1962,6 +1962,8 @@ impl Paint<'_> {
         let border = (!b.anonymous).then(|| {
             sides.iter().find(|side| side.used_width() > 0.0 && side.color.is_visible()).map(|side| (widths, color(side.color)))
         }).flatten();
+        // A line that goes all around is drawn solid here, dashed or not, so only seams take it apart.
+        let split = border.is_some() && effect::seams(&sides);
         let has_image = matches!(b.content, Content::Image { .. });
         let has_svg = matches!(b.content, Content::Svg);
         let has_bg_layers = !b.anonymous && has_layers(s, b.padding);
@@ -2015,7 +2017,7 @@ impl Paint<'_> {
         } else {
             let fx = s.effects.as_deref();
             let shell = Shell {
-                radii, fill, border: border.map(|(widths, ink)| (widths, ink, None)), sides: false,
+                radii, fill, border: border.filter(|_| !split).map(|(widths, ink)| (widths, ink, None)), sides: split,
                 shadows: fx.filter(|_| depth == 0 && lod > 0.15).map_or(Vec::new(), |fx| record::shadows(s, fx)),
                 layers: self.layers(fx.filter(|_| has_bg_layers).map_or(Vec::new(), |fx| background_layers(s, w, h, b.padding, fx)), s, w, h, b.padding, &radii),
                 clips: clips && holds, soft: false,

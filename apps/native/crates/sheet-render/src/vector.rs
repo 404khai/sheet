@@ -483,7 +483,7 @@ impl Writer<'_> {
         // sides of their own colors: to the outer edge, or almost to a round one.
         let widths = border_widths(s);
         let hides = widths.iter().any(|w| *w > 0.0) && border_hides(s);
-        let half = match border::seams(&ink::sides(s)) {
+        let half = match effect::seams(&ink::sides(s)) {
             _ if !hides => [0.0; 4],
             true if *radii == [[0.0; 2]; 4] => [0.0; 4],
             true => widths.map(|w| (w / 2.0).min(1.0)),

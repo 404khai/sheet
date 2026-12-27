@@ -163,15 +163,21 @@ pub(super) fn dash(border: &Border) -> Option<[f32; 2]> {
     dash_lengths(border.width, border.style)
 }
 
+/// Whether sides of different colors or styles meet at a corner. A clear side counts too: it keeps
+/// its half of the corner, and no other side may fill its place.
+pub(crate) fn seams(sides: &[Border; 4]) -> bool {
+    let mut drawn = sides.iter().filter(|side| side.used_width() > 0.0);
+    drawn.next().is_some_and(|first| drawn.any(|side| side.color != first.color || side.style != first.style))
+}
+
 /// Whether the sides need drawing one by one: colors or styles differ, a line is doubled, or it is
 /// dashed around square corners. Browsers start the dashes of each such side at its corner, where
 /// Rune goes around the whole box, as they do too once a corner is round.
 pub(super) fn split_border(sides: &[Border; 4], radii: &Radii) -> bool {
-    let mut seen = sides.iter().filter(|side| side.used_width() > 0.0 && side.color.is_visible());
-    let Some(first) = seen.next() else { return false };
+    let Some(first) = sides.iter().find(|side| side.used_width() > 0.0 && side.color.is_visible()) else { return false };
     let uneven = sides.iter().any(|side| side.used_width() != first.used_width());
     first.style == BorderStyle::Double || dash(first).is_some() && (uneven || *radii == [[0.0; 2]; 4])
-        || seen.any(|side| side.color != first.color || side.style != first.style)
+        || seams(sides)
 }
 
 /// A border whose sides differ, over a `w`×`h` box.

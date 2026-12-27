@@ -232,8 +232,13 @@ mod borders {
             .like("the canvas rounds the inside of an uneven border with circles",
                 div("40px", "100px", "120px", "60px", "overflow:hidden", &div("0", "-60px", "120px", "120px", "border-radius:20px;background:#c81450", ""))
                     + &div("40px", "40px", "120px", "114px", "border-radius:20px 20px 20px 20px/20px 20px 14px 14px;background:#f0c020", "")).limit(TWICE, 0.25);
-        triangle: case(div("40px", "40px", "0", "0", "border-left:50px solid transparent;border-right:50px solid transparent;border-bottom:80px solid #c81450", ""))
-            .like("the canvas draws the sides that are transparent", div("40px", "40px", "100px", "80px", "background:#c81450;clip-path:polygon(50% 0,100% 100%,0 100%)", ""));
+        triangle: case(div("40px", "40px", "0", "0", "border-left:50px solid transparent;border-right:50px solid transparent;border-bottom:80px solid #c81450", "")).curved();
+        triangle_with_four_sides: case(div("40px", "40px", "0", "0", "border:50px solid transparent;border-bottom-color:#c81450", "")).curved();
+        tab_underline: framed("border:8px solid transparent;border-bottom-color:#c81450;background:#f0c020").curved();
+        spinner: framed("border:12px solid transparent;border-top-color:#c81450;border-radius:60px").limit("the canvas draws the round sides of such a border with few points", 0.5);
+        spinner_on_a_faint_ring: framed("border:12px solid rgba(20,80,200,.2);border-top-color:#c81450;border-radius:60px").limit("the canvas draws the round sides of such a border with few points", 0.5);
+        clear_sides: framed("border:8px solid transparent;border-radius:16px;background:#f0c020").curved();
+        faded_sides: framed("border:8px solid transparent;border-bottom-color:#c81450;background:#f0c020;opacity:.5").curved();
         outline: layer("background:#f0c020;outline:4px solid #1450c8");
         outline_with_an_offset: layer("background:#f0c020;border-radius:12px;outline:4px solid #1450c8;outline-offset:6px").curved();
         outline_inside: layer("background:#f0c020;outline:4px solid rgba(20,80,200,.5);outline-offset:-10px");

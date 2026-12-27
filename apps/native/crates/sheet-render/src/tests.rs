@@ -2325,6 +2325,101 @@ fn rounded_borders_keep_the_style_of_each_side() {
     assert!((0..40).all(|x| !blue(2, x, 1)));
 }
 
+/// Paints each of `boxes` on its own white 40 by 40 frame, as the canvas does while it shows all of
+/// those frames at `zoom`.
+fn frames_at(zoom: f32, boxes: &[&str]) -> Vec<rune::El> {
+    let html: String = boxes.iter().enumerate().map(|(i, inside)| {
+        format!("<main style='position:absolute;left:{}px;top:0;width:40px;height:40px;background:#fff'>{inside}</main>", i * 60)
+    }).collect();
+    let base = Document::empty("frames", "Frames", 0.0);
+    let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = base.apply(&sheet_model::Transaction::new("Frames", plan.operations)).expect("insert").document;
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images: no_images(), media: &NoMedia, skip: None, scale: 1.0 };
+    let roots = paint.roots();
+    assert_eq!(roots.len(), boxes.len());
+    let lod = canvas_lod(zoom, roots.len());
+    assert_eq!(lod.is_some(), zoom < DETAIL_ZOOM, "enough frames for the overview");
+    roots.iter().map(|&root| {
+        let [x, y, ..] = layout.boxes[root].rect;
+        match lod {
+            Some(lod) => paint.boxed_lod(root, [x, y], lod, &|_| None, &|_, _, _, e| e),
+            None => paint.boxed(root, [x, y], &|_| None),
+        }.expect("the frame draws")
+    }).collect()
+}
+
+#[test]
+fn each_border_side_keeps_its_own_color_at_every_zoom() {
+    const WHITE: [u8; 3] = [255; 3];
+    const RED: [u8; 3] = [230, 57, 70];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    let boxed = |css: &str| format!("<div style='box-sizing:border-box;width:40px;height:40px;{css}'></div>");
+    let kid = "<div style='width:60px;height:60px;margin:-10px;background:#00f'></div>";
+    type Look<'a> = (&'a str, String, &'a [(usize, usize, [u8; 3])]);
+    let looks: [Look<'_>; 14] = [
+        ("tab underline", boxed("border:4px solid transparent;border-bottom-color:#e63946"),
+            &[(20, 1, WHITE), (1, 20, WHITE), (38, 20, WHITE), (0, 37, WHITE), (20, 38, RED), (20, 20, WHITE)]),
+        ("tab underline over a fill", boxed("background:#00f;border:4px solid transparent;border-bottom-color:#e63946"),
+            &[(20, 1, BLUE), (1, 20, BLUE), (38, 20, BLUE), (20, 38, RED), (20, 20, BLUE)]),
+        ("spinner", boxed("border:6px solid transparent;border-top-color:#e63946;border-radius:50%"),
+            &[(20, 3, RED), (3, 20, WHITE), (36, 20, WHITE), (20, 36, WHITE), (20, 20, WHITE)]),
+        ("spinner on a faint ring", boxed("border:6px solid rgba(0,0,255,.2);border-top-color:#e63946;border-radius:50%"),
+            &[(20, 3, RED), (3, 20, [204, 204, 255]), (36, 20, [204, 204, 255]), (20, 36, [204, 204, 255]), (20, 20, WHITE)]),
+        ("triangle", "<div style='width:0;height:0;border:20px solid transparent;border-bottom-color:#e63946'></div>".to_owned(),
+            &[(20, 36, RED), (20, 24, RED), (20, 5, WHITE), (3, 20, WHITE), (36, 20, WHITE), (5, 30, WHITE), (34, 30, WHITE)]),
+        ("triangle without a top", "<div style='width:0;height:0;border-left:20px solid transparent;border-right:20px solid transparent;border-bottom:40px solid #e63946'></div>".to_owned(),
+            &[(20, 36, RED), (20, 8, RED), (3, 20, WHITE), (36, 20, WHITE), (1, 1, WHITE)]),
+        ("a clear side first", boxed("border:6px solid #e63946;border-top-color:transparent"),
+            &[(20, 2, WHITE), (3, 20, RED), (36, 20, RED), (20, 36, RED)]),
+        ("two colors", boxed("border:6px solid #e63946;border-right-color:#00f"),
+            &[(20, 2, RED), (3, 20, RED), (36, 20, BLUE), (20, 36, RED)]),
+        ("nothing but clear sides", boxed("background:#00f;border:6px solid transparent"),
+            &[(20, 2, BLUE), (3, 20, BLUE), (36, 20, BLUE), (20, 36, BLUE)]),
+        ("one side with a width", boxed("border:0 solid transparent;border-bottom:6px solid #e63946"),
+            &[(20, 2, WHITE), (0, 20, WHITE), (39, 20, WHITE), (0, 36, RED), (39, 36, RED)]),
+        ("elliptical corners", boxed("border:6px solid transparent;border-bottom-color:#e63946;border-radius:20px/12px"),
+            &[(20, 2, WHITE), (3, 20, WHITE), (36, 20, WHITE), (20, 36, RED)]),
+        ("one color all around", boxed("border:6px solid #e63946"),
+            &[(20, 2, RED), (3, 20, RED), (36, 20, RED), (20, 36, RED), (20, 20, WHITE)]),
+        // The fill fades together with the border over it, and doesn't show through that.
+        ("faded", boxed("opacity:.5;background:#00f;border:6px solid transparent;border-bottom-color:#e63946"),
+            &[(20, 2, [127, 127, 255]), (3, 20, [127, 127, 255]), (20, 36, [242, 156, 162]), (20, 20, [127, 127, 255])]),
+        ("cut off inside", format!("<div style='box-sizing:border-box;width:40px;height:40px;overflow:hidden;border:6px solid transparent;border-bottom-color:#e63946'>{kid}</div>"),
+            &[(20, 2, WHITE), (3, 20, WHITE), (36, 20, WHITE), (20, 36, RED)]),
+    ];
+    let boxes: Vec<&str> = looks.iter().map(|(_, html, _)| html.as_str()).collect();
+    let mut wrong = Vec::new();
+    for zoom in [1.0, 0.4, 0.15, 0.05] {
+        let Some((drawn, _)) = window_or_skip(frames_at(zoom, &boxes)) else { return };
+        for ((name, _, points), pixels) in looks.iter().zip(&drawn) {
+            for &(x, y, want) in *points {
+                let p = &pixels[(y * 40 + x) * 4..][..3];
+                if p.iter().zip(want).any(|(got, want)| got.abs_diff(want) > 8) {
+                    wrong.push(format!("{name} at {zoom}: {p:?} instead of {want:?} at {x},{y}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn only_borders_with_seams_take_elements_of_their_own() {
+    for zoom in [1.0, 0.4] {
+        for (css, own) in [
+            ("border:4px solid transparent", 0), ("border:4px solid #f00", 0), ("border-bottom:4px solid #f00", 0),
+            ("border:0 solid transparent;border-bottom:4px solid #f00", 0), ("border:4px none transparent;border-top:4px solid #f00", 0),
+            ("border:4px solid transparent;border-bottom-color:#f00", 1), ("border:4px solid #f00;border-top-color:#00f", 2),
+        ] {
+            let tile = format!("<div style='width:20px;height:20px;{css}'></div>");
+            let frames = frames_at(zoom, &[tile.as_str(); 9]);
+            // The overview leaves out a box that draws nothing.
+            assert_eq!(frames[0].children.first().map_or(0, |tile| tile.children.len()), own, "{css} at {zoom}");
+        }
+    }
+}
+
 #[test]
 fn a_layer_mixes_with_what_lies_behind_clear_boxes_around_it() {
     let layer = "<div style='position:absolute;inset:0;background:#fff;mix-blend-mode:difference'></div>";

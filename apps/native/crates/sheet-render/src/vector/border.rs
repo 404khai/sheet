@@ -25,12 +25,6 @@ fn even(sides: &[Border; 4]) -> Option<Border> {
     (first.used_width() > 0.0 && first.color.is_visible() && sides.iter().all(|side| *side == first)).then_some(first)
 }
 
-/// Whether sides of different colors or styles meet at a corner.
-pub(super) fn seams(sides: &[Border; 4]) -> bool {
-    let mut drawn = sides.iter().filter(|side| side.used_width() > 0.0);
-    drawn.next().is_some_and(|first| drawn.any(|side| side.color != first.color || side.style != first.style))
-}
-
 impl Stroke {
     /// The stroke that draws exactly this border, if one does. A stroke rounds its inner edge as
     /// CSS does only around circular corners no tighter than half its width.
@@ -72,7 +66,7 @@ pub(super) fn border(sides: &[Border; 4], rect: [f32; 4], radii: &Radii) -> Vec<
     }
     let widths = sides.map(|side| side.used_width());
     let Some(first) = sides.iter().find(|side| side.used_width() > 0.0) else { return Vec::new() };
-    if seams(sides) {
+    if effect::seams(sides) {
         return apart(sides, rect, radii);
     }
     if !first.color.is_visible() {
