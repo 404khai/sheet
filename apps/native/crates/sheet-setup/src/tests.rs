@@ -223,12 +223,30 @@ fn opencode_refuses_malformed_or_foreign_configs_and_leaves_them_alone() {
         r#"{"mcp":{"servers":[]}}"#,
         r#"{"mcp":{"servers":{"sheet":"other"}}}"#,
         r#"{"mcp":{"servers":{"sheet":{"command":["sheet-mcp","--stdio"]}}}}"#,
+        r#"{"mcp":{"sheet":{"type":"remote","url":"old"},"servers":{"sheet":{"type":"remote","url":"old"}}}}"#,
     ] {
         std::fs::write(&path, bad).expect("malformed config");
         assert_eq!(configuration(Agent::OpenCode, URL, home), Configuration::Invalid, "{bad}");
         assert!(install_agent(Agent::OpenCode, URL, home).is_err(), "{bad}");
         assert_eq!(std::fs::read_to_string(&path).expect("preserved config"), bad);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn opencode_does_not_fall_back_to_json_for_a_dangling_jsonc_symlink() {
+    use std::os::unix::fs::symlink;
+    let h = tempfile::tempdir().expect("home");
+    let home = h.path();
+    let dir = home.join(".config/opencode");
+    std::fs::create_dir_all(&dir).expect("opencode folder");
+    let jsonc = dir.join("opencode.jsonc");
+    let json = dir.join("opencode.json");
+    symlink("missing.jsonc", &jsonc).expect("dangling config link");
+    assert_eq!(Agent::OpenCode.config_path(home), jsonc);
+    assert!(install_agent(Agent::OpenCode, URL, home).is_err());
+    assert!(!json.exists(), "must not create a parallel config beside the preferred link");
+    assert!(jsonc.symlink_metadata().expect("link remains").file_type().is_symlink());
 }
 
 #[test]

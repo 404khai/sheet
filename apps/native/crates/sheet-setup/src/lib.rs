@@ -75,7 +75,15 @@ impl Agent {
                 // beside it would split the person's settings across two active files.
                 let dir = home.join(".config").join("opencode");
                 let jsonc = dir.join("opencode.jsonc");
-                if jsonc.exists() { jsonc } else { dir.join("opencode.json") }
+                // Do not follow links here: a dangling opencode.jsonc is still the user's
+                // preferred file and the atomic writer will refuse it, instead of us creating
+                // a second config beside it. Other metadata errors select the preferred path
+                // too, so the unreadable config is reported rather than silently bypassed.
+                let jsonc_present = match std::fs::symlink_metadata(&jsonc) {
+                    Ok(_) => true,
+                    Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+                };
+                if jsonc_present { jsonc } else { dir.join("opencode.json") }
             }
             Agent::Antigravity => home.join(".gemini").join("antigravity").join("mcp_config.json"),
             Agent::Pi => home.join(".pi").join("agent").join("mcp.json"),
@@ -263,6 +271,9 @@ fn opencode_config(text: &str, url: &str) -> Result<(Installed, String), String>
         None => None,
     };
     let target = servers.as_ref().and_then(|servers| servers.get("sheet"));
+    if target.is_some() && legacy.is_some() {
+        return Err("both mcp.sheet and mcp.servers.sheet exist. Remove the old mcp.sheet entry before connecting Sheet.".into());
+    }
     let current = match target.as_ref() {
         Some(prop) => prop.to_serde_value(),
         None => legacy.as_ref().and_then(|prop| prop.to_serde_value()),
