@@ -20,12 +20,12 @@ pub fn chrome(e: El, data: [f32; 4]) -> El {
 
 /// Rune emits this slot after backdrop blur and before the box's tint, border and
 /// contents. Applying opacity here keeps a translucent lens out of its own empty layer.
-pub(crate) fn design(e: El, material: Material, w: f32, h: f32, frost: f32) -> El {
-    let bevel = if material.kind.glass() { (w.min(h) * 0.38).clamp(2., 16.) } else { 0. };
-    slot(e, bevel, if material.dark { 0.1 } else { 1. }, frost)
+pub(crate) fn design(e: El, material: Material, w: f32, h: f32) -> El {
+    let bevel = (w.min(h) * 0.38).clamp(2., 16.);
+    slot(e, bevel, if material.dark { 0.1 } else { 1. }, 0.)
 }
 
-/// A separate frost pass when a color step comes between the blur and lens.
+/// The blur pyramid on GPUs where Rune disables ordinary backdrop blur.
 pub(crate) fn frost(e: El, sigma: f32) -> El {
     slot(e, 0., 1., sigma)
 }
@@ -45,14 +45,9 @@ fn lens(slot: &EffectSlot<'_>) -> LensParams {
     let [frost, veil, shade, bevel] = slot.data;
     let g = (shade * 255.).round() as u32;
     let design = slot.mark == DESIGN;
-    // Software GPUs can run the lens shader even when BlurPolicy::Auto
-    // suppresses built-in backdrop blur. Use its bounded frost pyramid then.
-    let (frost, frost_sigma) = if design && frost > 0. {
-        let amount = if bevel == 0. { 0.4 } else { 0.2 };
-        (amount, frost / amount)
-    } else {
-        (frost, LensParams::DEFAULT_FROST_SIGMA)
-    };
+    // At zero presence Rune still samples the blur pyramid, without the
+    // lens's saturation boost or tone curve. CSS supplies those color steps.
+    let blur_only = design && bevel == 0.;
     let rim = match (design, shade >= 0.85) {
         (true, _) if bevel == 0. => 0.,
         (true, true) => 1.25,
@@ -65,8 +60,9 @@ fn lens(slot: &EffectSlot<'_>) -> LensParams {
         depth: bevel * if design { 0.95 } else { 0.6 },
         dispersion: 0.08,
         magnification: 1.0,
-        frost,
-        frost_sigma,
+        presence: if blur_only { 0. } else { 1. },
+        frost: if blur_only { 1. } else { frost },
+        frost_sigma: if blur_only { frost } else { LensParams::DEFAULT_FROST_SIGMA },
         shadow: 0.0,
         rim,
         tint: rgb((g << 16) | (g << 8) | g),
@@ -120,9 +116,9 @@ impl<S: 'static> Compositor<S> for GlassCompositor {
         let mut layers = Vec::new();
         let mut placements = Vec::new();
         let lenses = rune_fx::fx_support(&device.limits()).is_ok();
-        let mut has_colors = false;
+        let mut colors = color::Runs::default();
         for slot in frame.rt.effect_slots().filter(|slot| slot.scale > 0.0) {
-            has_colors |= slot.mark == color::MARK;
+            if slot.mark == color::MARK { colors.record(&slot); continue; }
             if !lenses || !matches!(slot.mark, DESIGN | CHROME) { continue; }
             let mut layer = Fx::lens(lens(&slot)).on(shape(&slot));
             layer.opacity = slot.opacity;
@@ -130,7 +126,7 @@ impl<S: 'static> Compositor<S> for GlassCompositor {
             layers.push(layer);
             placements.push(FxSlot::default().scale(slot.scale).clip(slot.instance.clip, slot.instance.fade));
         }
-        if layers.is_empty() && !has_colors {
+        if layers.is_empty() && colors.is_empty() {
             frame.draw_ui();
             return;
         }
@@ -157,8 +153,8 @@ impl<S: 'static> Compositor<S> for GlassCompositor {
         frame.ui.draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site: &EffectSite<'_>| {
             let Some(backdrop) = site.backdrop else { return };
             if site.mark == color::MARK {
-                if let EffectPhase::Draw(pass) = phase {
-                    self.colors.draw(device, queue, pass, site, backdrop, color_index);
+                if let EffectPhase::Draw(pass) = phase && let Some(run) = colors.get(site.index) {
+                    self.colors.draw(device, queue, pass, site, backdrop, color_index, run);
                     color_index += 1;
                 }
                 return;

@@ -8,9 +8,8 @@ struct Params {
     origin_stops: vec4<f32>,
     // opacity, sRGB blending, slant, alpha multiplier
     flags: vec4<f32>,
-    red: vec4<f32>,
-    green: vec4<f32>,
-    blue: vec4<f32>,
+    count: f32,
+    rows: array<vec4<f32>, MAX_ROWS>,
 }
 @group(0) @binding(0) var<uniform> u: Params;
 @group(0) @binding(1) var backdrop: texture_2d<f32>;
@@ -36,8 +35,12 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (u.flags.y == 0.0) {
         c = select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), 12.92 * c, c <= vec3<f32>(0.0031308));
     }
-    let v = vec4<f32>(c, 1.0);
-    c = clamp(vec3<f32>(dot(u.red, v), dot(u.green, v), dot(u.blue, v)), vec3<f32>(0.0), vec3<f32>(1.0));
+    for (var i = 0u; i < u32(u.count); i++) {
+        let v = vec4<f32>(c, 1.0);
+        let at = i * 3u;
+        c = clamp(vec3<f32>(dot(u.rows[at], v), dot(u.rows[at + 1u], v), dot(u.rows[at + 2u], v)),
+            vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     if (u.flags.y == 0.0) {
         c = select(pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
     }

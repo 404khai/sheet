@@ -426,6 +426,26 @@ fn design_materials_color_only_backdrops_keep_sharp_edges_and_foreground() {
 }
 
 #[test]
+fn design_materials_composite_color_runs_at_element_opacity_once() {
+    let doc = Document::empty("translucent", "Tint", 0.);
+    let html = "<main style='position:relative;width:160px;height:60px;background:#ccc'>\
+        <div style='position:absolute;left:8px;top:8px;width:40px;height:40px;opacity:.5;backdrop-filter:brightness(.5) brightness(.5)'></div>\
+        <div style='position:absolute;left:56px;top:8px;width:40px;height:40px;opacity:.5;backdrop-filter:brightness(2) brightness(.5)'></div>\
+        <div style='position:absolute;left:104px;top:8px;width:40px;height:40px;opacity:.5;backdrop-filter:brightness(2) invert(1) brightness(.5)'></div></main>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Tint", plan.operations)).expect("apply").document;
+    let Some(shot) = capture_or_skip(doc, &opts(None, 1.)) else { return };
+    if shot.gpu_limited { return; }
+    let image = decode(&shot);
+    // At 50% opacity, mix the original 204 with 51, 127.5 (clamped before
+    // the second brightness), or 0 (invert the clamped white).
+    for (x, expected) in [(28, 128), (76, 166), (124, 102)] {
+        let pixel = image.get_pixel(x, 28);
+        assert!(near(pixel, [expected; 3]), "x={x}: {pixel:?}");
+    }
+}
+
+#[test]
 fn design_materials_filter_straight_color_and_alpha_once_in_layer_exports() {
     let doc = Document::empty("translucent", "Tint", 0.);
     let html = "<main style='position:relative;width:120px;height:60px;background:#a0402080'>\
@@ -508,17 +528,33 @@ fn design_materials_frost_on_a_gpu_with_automatic_blur_disabled() {
         Err(e) => panic!("gpu: {e}"),
     };
     if rune_fx::fx_support(&gpu.device.limits()).is_err() || sheet_shaders::gpu::is_warp(&gpu) { return; }
-    let doc = material_frame("-sheet-material:vibrancy-sidebar");
-    let (styled, layout) = lay_out(&doc, &None, no_images());
-    let paint = Paint { blur_allowed: false, doc: &doc, styled: &styled, layout: &layout,
-        media: &NoMedia, images: no_images(), skip: None, scale: 1. };
-    let root = layout.boxes[0].children[0];
-    let [x, y, w, h] = layout.boxes[root].rect;
-    let view = rune::el().size(w, h).child(paint.boxed(root, [x, y], &|_| None).expect("frame"));
-    let mut rt = rune::Runtime::new(view, |view, _| view.clone(), (168., 112.), rune::Env::new(false, 1.));
-    rt.set_blur_policy(rune::BlurPolicy::Disabled);
-    let pixels = capture::draw_gpu_pixels(&gpu, 168, 112, &mut rt).expect("GPU frost");
-    let pane = image::RgbaImage::from_raw(168, 112, pixels).expect("an RGBA frame");
+    let draw = |filter: &str| {
+        let doc = material_frame(&format!("-sheet-material:vibrancy-sidebar;backdrop-filter:blur(36px) {filter}"));
+        let (styled, layout) = lay_out(&doc, &None, no_images());
+        let paint = Paint { blur_allowed: false, doc: &doc, styled: &styled, layout: &layout,
+            media: &NoMedia, images: no_images(), skip: None, scale: 1. };
+        let root = layout.boxes[0].children[0];
+        let [x, y, w, h] = layout.boxes[root].rect;
+        let view = rune::el().size(w, h).child(paint.boxed(root, [x, y], &|_| None).expect("frame"));
+        let mut rt = rune::Runtime::new(view, |view, _| view.clone(), (168., 112.), rune::Env::new(false, 1.));
+        rt.set_blur_policy(rune::BlurPolicy::Disabled);
+        let pixels = capture::draw_gpu_pixels(&gpu, 168, 112, &mut rt).expect("GPU frost");
+        image::RgbaImage::from_raw(168, 112, pixels).expect("an RGBA frame")
+    };
+    let pane = draw("saturate(1.8)");
+    let almost = draw("saturate(1.79)");
+    let gray = draw("saturate(0)");
+    let mut difference = 0;
+    for x in 44..124 {
+        let a = pane.get_pixel(x, 36);
+        let b = almost.get_pixel(x, 36);
+        let c = gray.get_pixel(x, 36);
+        for i in 0..3 {
+            assert!(a[i].abs_diff(b[i]) <= 3, "saturation jumped at x={x}: {a:?} {b:?}");
+            difference = difference.max(a[i].abs_diff(c[i]));
+        }
+    }
+    assert!(difference > 15, "saturation must affect the blurred artwork");
     assert!(near(pane.get_pixel(17, 17), [16, 32, 96]), "{:?}", pane.get_pixel(17, 17));
     assert!(near(pane.get_pixel(76, 50), [0, 255, 0]));
     let red = |x| pane.get_pixel(x, 36)[0];

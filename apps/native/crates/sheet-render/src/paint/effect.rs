@@ -20,40 +20,41 @@ pub(super) fn backdrop(mut e: El, s: &ComputedStyle, radii: &Radii, [w, h]: [f32
     let lens = material.filter(|m| m.kind.glass());
     let mut before = Vec::new();
     let layer = || el().absolute(0., 0.).size(w, h).corners(circular(radii)).opacity(s.opacity);
-    let mut steps = fx.backdrop_filter.as_slice();
-    let mut frost = 0.;
-    while let Some((&op, rest)) = steps.split_first() {
-        steps = rest;
+    let mut steps = fx.backdrop_filter.iter().copied().filter(|op| match op {
+        FilterOp::Blur(v) => *v > 0.,
+        FilterOp::Color(color) => !color_matrix(*color).is_identity(),
+        FilterOp::DropShadow(_) => false,
+    }).peekable();
+    let mut color_index = 0;
+    while let Some(op) = steps.next() {
         match op {
-            FilterOp::Blur(v) if v > 0. => {
-                if !blur_allowed && let Some(m) = material {
-                    // The common software-GPU preset fits in one frost/lens slot.
-                    if steps == [FilterOp::Color(ColorFilter::Saturate(m.kind.saturation()))] {
-                        frost = v;
-                        break;
-                    }
+            FilterOp::Blur(v) => {
+                if !blur_allowed && material.is_some() {
                     before.push(crate::glass::frost(layer(), v));
                     continue;
                 }
-                // Rune can apply the next color matrix in the same blur pass.
-                // A later function must read the clamped result of this one.
+                // Rune can include a single color function in its blur pass.
+                // Keep longer color runs together so opacity is applied once.
                 let mut blur = rune::BackdropBlur::new(v);
-                if blur_allowed && let [FilterOp::Color(color), rest @ ..] = steps {
-                    blur = blur.color_matrix(color_matrix(*color));
-                    steps = rest;
+                if blur_allowed && let Some(FilterOp::Color(color)) = steps.peek().copied()
+                    && !matches!(steps.clone().nth(1), Some(FilterOp::Color(_))) {
+                    blur = blur.color_matrix(color_matrix(color));
+                    steps.next();
                 }
-                if steps.is_empty() { e = e.backdrop_blur(blur); }
+                if steps.peek().is_none() { e = e.backdrop_blur(blur); }
                 else { before.push(layer().backdrop_blur(blur)); }
             }
-            FilterOp::Color(color) if !color_matrix(color).is_identity() => {
-                if steps.is_empty() && lens.is_none() { e = crate::glass::color(e, color); }
-                else { before.push(crate::glass::color(layer(), color)); }
+            FilterOp::Color(color) => {
+                let last = !matches!(steps.peek(), Some(FilterOp::Color(_)));
+                if steps.peek().is_none() && lens.is_none() { e = crate::glass::color(e, color, color_index, true); }
+                else { before.push(crate::glass::color(layer(), color, color_index, last)); }
+                color_index = if last { 0 } else { color_index + 1 };
             }
-            _ => {}
+            FilterOp::DropShadow(_) => {}
         }
     }
-    if let Some(m) = material && (lens.is_some() || frost > 0.) {
-        e = crate::glass::design(e, m, w, h, frost);
+    if let Some(m) = lens {
+        e = crate::glass::design(e, m, w, h);
     }
     if before.is_empty() { return e; }
     base().children(before).child(e.absolute(0., 0.).key("backdrop/face"))
@@ -674,7 +675,7 @@ pub(crate) fn color_matrix(filter: ColorFilter) -> ColorMatrix {
 
 /// The color filters as matrices to apply in turn. CSS clamps the colors after each filter, so
 /// two become one only when the first can't leave the range.
-fn color_steps(filters: &[ColorFilter]) -> Vec<ColorMatrix> {
+pub(crate) fn color_steps(filters: &[ColorFilter], limit: usize) -> Vec<ColorMatrix> {
     let clamps = |m: &ColorMatrix| m.to_rows()[..3].iter().any(|[r, g, b, _, offset]| {
         let sum = |pick: fn(f32, f32) -> f32| offset + pick(*r, 0.0) + pick(*g, 0.0) + pick(*b, 0.0);
         sum(f32::min) < -1e-4 || sum(f32::max) > 1.0 + 1e-4
@@ -682,7 +683,7 @@ fn color_steps(filters: &[ColorFilter]) -> Vec<ColorMatrix> {
     let mut steps: Vec<ColorMatrix> = Vec::new();
     for filter in filters {
         let next = color_matrix(*filter);
-        let full = steps.len() == MOST_STEPS;
+        let full = steps.len() == limit;
         match steps.last_mut() {
             Some(last) if full || !clamps(last) => *last = last.then(next),
             _ => steps.push(next),
@@ -872,7 +873,7 @@ fn recolor(e: El, s: &ComputedStyle, fx: &EffectsStyle, colors: &[ColorFilter], 
         static SPEC: ShaderSpec = ShaderSpec::new(SUBTREE);
     }
     let mask = if masked { mask(s, fx, w, h, masks) } else { None };
-    let steps = color_steps(colors);
+    let steps = color_steps(colors, MOST_STEPS);
     // Opacity is the one filter that changes alpha, and it changes nothing else.
     let alpha = steps.iter().map(|step| step.to_rows()[3][3]).product::<f32>();
     let mut shader = ElementShader::new(&SPEC.with(ShaderSpec::clone))
