@@ -91,7 +91,7 @@ impl Preview {
         const INSET: f32 = 10.0;
         let [x, y, bw, bh] = self.bounds;
         let k = ((w - INSET * 2.0) / bw).min((h - INSET * 2.0) / bh).min(1.0);
-        let paint = Paint { layout: &self.layout, styled: &self.styled, doc: &self.doc, media: &sheet_render::NoMedia, images, skip: None, scale: 2.0 };
+        let paint = Paint { blur_allowed: true, layout: &self.layout, styled: &self.styled, doc: &self.doc, media: &sheet_render::NoMedia, images, skip: None, scale: 2.0 };
         let mut world = el().absolute(((w - bw * k) / 2.0 - x * k).round(), ((h - bh * k) / 2.0 - y * k).round())
             .size(self.layout.size.0, self.layout.size.1).scale_xy(k, k).origin(0.0, 0.0);
         for &r in paint.roots().iter() {

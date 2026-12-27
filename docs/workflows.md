@@ -33,6 +33,14 @@ Every layer in Sheet is a real web element styled with authored CSS — there is
 - **Snapping priority:** Visible ruler guides and column or row edges compete with sibling and parent alignments when moving or resizing, even inside a group on the frame. Only siblings define equal gaps. On each axis, square grids snap only when no alignment or equal gap is close enough. The **Pixel Grid** is a separate zoom aid.
 - **View aids:** Grids and ruler guides never change the document and stay out of prototypes and exports. The View menu also lets you toggle **Pixel Grid** and hide or show the panels.
 
+### Liquid Glass and vibrancy
+
+Select a box and open **Effects → Material**. Choose **Liquid Glass** for a toolbar or the clear variant for a lens over imagery. Window, sidebar and popover vibrancy give larger surfaces different levels of frost. Choose **Light** or **Dark** and adjust **Background blur**. The design keeps its appearance when you change Sheet's theme.
+
+Put a photograph, gradient or another layer behind the box. Move the box across it to see the backdrop change as you edit. A solid fill tints the material. **None** restores the original fill, and **Clear override** reveals a shared material again. Use equal corner radii for refraction.
+
+See the [photo library](./images/native-materials-photos.png) and [listening room](./images/native-materials-player.png) on the canvas. Agents can set the [same material in CSS](../skills/sheet-design-guide/references/web-authoring.md#native-materials). Export the whole frame as PNG to keep the backdrop. Browser previews and code exports approximate the resting appearance with CSS. SVG keeps the tint.
+
 ### Phone mockups
 
 Agents get a mockup and an editable status bar automatically when they create an iPhone or Google Pixel preset. For manual inserts, turn on **Show device frames** in the frame picker. Select the phone frame and open **Design → Status bar** to edit the time, battery level, signal strength, Wi-Fi and icon colour. **Auto** uses the background under the clock and indicators. For photos, choose **Light** or **Dark**.

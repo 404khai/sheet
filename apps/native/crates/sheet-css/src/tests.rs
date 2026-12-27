@@ -5,6 +5,55 @@ use crate::color::Rgba;
 use crate::length::Length;
 use crate::style::{ComputedStyle, Display, FlexDirection};
 
+#[test]
+fn design_materials_allow_an_explicit_blur_and_ordered_backdrop_filters() {
+    use crate::paint::ColorFilter;
+    let s = style_of("<div style='-sheet-material:liquid-glass dark;backdrop-filter:blur(3px) saturate(120%) blur(4px) brightness(0.8)'></div>");
+    assert_eq!(s.backdrop_blur(), 5.);
+    assert_eq!(s.effects.as_ref().expect("effects").backdrop_colors,
+        [ColorFilter::Saturate(1.2), ColorFilter::Brightness(0.8)]);
+    let filter = s.effects.as_ref().expect("effects").backdrop_css();
+    assert_eq!(filter, "blur(5px) saturate(1.2) brightness(0.8)");
+    assert!(crate::cascade::supports_declaration("backdrop-filter", &filter));
+    let clear = style_of("<div style='-sheet-material:liquid-glass;-webkit-backdrop-filter:blur(0px)'></div>");
+    assert_eq!(clear.backdrop_blur(), 0.);
+    assert!(clear.material().is_some());
+}
+
+#[test]
+fn design_materials_cascade_without_leaking_to_children_or_rewriting_fills() {
+    use sheet_model::material::{Kind, Material, PROPERTY};
+    use crate::cascade::supports_declaration;
+    let mut doc = doc();
+    let rules = &mut doc.stylesheets.get_mut("s").expect("sheet").rules;
+    rules.get_mut("r1").expect("root").declarations.insert("--panel".into(), "VIBRANCY-SIDEBAR dark".into());
+    rules.get_mut("r2").expect("card").declarations.insert(PROPERTY.into(), "var(--panel)".into());
+    rules.get_mut("r3").expect("button").declarations.insert(PROPERTY.into(), "inherit".into());
+    let env = Env { viewport: (800., 600.) };
+    let tree = StyledTree::build(&doc, &doc.roots, env);
+    let style = |id: &str| &tree.nodes[tree.by_id[id]].style;
+    let sidebar = Material { kind: Kind::Sidebar, dark: true };
+    assert_eq!(style("card").material(), Some(sidebar));
+    assert_eq!(style("card").background_color.to_hex(), "#38bdf8");
+    assert!(style("card").box_color().expect("tint").a < 1.);
+    assert_eq!(style("card").backdrop_blur(), sidebar.kind.blur());
+    assert_eq!(style("title").material(), None);
+    assert_eq!(style("btn").material(), Some(sidebar));
+    let inspected = StyledTree::inspect(&doc, &None, env, &["card".into()].into(), &Default::default(), Default::default());
+    assert_eq!(inspected["card"].effective[PROPERTY], "vibrancy-sidebar dark");
+    assert_eq!(inspected["card"].sources[PROPERTY].variables[0].property, "--panel");
+
+    assert!(supports_declaration(PROPERTY, &sidebar.css()));
+    assert!(supports_declaration(PROPERTY, "none"));
+    assert!(!supports_declaration(PROPERTY, "vibrancy light dark"));
+    for (name, expected) in [("invalid", Some(sidebar)), ("none", None), ("unset", None)] {
+        let Some(sheet_model::Node::Element(card)) = doc.nodes.get_mut("card") else { panic!("card") };
+        card.styles.insert(PROPERTY.into(), name.into());
+        let tree = StyledTree::build(&doc, &doc.roots, env);
+        assert_eq!(tree.nodes[tree.by_id["card"]].style.material(), expected);
+    }
+}
+
 fn doc() -> Document {
     let json = r##"{
       "model":"web","schemaVersion":3,"id":"d","name":"Doc",

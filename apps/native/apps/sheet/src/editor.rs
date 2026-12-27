@@ -6003,6 +6003,28 @@ mod tests {
     }
 
     #[test]
+    fn design_material_edits_override_rules_undo_and_reset_without_changing_the_fill() {
+        use sheet_model::material::PROPERTY;
+        let (db, mut ed) = editor();
+        assert!(ed.paste_html(&db, "<style>.bar{-sheet-material:vibrancy-sidebar dark!important}</style>\
+            <nav class='bar' style='width:180px;height:48px;background-color:white'>Library</nav>"));
+        let original = ed.style_target().expect("selected box");
+        let before = ed.doc.element(&original).expect("box").styles.clone();
+        assert_eq!(ed.effective(PROPERTY), Some("vibrancy-sidebar dark"));
+        ed.set_style(&db, PROPERTY, Some("liquid-glass".into()));
+        assert_eq!(ed.effective(PROPERTY), Some("liquid-glass"));
+        assert!(ed.has_local(PROPERTY));
+        ed.set_style(&db, PROPERTY, Some("none".into()));
+        assert_eq!(ed.target_style().expect("box").material(), None);
+        assert_eq!(ed.style("background-color"), Some("white"));
+        ed.undo(&db);
+        assert_eq!(ed.effective(PROPERTY), Some("liquid-glass"));
+        ed.reset_local(&db, PROPERTY);
+        assert_eq!(ed.effective(PROPERTY), Some("vibrancy-sidebar dark"));
+        assert_eq!(ed.doc.element(&original).expect("box").styles, before);
+    }
+
+    #[test]
     fn resetting_one_instance_style_preserves_placement_and_other_overrides() {
         let (db, mut ed) = editor();
         let frame = flow_frame(&db, &mut ed);

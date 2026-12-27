@@ -228,7 +228,9 @@ impl Writer<'_> {
             g.set("mask", format!("url(#{mask})"));
         }
         g = faded(g, s);
-        if fx.backdrop_blur > 0.0 {
+        if fx.material.is_some() {
+            self.note("Native materials retain their tint. SVG 1.1 cannot blur or refract the artwork behind a layer.");
+        } else if fx.backdrop_blur() > 0.0 {
             self.note("Backdrop blur was left out: SVG 1.1 can't blur what is behind a layer.");
         }
         let mut style = Vec::new();

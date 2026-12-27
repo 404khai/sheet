@@ -11,6 +11,7 @@ sheet-css = { workspace = true }
 sheet-layout = { workspace = true }
 sheet-shaders = { workspace = true }
 rune = { workspace = true }
+rune-fx = { workspace = true }
 rune-font = { workspace = true }
 rune-host = { workspace = true, features = ["cpu-boot"] }
 sheet-db = { workspace = true }

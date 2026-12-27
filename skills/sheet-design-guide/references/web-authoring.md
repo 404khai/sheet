@@ -15,6 +15,7 @@ See [web schema](web-schema.md) for transactions and
 - [States and motion](#states-and-motion)
 - [Components](#components)
 - [Icons](#icons)
+- [Native materials](#native-materials)
 - [Shaders](#shaders)
 - [Images and assets](#images-and-assets)
 - [Semantics and accessibility](#semantics-and-accessibility)
@@ -392,6 +393,33 @@ positioned and its children measure from it. Pass `parentId` explicitly.
 `insertSvg` accepts SVG markup for a custom icon or logo. For a larger
 illustration, inline `<svg viewBox="…">` in `writeHtml` with explicit CSS size;
 use simple shapes and `currentColor`. Inspect the actual render.
+
+## Native materials
+
+Use `-sheet-material` on the foreground box when someone asks for Liquid Glass
+or macOS window vibrancy. The canvas and PNG preview sample the artwork behind
+the layer as you edit. A plain stage gives glass very little to refract.
+
+```html
+<main style="position:relative;width:920px;height:560px;background:linear-gradient(125deg,#332259,#cb5d78 52%,#ffc281)">
+  <aside data-name="Sidebar" style="position:absolute;inset:0 auto 0 0;width:220px;-sheet-material:vibrancy-sidebar dark;color:white;padding:24px">Library</aside>
+  <nav data-name="Toolbar" style="position:absolute;top:24px;right:24px;padding:14px 24px;border-radius:32px;-sheet-material:liquid-glass">Edit photo</nav>
+</main>
+```
+
+Choose `liquid-glass` for legible controls, `liquid-glass-clear` for a clearer
+lens over imagery, `vibrancy` for a window, `vibrancy-sidebar` for a sidebar or
+`vibrancy-popover` for denser menus. Append `dark` for a dark appearance.
+Light is the default regardless of the editor theme. Set text colour for
+contrast and use a uniform corner radius for the lens. A solid background
+tints the material. Put full-strength images and gradients on a layer below it.
+`backdrop-filter:blur(12px) saturate(140%)` adjusts the preset.
+
+Use `node.patch` or `rule.patch` to change the property. Set it to `none` to
+disable a shared material on one layer, or remove the local declaration to
+reveal the rule again. Inspect it with `getComputedStyles`. In the editor,
+select the box and use **Effects → Material**. Preview the whole frame so the
+backdrop is present.
 
 ## Shaders
 

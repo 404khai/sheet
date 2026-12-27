@@ -9,6 +9,50 @@ fn sample(html: &str) -> (Document, String) {
 }
 
 #[test]
+fn design_materials_export_as_portable_css_without_mutating_authored_styles() {
+    let db = Db::in_memory().expect("db");
+    let (doc, _) = sample("<style>:root{--surface:liquid-glass}.card{-sheet-material:var(--surface)}</style>\
+        <main class='card' style='width:320px;height:200px;background:white'>\
+        <aside style='-sheet-material:vibrancy-sidebar dark;backdrop-filter:blur(8px) saturate(90%)'></aside>\
+        <div class='card' style='-sheet-material:none'>Opaque</div></main>");
+    let before = doc.to_json();
+    for target in [Target::Html, Target::React(Lang::Jsx), Target::EffectUi] {
+        let out = export(&db, &doc, None, Styling::Inline, target, Options::default()).expect("export");
+        assert!(out.warnings.iter().any(|w| w.contains("refraction")));
+        assert!(out.code.contains("blur(6px) saturate(1.35)"), "{}", out.code);
+        assert!(out.code.contains("blur(8px) saturate(0.9)"), "{}", out.code);
+        assert!(!out.code.contains("-sheet-material") && !out.code.contains("SheetMaterial"));
+    }
+    assert_eq!(doc.to_json(), before);
+    assert!(doc.to_css().contains("-sheet-material"));
+    assert!(doc.to_html().contains("-sheet-material"));
+}
+
+#[test]
+fn design_materials_keep_component_instance_overrides_in_browser_code() {
+    let db = Db::in_memory().expect("db");
+    let (design, call) = mcp(&db);
+    let revision = call("listComponents", json!({}))["revision"].clone();
+    call("importComponent", json!({"symbol":"Toolbar","expectedRevision":revision,
+        "code":r#"export function Toolbar() { return <nav className="bar">Edit</nav> }"#}));
+    call("writeHtml", json!({"html":"<style>.bar{-sheet-material:liquid-glass}</style><main><Toolbar /><Toolbar /></main>"}));
+    let doc = db.get(&design).expect("design").document;
+    let instance = doc.instances.values().find(|i| doc.template_owner(&i.root_id).is_none()).expect("instance");
+    let doc = doc.apply(&Transaction::new("Dark panel", vec![sheet_model::Operation::InstanceSetOverride {
+        instance_id: instance.id.clone(), id: instance.root_id.clone(),
+        value: sheet_model::Override::CustomProperties { properties: [
+            ("-sheet-material".into(), Some("vibrancy dark".into())),
+        ].into() },
+    }])).expect("override").document;
+    for target in [Target::Html, Target::React(Lang::Jsx)] {
+        let out = export(&db, &doc, None, Styling::Inline, target, Options::default()).expect("export");
+        assert!(out.code.contains("blur(6px) saturate(1.35)"), "{}", out.code);
+        assert!(out.code.contains("blur(28px) saturate(1.65)"), "{}", out.code);
+        assert!(!out.code.contains("-sheet-material") && !out.code.contains("SheetMaterial"));
+    }
+}
+
+#[test]
 fn a_single_frame_uses_the_viewport_for_both_page_and_selection_exports() {
     let db = Db::in_memory().expect("db");
     let (doc, frame) = sample(r#"<div style="position:absolute;left:80px;top:80px;width:1440px;height:900px;overflow:hidden">

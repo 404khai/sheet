@@ -19,8 +19,19 @@ fn fixture(root_style: &str, content: &str, media: bool) -> bool {
         let node = &styled.nodes[layout.boxes[layout.boxes[root].children[0]].styled];
         frames.nodes.insert(node.node_id().unwrap().to_owned(), Pixels::new());
     }
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images: &images, media: &frames, skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, images: &images, media: &frames, skip: None, scale: 1.0 };
     eligible(&paint, root)
+}
+
+#[test]
+fn design_materials_keep_frames_live_even_with_an_opaque_ground() {
+    let panel = "<aside style='margin:40px;width:220px;height:120px;backdrop-filter:blur(8px)'></aside>";
+    assert!(fixture("background:white", panel, false));
+    for kind in sheet_model::material::Kind::ALL {
+        let glass = panel.replace("margin:", &format!("-sheet-material:{};margin:", kind.name()));
+        assert!(!fixture("background:white", &glass, false));
+        assert!(!fixture(&format!("background:white;-sheet-material:{}", kind.name()), panel, false));
+    }
 }
 
 #[test]
@@ -94,7 +105,7 @@ fn glass_that_picks_up_a_frame_beside_it_stays_live() {
         let images = Images::default();
         let (styled, layout) = sheet_render::lay_out(&doc, &None, &images);
         let frames = sheet_render::Frames::default();
-        let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images: &images, media: &frames, skip: None, scale: 1.0 };
+        let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, images: &images, media: &frames, skip: None, scale: 1.0 };
         eligible(&paint, layout.boxes[0].children[n])
     };
     assert!(cached(format!("{}{glass}", beside(20, 0)), 1), "a 20px gap is out of its sight");

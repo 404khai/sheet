@@ -236,7 +236,7 @@ pub fn box_pixels(
         return None;
     }
     let media = CaptureMedia { scene: None, budget: &StillBudget::default() };
-    let paint = Paint { doc, styled, layout, images, media: &media, skip: None, scale };
+    let paint = Paint { blur_allowed: true, doc, styled, layout, images, media: &media, skip: None, scale };
     let ((content, awaits), failed) = crate::Images::failing(|| {
         crate::Images::awaiting(|| paint.boxed(root, [x, y], &|_| None))
     });
@@ -363,7 +363,7 @@ fn view(s: &Scene, cx: &mut Cx<Scene>) -> El {
 
 fn scene_element(s: &Scene, scale: f32, budget: &StillBudget) -> El {
     let media = CaptureMedia { scene: Some(s), budget };
-    let paint = Paint { layout: &s.layout, styled: &s.styled, doc: &s.doc, media: &media, images: &s.images, skip: None, scale };
+    let paint = Paint { blur_allowed: true, layout: &s.layout, styled: &s.styled, doc: &s.doc, media: &media, images: &s.images, skip: None, scale };
     let mut lists = std::mem::take(&mut *s.lists.lock().unwrap_or_else(|e| e.into_inner()));
     let wrap = |id: &str, rect, _clips, content| {
         if s.preview_devices { paint.preview_screen(id, rect, content) } else { content }
@@ -385,7 +385,7 @@ fn scene_element(s: &Scene, scale: f32, budget: &StillBudget) -> El {
 // Capture threads share Rune's device and immutable pipeline cache. A thumbnail
 // worker can exit and release the last reference without a permanent global GPU.
 #[cfg(not(target_arch = "wasm32"))]
-fn gpu() -> Result<Arc<Gpu>, CaptureError> {
+pub(super) fn gpu() -> Result<Arc<Gpu>, CaptureError> {
     static SHARED: Mutex<Weak<Gpu>> = Mutex::new(Weak::new());
     let acquire = || {
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
@@ -718,7 +718,8 @@ fn draw_cpu_pixels<S: 'static>(rt: &mut Runtime<S>, width: u32, height: u32, tra
         Err(why) => return Err(CaptureError::Cpu(format!("the frame needs {why:?} to draw"))),
     };
     let rgba = bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
-    Ok(Drawn { rgba, approximate, on_gpu: false })
+    // The CPU painter keeps the tinted box and content but skips lens slots.
+    Ok(Drawn { rgba, approximate: approximate || !core.effect_backdrops().is_empty(), on_gpu: false })
 }
 
 // Bound the combined targets, staging buffers and renderers while allowing
@@ -779,7 +780,10 @@ fn skip_warp(gpu: &Arc<Gpu>) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn draw_pixels<S: 'static>(gpu: Option<&Arc<Gpu>>, width: u32, height: u32, rt: &mut Runtime<S>, transparent: bool) -> Result<Drawn, CaptureError> {
     if let Some(gpu) = gpu.filter(|gpu| !skip_warp(gpu)) {
-        if let Some(rgba) = draw_gpu_pixels(gpu, width, height, rt) { return Ok(Drawn { rgba, approximate: false, on_gpu: true }); }
+        if let Some(rgba) = draw_gpu_pixels(gpu, width, height, rt) {
+            let approximate = !rt.effect_backdrops().is_empty() && rune_fx::fx_support(&gpu.device.limits()).is_err();
+            return Ok(Drawn { rgba, approximate, on_gpu: true });
+        }
         eprintln!("[sheet] the GPU was lost during a capture; drawing it on the CPU");
     }
     draw_cpu_pixels(rt, width, height, transparent)
@@ -788,7 +792,7 @@ fn draw_pixels<S: 'static>(gpu: Option<&Arc<Gpu>>, width: u32, height: u32, rt: 
 /// `None` when the device was lost before the pixels came back. `Offscreen::read` panics then,
 /// which ends the process in release builds, so this reads through its own staging buffer.
 #[cfg(not(target_arch = "wasm32"))]
-fn draw_gpu_pixels<S: 'static>(gpu: &Arc<Gpu>, width: u32, height: u32, rt: &mut Runtime<S>) -> Option<Vec<u8>> {
+pub(super) fn draw_gpu_pixels<S: 'static>(gpu: &Arc<Gpu>, width: u32, height: u32, rt: &mut Runtime<S>) -> Option<Vec<u8>> {
     // Resolve images and build the frame before reserving GPU capacity.
     rt.frame(0.0);
     let _draw = DrawSlots::acquire(width, height);
@@ -805,9 +809,24 @@ fn draw_gpu_pixels<S: 'static>(gpu: &Arc<Gpu>, width: u32, height: u32, rt: &mut
         view_formats: &[],
     }));
     let readback = rune_staging::Readback::new(&gpu.device, "sheet capture readback", width, height, 4);
-    renderer.render_runtime_to_offscreen_with(&gpu.device, &gpu.queue, &target, rt, |encoder| {
-        readback.copy_from(encoder, target.texture());
-    });
+    if rt.effect_backdrops().is_empty() {
+        renderer.render_runtime_to_offscreen_with(&gpu.device, &gpu.queue, &target, rt, |encoder| {
+            readback.copy_from(encoder, target.texture());
+        });
+    } else {
+        // The default offscreen draw skips custom effect slots. Give captures the
+        // same lens pass as the editor, with shaders ready on the first frame.
+        use rune_host::frame::compositor::{CompositorArgs, render};
+        renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.core_mut().images);
+        renderer.set_sync_element_shaders(true);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        render(Some(&mut crate::glass::GlassCompositor::default()), rt, CompositorArgs {
+            device: &gpu.device, queue: &gpu.queue, encoder: &mut encoder, target: &target.view,
+            format: OFFSCREEN_FORMAT, size: (width, height), dt: 0., update_ms: 0., ui: &mut renderer,
+        });
+        readback.copy_from(&mut encoder, target.texture());
+        renderer.submit(&gpu.queue, encoder);
+    }
     let rgba = readback.try_read(&gpu.device)?;
     retain_gpu(gpu);
     Some(rgba)

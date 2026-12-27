@@ -137,6 +137,8 @@ fn multiply(m: [f32; 6], n: [f32; 6]) -> [f32; 6] {
 }
 
 pub struct Paint<'a> {
+    /// Whether Rune emits ordinary backdrop blurs on the current renderer.
+    pub blur_allowed: bool,
     pub layout: &'a Layout,
     pub styled: &'a StyledTree,
     pub doc: &'a Document,
@@ -558,7 +560,7 @@ fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4]
             let layer = draw_layer(*layer, s, w, h, padding, [0.0; 4], images)?;
             Some(clipped(el().absolute(x, y).size(cw, ch).child(layer.absolute(-x, -y)), &inner, cw, ch))
         }
-        Layer::Fill => Some(base.corners(radii).fill(color(s.background_color))),
+        Layer::Fill => Some(base.corners(radii).fill(color(s.box_color()?))),
         Layer::Blended => effect::blended(s, w, h, padding, images).map(|mixed| base.corners(radii).pixels(&mixed)),
         Layer::Linear(angle, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.linear_gradient(angle, &st))),
         Layer::Radial(center, r, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.radial_gradient(center, r, &st))),
@@ -1577,7 +1579,7 @@ impl Paint<'_> {
     fn solid(&self, i: usize) -> bool {
         let b = &self.layout.boxes[i];
         let s = &self.styled.nodes[b.styled].style;
-        !b.anonymous && s.background_color.a >= 1.0 && color_fills_box(s, b.padding)
+        !b.anonymous && s.box_color().is_some_and(|ink| ink.a >= 1.0) && color_fills_box(s, b.padding)
     }
 
     /// Whether what lies behind box `i` shows through it and mixes with its layers: it has no
@@ -1588,7 +1590,8 @@ impl Paint<'_> {
         b.anonymous || !self.solid(i) && s.opacity >= 1.0 && s.transforms().is_empty()
             && (s.position == Position::Static || s.z_index.is_none())
             && s.effects.as_deref().is_none_or(|fx| {
-                fx.blend == Blend::Normal && fx.clip.is_none() && fx.mask_images.is_empty() && fx.filter.is_empty() && fx.backdrop_blur == 0.0
+                fx.blend == Blend::Normal && fx.clip.is_none() && fx.mask_images.is_empty() && fx.filter.is_empty()
+                    && fx.material.is_none() && fx.backdrop_blur() == 0.0
             })
     }
 
@@ -1635,7 +1638,7 @@ impl Paint<'_> {
                 }
                 None => true,
             };
-            let opaque_cover = full_cover && node.style.background_color.a >= 1.0;
+            let opaque_cover = full_cover && node.style.box_color().is_some_and(|ink| ink.a >= 1.0);
             chain.push((idx, box_idx, full_cover));
             if opaque_cover {
                 break;
@@ -1652,7 +1655,7 @@ impl Paint<'_> {
             if !full_cover {
                 continue;
             }
-            let under = self.styled.nodes[idx].style.background_color;
+            let Some(under) = self.styled.nodes[idx].style.box_color() else { continue };
             let a = ground.a + under.a * (1.0 - ground.a);
             if a > 0.0 {
                 let over = |top: f32, below: f32| (top * ground.a + below * under.a * (1.0 - ground.a)) / a;
@@ -2400,7 +2403,7 @@ impl Paint<'_> {
                 layers: self.layers(group.layers, s, w, h, b.padding, &radii), clips: group.clips, soft: false,
             };
             let still = wrapper.is_none() && !b.unclipped_svg
-                && s.effects.as_deref().is_some_and(|fx| fx.filter_blur() > 0.0 && fx.backdrop_blur <= 0.0)
+                && s.effects.as_deref().is_some_and(|fx| fx.filter_blur() > 0.0 && fx.material.is_none() && fx.backdrop_blur() <= 0.0)
                 && b.children.iter().all(|&child| {
                     let [left, top, right, bottom] = self.layout.boxes[child].paint_bounds;
                     left >= x && top >= y && right <= x + w && bottom <= y + h
@@ -2413,11 +2416,7 @@ impl Paint<'_> {
             let own = if nested { el().absolute(0.0, 0.0).size(w.max(0.0), h.max(0.0)) } else { base() };
             let layered = layered || shell.layered(w, h);
             let e = effects.apply(shell.around(own, s, w, h, content), w, h, &effect::masks(self.doc, self.styled, b, self.images), layered, &base);
-            match s.backdrop_blur() {
-                // The outermost element is the one with something behind it.
-                blur if blur > 0.0 => (if nested { e.corners(circular(&radii)) } else { e }).backdrop_blur(blur),
-                _ => e,
-            }
+            effect::backdrop(e, s, &radii, w, h, nested, self.blur_allowed)
         };
         if let Some(id) = id {
             e = wrap(id, rect, group.clips, e);

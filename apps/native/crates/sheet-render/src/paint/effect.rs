@@ -9,6 +9,28 @@ use sheet_css::style::{BackgroundRepeat, EffectsStyle};
 
 use super::*;
 
+/// The outer element sees the artwork behind the entire box, even when its
+/// paint has been split into several layers for masks, borders or filters.
+pub(super) fn backdrop(mut e: El, s: &ComputedStyle, radii: &Radii, w: f32, h: f32, nested: bool, blur_allowed: bool) -> El {
+    let Some(fx) = s.effects.as_deref() else { return e };
+    let sigma = fx.backdrop_blur();
+    if sigma <= 0. && fx.material.is_none() { return e; }
+    if nested { e = e.corners(circular(radii)); }
+    let mut blur = rune::BackdropBlur::new(sigma);
+    if let Some(material) = fx.material {
+        // The lens shader has a single corner radius. Other outlines still get
+        // the frosted body and rim, without a second, mismatched silhouette.
+        if (material.kind.glass() || !blur_allowed && sigma > 0.) && plain_corners(radii, w, h).is_some_and(|r| r == [r[0]; 4]) {
+            let frost = if blur_allowed { 0. } else { sigma };
+            e = crate::glass::design(e, material, w, h, frost);
+        }
+    }
+    for step in fx.backdrop_color_steps() {
+        blur = blur.color_matrix(color_matrix(step));
+    }
+    if sigma > 0. { e.backdrop_blur(blur) } else { e }
+}
+
 /// Clip shapes and masks are drawn at up to this many pixels a side.
 const MASK_SIDE: f32 = 2_048.0;
 
@@ -91,7 +113,7 @@ impl<'a> Placement<'a> {
     /// The color below the pictures and where it shows.
     fn ground(&self, part: Part, w: f32, h: f32) -> Option<(sheet_css::Rgba, Clip)> {
         let (s, fx, _) = self.owner?;
-        Some((s.background_color, self.clipped(fx.color_clip(), part, w, h)?))
+        Some((s.box_color().unwrap_or(s.background_color), self.clipped(fx.color_clip(), part, w, h)?))
     }
 
     /// Where picture `k` lands in a `w`×`h` box. `natural` is a picture's own size.

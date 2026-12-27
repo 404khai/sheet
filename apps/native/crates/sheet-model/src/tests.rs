@@ -21,6 +21,23 @@ pub(crate) fn seeded() -> Option<u64> {
 }
 
 #[test]
+fn design_materials_round_trip_and_default_to_light() {
+    use crate::material::{Kind, Material};
+    for kind in Kind::ALL {
+        let light = Material { kind, dark: false };
+        let dark = Material { kind, dark: true };
+        assert_eq!(Material::parse(kind.name()), Some(light));
+        assert_eq!(Material::parse(&format!("  {}  LIGHT ", kind.name().to_ascii_uppercase())), Some(light));
+        assert_eq!(light.css(), kind.name());
+        assert_eq!(Material::parse(&dark.css()), Some(dark));
+        assert_ne!(light.tint(), dark.tint());
+    }
+    for invalid in ["", "none", "glass", "liquid-glass black", "vibrancy light dark", "none dark"] {
+        assert!(Material::parse(invalid).is_none());
+    }
+}
+
+#[test]
 fn operation_progress_counts_successes_without_exposing_partial_failures() {
     let doc = sample();
     let patch = |id: &str| Operation::NodePatch { id: id.into(), patch: NodePatch::Text { text: "changed".into() } };

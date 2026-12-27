@@ -141,6 +141,10 @@ impl ComputedStyle {
         };
         values.insert("display".into(), display.into());
         values.insert("background-color".into(), self.background_color.to_hex());
+        if let Some(fx) = &self.effects && let Some(material) = fx.material {
+            values.insert(sheet_model::material::PROPERTY.into(), material.css());
+            values.insert("backdrop-filter".into(), fx.backdrop_css());
+        }
         values.insert("opacity".into(), self.opacity.to_string());
         if self.display.is_flex() {
             let direction = match self.flex_direction {

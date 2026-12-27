@@ -83,7 +83,7 @@ fn frame_pipeline() {
         let start = Instant::now();
         let (styled, layout, mut lists) = lay_out_recorded(&doc, &None, images);
         let prepared = start.elapsed().as_micros();
-        let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images, scale: 2., skip: None };
+        let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images, scale: 2., skip: None };
         let view = paint.world_in(None, &|_| None, None, &mut lists, &|_, _, _, e| e);
         std::hint::black_box(&view);
         let elapsed = start.elapsed().as_micros();
@@ -124,7 +124,7 @@ fn recorded_frames_match_one_cascade_layout_and_paint_in_z_order() {
         assert_eq!((a.styled, a.rect, &a.children, &a.content), (b.styled, b.rect, &b.children, &b.content));
         assert_eq!((a.hit_bounds, a.paint_bounds), (b.hit_bounds, b.paint_bounds));
     }
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, scale: 1.75, skip: None, media: &NoMedia, images: no_images() };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, scale: 1.75, skip: None, media: &NoMedia, images: no_images() };
     assert_eq!(paint.roots()[0], layout.by_node[roots.last().expect("last")]);
     for &root in paint.roots().iter() {
         let sequence = std::cell::RefCell::new(Vec::new());
@@ -153,7 +153,7 @@ fn recorded_paint_follows_descendant_changes_with_unchanged_synthetic_roots() {
         lists
     };
     let draw = |styled: &StyledTree, layout: &Layout, mut lists: DisplayLists| {
-        let paint = Paint { doc: &doc, styled, layout, scale: 1., media: &NoMedia, images: no_images(), skip: None };
+        let paint = Paint { blur_allowed: true, doc: &doc, styled, layout, scale: 1., media: &NoMedia, images: no_images(), skip: None };
         let direct = paint.boxed_with(root, [0.; 2], &|_| None, &|_, _, _, e| e).expect("direct");
         let replay = lists.paint(&paint, root, [0.; 2], &|_| None, &|_, _, _, e| e).expect("replay");
         assert_eq!(replay.children[0].vis.fill, direct.children[0].vis.fill);
@@ -179,7 +179,7 @@ fn recording_culls_only_paint_and_replays_after_the_view_moves() {
     let doc = multi_frame("", "");
     let bounds = [1., 1., 50., 50.];
     let (styled, layout, mut lists) = lay_out_visible(&doc, &None, no_images(), Some(bounds));
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1. };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1. };
     let roots = paint.roots();
     assert_eq!(roots.len(), 12);
     let visible = roots.iter().filter(|&&r| !paint.clipped_outside(r, bounds)).count();
@@ -328,7 +328,7 @@ fn foreground_blur_cache_requires_children_to_fit_the_group() {
         let images = no_images();
         let (styled, layout) = lay_out(&doc, &None, images);
         let frames = Frames::default();
-        let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
+        let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
         let root = layout.boxes[0].children[0];
         let mut deepest = root;
         while let Some(&child) = layout.boxes[deepest].children.first() { deepest = child; }
@@ -363,6 +363,112 @@ fn box_pixels_draws_only_the_requested_box_at_its_own_origin() {
     let rgba = raster.rgba();
     assert!(near(&image::Rgba(rgba[..4].try_into().unwrap()), [255, 0, 0]));
     assert!(rgba[3].abs_diff(128) <= 1);
+}
+
+#[test]
+fn design_materials_sample_the_artwork_but_leave_corners_and_content_sharp() {
+    let shot = |css: &str| capture_or_skip(material_frame(css), &opts(None, 1.));
+    let Some(capture) = shot("-sheet-material:vibrancy-sidebar") else { return };
+    let light = decode(&capture);
+    assert_eq!(light.dimensions(), (168, 112));
+    assert!(near(light.get_pixel(17, 17), [16, 32, 96]), "the rounded corner still shows the stage");
+    for x in [76, 91] {
+        assert!(near(light.get_pixel(x, 50), [0, 255, 0]), "a child is never blurred into its backdrop");
+    }
+    let Some(dark) = shot("-sheet-material:vibrancy-sidebar dark") else { return };
+    let dark = decode(&dark);
+    assert!(light.get_pixel(55, 55)[0].saturating_sub(dark.get_pixel(55, 55)[0]) > 30);
+    if !capture.gpu_limited {
+        // The red and blue halves meet under the pane. A solid tint would retain
+        // their hard seam, a background blur softens it in both directions.
+        let a = light.get_pixel(83, 36);
+        let b = light.get_pixel(84, 36);
+        assert!(a[0].abs_diff(b[0]) < 12 && a[2].abs_diff(b[2]) < 12, "{a:?} {b:?}");
+        assert!(light.get_pixel(50, 56)[0] < light.get_pixel(118, 56)[0]);
+    }
+}
+
+fn material_frame(css: &str) -> Document {
+    let markup = format!("<main style='position:relative;width:168px;height:112px;background:#102060'>\
+        <div style='position:absolute;left:84px;top:0;width:84px;height:112px;background:#ec3020'></div>\
+        <div style='position:absolute;left:23px;top:0;width:4px;height:112px;background:white'></div>\
+        <aside style='position:absolute;left:16px;top:16px;width:136px;height:80px;border-radius:24px;{css}'>\
+        <div style='position:absolute;left:60px;top:28px;width:16px;height:16px;background:#0f0'></div></aside></main>");
+    let empty = Document::empty("material", "Material", 0.);
+    let plan = empty.import_html(&markup, sheet_model::html::Target::Append { parent: None }).expect("import");
+    empty.apply(&sheet_model::Transaction::new("Material", plan.operations)).expect("apply").document
+}
+
+#[test]
+fn design_materials_refract_a_stripe_inside_the_glass_only() {
+    let doc = material_frame("-sheet-material:liquid-glass-clear;backdrop-filter:blur(0px)");
+    let Some(shot) = capture_or_skip(doc, &opts(None, 1.)) else { return };
+    let image = decode(&shot);
+    assert!(near(image.get_pixel(25, 8), [255, 255, 255]));
+    assert!(near(image.get_pixel(17, 17), [16, 32, 96]));
+    assert!(near(image.get_pixel(76, 50), [0, 255, 0]));
+    if shot.gpu_limited { return; }
+    // At the left bevel the lens samples further into the box. Find the
+    // refracted white stripe well away from the single-pixel specular edge.
+    let stripe = (19..23).map(|x| image.get_pixel(x, 56)[1]).max().expect("stripe");
+    assert!(stripe > 148, "the glass must displace the stripe, brightest green was {stripe}");
+    assert!(image.get_pixel(20, 8)[1] < 48);
+}
+
+#[test]
+fn design_materials_keep_an_isolated_glass_export_transparent_at_retina_scale() {
+    let doc = Document::empty("glass", "Toolbar", 0.);
+    let html = "<aside style='position:relative;width:136px;height:80px;border-radius:24px;-sheet-material:liquid-glass'>\
+        <div style='position:absolute;left:60px;top:28px;width:16px;height:16px;background:#0f0'></div></aside>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let pane = plan.roots[0].clone();
+    let doc = doc.apply(&sheet_model::Transaction::new("Toolbar", plan.operations)).expect("apply").document;
+    let Some(shot) = capture_or_skip(doc, &opts(Some(&pane), 2.)) else { return };
+    let image = decode(&shot);
+    assert_eq!(image.dimensions(), (272, 160));
+    assert_eq!(image.get_pixel(2, 2)[3], 0);
+    let tint = image.get_pixel(70, 80);
+    assert!(near(tint, [255, 255, 255]) && tint[3].abs_diff(58) < 3, "{tint:?}");
+    assert_eq!(image.get_pixel(128, 64).0, [0, 255, 0, 255]);
+}
+
+#[test]
+fn design_materials_frost_on_a_gpu_with_automatic_blur_disabled() {
+    let gpu = match capture::gpu() {
+        Ok(gpu) => gpu,
+        Err(_) if std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() => return,
+        Err(e) => panic!("gpu: {e}"),
+    };
+    if rune_fx::fx_support(&gpu.device.limits()).is_err() || sheet_shaders::gpu::is_warp(&gpu) { return; }
+    let doc = material_frame("-sheet-material:vibrancy-sidebar");
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let paint = Paint { blur_allowed: false, doc: &doc, styled: &styled, layout: &layout,
+        media: &NoMedia, images: no_images(), skip: None, scale: 1. };
+    let root = layout.boxes[0].children[0];
+    let [x, y, w, h] = layout.boxes[root].rect;
+    let view = rune::el().size(w, h).child(paint.boxed(root, [x, y], &|_| None).expect("frame"));
+    let mut rt = rune::Runtime::new(view, |view, _| view.clone(), (168., 112.), rune::Env::new(false, 1.));
+    rt.set_blur_policy(rune::BlurPolicy::Disabled);
+    let pixels = capture::draw_gpu_pixels(&gpu, 168, 112, &mut rt).expect("GPU frost");
+    let pane = image::RgbaImage::from_raw(168, 112, pixels).expect("an RGBA frame");
+    assert!(near(pane.get_pixel(17, 17), [16, 32, 96]), "{:?}", pane.get_pixel(17, 17));
+    assert!(near(pane.get_pixel(76, 50), [0, 255, 0]));
+    let red = |x| pane.get_pixel(x, 36)[0];
+    assert!(red(83).abs_diff(red(84)) < 12, "the GPU should soften the seam");
+    assert!(red(50) < red(118), "the panel should pick up the artwork");
+}
+
+#[test]
+fn design_materials_retain_a_translucent_tint_and_content_in_software() {
+    let doc = material_frame("background:white;-sheet-material:liquid-glass");
+    let scene = capture::scene(Arc::new(doc), &opts(None, 1.), true).expect("scene");
+    let (shot, ()) = capture::draw_with(Err(CaptureError::Gpu("no adapter".into())), scene, 1., ImageFormat::Png, false, |_, _| ())
+        .expect("software fallback");
+    assert!(shot.approximate, "missing refraction should be reported");
+    let image = decode(&shot);
+    assert!(near(image.get_pixel(76, 50), [0, 255, 0]));
+    let under = image.get_pixel(50, 55);
+    assert!(under[0] > 45 && under[0] < 240 && under[2] > under[0], "{under:?}");
 }
 
 #[test]
@@ -1571,7 +1677,7 @@ fn zoomed_out_rows_keep_controls_and_a_hint_of_their_text() {
     let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
     let doc = doc.apply(&sheet_model::Transaction::new("Rows", plan.operations)).expect("insert").document;
     let (styled, layout) = lay_out(&doc, &None, no_images());
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
     let frame = paint.boxed_lod(paint.roots()[0], [0., 0.], 0.12, &|_| None, &|_, _, _, e| e).expect("preview");
     let mut rt = rune::Runtime::new(frame, |el, _| el.clone(), (900., 600.), rune::Env::default());
     rt.frame(0.);
@@ -1595,7 +1701,7 @@ fn lod_paint_prunes_subpixel_text_and_keeps_frame_structure() {
     let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
     let doc = doc.apply(&sheet_model::Transaction::new("seed", plan.operations)).unwrap().document;
     let (styled, layout) = lay_out(&doc, &None, no_images());
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
     let root = paint.roots()[0];
 
     let full = paint.boxed_with(root, [0.0, 0.0], &|_| None, &|_, _, _, e| e).expect("full");
@@ -1783,7 +1889,7 @@ fn background_tiles(extra: &str, images: &Images) -> Vec<[f32; 4]> {
     let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
     let doc = doc.apply(&sheet_model::Transaction::new("seed", plan.operations)).expect("insert").document;
     let (styled, layout) = lay_out(&doc, &None, no_images());
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images, skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images, skip: None, scale: 1.0 };
     let root = paint.roots()[0];
     let box_el = paint.boxed_with(root, [0.0, 0.0], &|_| None, &|_, _, _, e| e).expect("painted box");
     let layer = box_el.children.first().expect("a background layer");
@@ -2353,7 +2459,7 @@ fn a_line_limit_keeps_blank_lines_taller_lines_and_the_whole_text_for_screen_rea
     let (.., [_, _, _, two]) = lay("", "<span style='font-size:60px'>Tall</span><br>b<br>c");
     assert_eq!(two, 95.0, "a 75px line and a 20px one");
     let (doc, styled, layout, run, _) = lay("width:120px", "One two three four internationalization and more");
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
     let painted = paint.boxed_with(paint.roots()[0], [0.0, 0.0], &|_| None, &|_, _, _, e| e).expect("painted");
     let mut runtime = rune::Runtime::new(painted, |el, _| el.clone(), (400., 100.), rune::Env::default());
     runtime.frame(0.0);
@@ -2834,7 +2940,7 @@ fn frames_at(zoom: f32, boxes: &[&str]) -> Vec<rune::El> {
     let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
     let doc = base.apply(&sheet_model::Transaction::new("Frames", plan.operations)).expect("insert").document;
     let (styled, layout) = lay_out(&doc, &None, no_images());
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images: no_images(), media: &NoMedia, skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, images: no_images(), media: &NoMedia, skip: None, scale: 1.0 };
     let roots = paint.roots();
     assert_eq!(roots.len(), boxes.len());
     let lod = canvas_lod(zoom, roots.len());
@@ -3899,7 +4005,7 @@ fn letters_in_a_later_frame_are_filled_with_their_own_background() {
     // Frames without anything in common are recorded apart, then joined as one page.
     let doc = multi_frame("", text);
     let (styled, layout, mut lists) = lay_out_recorded(&doc, &None, no_images());
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1. };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1. };
     let holds = |b: &sheet_layout::LaidBox| matches!(&b.content, sheet_layout::Content::Text(run) if run.text == "H");
     let at = layout.boxes.iter().position(|b| holds(b)).expect("text");
     let root = *layout.boxes[0].children.iter().rfind(|&&root| root < at).expect("frame");
@@ -3986,7 +4092,7 @@ fn painted_tile(box_: &str) -> rune::El {
     let images = no_images();
     let (styled, layout) = lay_out(&doc, &None, images);
     let frames = Frames::default();
-    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
     let root = layout.boxes[0].children[0];
     let [x, y, ..] = layout.boxes[root].rect;
     paint.boxed(root, [x, y], &|_| None).expect("the tile draws")
@@ -4355,7 +4461,7 @@ fn three_hidden_layers_do_not_warm_the_still_cache() {
         let doc = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("insert").document;
         let images = Images::default();
         let (styled, layout) = lay_out(&doc, &None, &images);
-        let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: &images, scale: 1., skip: None };
+        let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: &images, scale: 1., skip: None };
         assert!(paint.boxed(paint.roots()[0], [0., 0.], &|_| None).is_none());
         assert!(images.three.get().is_none(), "{rule}");
     }

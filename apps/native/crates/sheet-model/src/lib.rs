@@ -28,6 +28,7 @@ pub mod merge;
 pub mod frames;
 pub mod guest;
 mod layer_state;
+pub mod material;
 mod nodes;
 pub mod ops;
 pub mod pages;

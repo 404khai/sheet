@@ -226,11 +226,14 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
             }
             moved |= !node.style.transforms().is_empty();
             if let Some(fx) = &node.style.effects {
-                if fx.backdrop_blur > 0.0 {
+                // Materials sample live content, including a layer being dragged.
+                if fx.material.is_some() { return false; }
+                let sigma = fx.backdrop_blur();
+                if sigma > 0.0 {
                     let [bx, by, bw, bh] = b.rect;
                     if moved || !opaque_backdrop || [bx - rx, by - ry, (rx + rw) - (bx + bw), (ry + rh) - (by + bh)]
-                        .into_iter().any(|inset| inset < fx.backdrop_blur)
-                        || shows_neighbor(paint, root, b.rect, fx.backdrop_blur)
+                        .into_iter().any(|inset| inset < sigma)
+                        || shows_neighbor(paint, root, b.rect, sigma)
                     {
                         return false;
                     }
