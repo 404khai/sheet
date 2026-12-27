@@ -89,7 +89,9 @@ pub(super) struct PageLayout {
 
 impl PageLayout {
     pub(super) fn full(doc: &Document, page: &PageId, images: &Images, bounds: Option<[f32; 4]>) -> Self {
-        let record_lists = doc.visible_roots(page).len() <= 32;
+        // Display lists are recorded per layout root. On an added page that
+        // would record the entire page, but the canvas paints its children.
+        let record_lists = page.is_none() && doc.roots.iter().filter(|id| !doc.is_page_node(id)).nth(32).is_none();
         let ((styled, layout, lists), awaits) = Images::awaiting(|| {
             if record_lists {
                 lay_out_visible(doc, page, images, bounds)

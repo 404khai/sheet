@@ -840,7 +840,7 @@ impl Editor {
     fn play_hit(&self, play: &Prototype, point: [f32; 2]) -> Option<NodeId> {
         let (_, styled, layout) = play.render.as_ref()?;
         let index = *layout.by_node.get(&play.current)?;
-        Self::hit_layout(styled, layout, index, point, true)
+        self.hit_layout(styled, layout, index, point, true)
     }
 
     fn play_actions(

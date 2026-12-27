@@ -21,6 +21,7 @@ use crate::css_geom::{
 use crate::text_host::{color, span_boxes, spans, style};
 
 pub(crate) mod effect;
+mod overview;
 pub(crate) mod picture;
 pub(crate) mod record;
 pub use record::DisplayLists;
@@ -2037,6 +2038,12 @@ fn outside(b: &LaidBox, [left, top, right, bottom]: [f32; 4]) -> bool {
     !b.unclipped_svg && (x1 < left || y1 < top || x0 > right || y0 > bottom)
 }
 
+enum Children<'a> {
+    All,
+    Recorded(&'a mut Frame),
+    Mounted(Vec<(usize, El)>),
+}
+
 impl Paint<'_> {
     fn media_frame(&self, id: &str, node: &Styled, w: f32, h: f32) -> Option<MediaFrame> {
         self.media.frame(id).or_else(|| {
@@ -2125,7 +2132,42 @@ impl Paint<'_> {
         &self, i: usize, parent: [f32; 2], live: &dyn Fn(&str) -> Option<El>,
         wrap: &impl Fn(&str, [f32; 4], bool, El) -> El,
     ) -> Option<El> {
-        self.draw(i, parent, live, wrap, None)
+        self.draw(i, parent, live, wrap, Children::All)
+    }
+
+    /// An added page or a single large group of free-positioned frames can
+    /// keep its CSS box while the canvas mounts its children independently.
+    /// A transform or filter on the group would invalidate their paint bounds.
+    pub fn canvas_container(&self, parent: usize) -> Option<usize> {
+        let &[i] = self.layout.boxes.get(parent)?.children.as_slice() else { return None };
+        let b = &self.layout.boxes[i];
+        let node = &self.styled.nodes[b.styled];
+        if b.anonymous || b.children.is_empty()
+            || matches!(b.children.as_slice(), [only] if self.layout.boxes[*only].anonymous)
+            || !matches!(b.content, Content::Box) || !node.style.visible || node.style.opacity <= 0.001
+            || node.style.effects.as_deref().is_some_and(|fx| !fx.transforms.is_empty() || !fx.filter.is_empty())
+        {
+            return None;
+        }
+        if self.doc.is_page_node(node.node_id()?) {
+            return Some(i);
+        }
+        // Leave small groups, inline content and flow layouts on the normal
+        // paint path. Only split a group with many independent frames.
+        (b.children.len() >= 32 && b.children.iter().all(|&child| {
+            let frame = &self.layout.boxes[child];
+            !frame.anonymous && matches!(frame.content, Content::Box)
+                && self.styled.nodes[frame.styled].style.position == Position::Absolute
+        })).then_some(i)
+    }
+
+    /// Keep the container's background, clip, opacity and stacking around
+    /// the mounted children. Their positions are relative to its border box.
+    pub fn boxed_container(
+        &self, i: usize, parent: [f32; 2], frames: Vec<(usize, El)>, live: &dyn Fn(&str) -> Option<El>,
+        wrap: &impl Fn(&str, [f32; 4], bool, El) -> El,
+    ) -> Option<El> {
+        self.draw(i, parent, live, wrap, Children::Mounted(frames))
     }
 
     /// Zoomed-out level-of-detail paint: prunes sub-pixel boxes, illegible text runs, and
@@ -2300,7 +2342,7 @@ impl Paint<'_> {
 
     fn draw(
         &self, i: usize, parent: [f32; 2], live: &dyn Fn(&str) -> Option<El>,
-        wrap: &impl Fn(&str, [f32; 4], bool, El) -> El, mut frame: Option<&mut Frame>,
+        wrap: &impl Fn(&str, [f32; 4], bool, El) -> El, mut children: Children<'_>,
     ) -> Option<El> {
         let b = &self.layout.boxes[i];
         let node = &self.styled.nodes[b.styled];
@@ -2311,9 +2353,9 @@ impl Paint<'_> {
         let s = &node.style;
         let [x, y, w, h] = b.rect;
         let rect = [x - parent[0], y - parent[1], w, h];
-        let op = match frame.as_deref_mut() {
-            Some(frame) => frame.next(i)?,
-            None => Op::new(self.doc, self.styled, self.layout, i),
+        let op = match &mut children {
+            Children::Recorded(frame) => frame.next(i)?,
+            _ => Op::new(self.doc, self.styled, self.layout, i),
         };
         let base = || {
             let e = el().absolute(rect[0], rect[1]).size(w.max(0.0), h.max(0.0));
@@ -2361,7 +2403,11 @@ impl Paint<'_> {
         };
         let media = id.and_then(|id| self.media_frame(id, node, w, h));
         let radii = group.radii;
-        let mut content = Vec::with_capacity(b.children.len() + 1);
+        let count = match &children {
+            Children::Mounted(frames) => frames.len(),
+            _ => b.children.len(),
+        };
+        let mut content = Vec::with_capacity(count + 1);
         content.extend(media.map(|px| media_layer(px, w, h, &radii)));
         match group.leaf.map(|leaf| *leaf) {
             Some(Leaf::Svg(shape)) => content.push(el().absolute(0.0, 0.0).size(w, h).shape(shape)),
@@ -2374,18 +2420,26 @@ impl Paint<'_> {
                 content.push(self.picture(src, s, w, h, b.padding));
             },
         }
-        let mut drawn = Vec::with_capacity(b.children.len());
-        if let Some(frame) = frame {
-            for _ in &b.children {
-                let c = frame.next_index()?;
-                if let Some(child) = self.draw(c, [x, y], live, wrap, Some(frame)) {
+        let mut drawn = Vec::with_capacity(count);
+        match children {
+            Children::Recorded(frame) => {
+                for _ in &b.children {
+                    let c = frame.next_index()?;
+                    if let Some(child) = self.draw(c, [x, y], live, wrap, Children::Recorded(frame)) {
+                        self.stack(i, c, child, live, &mut drawn);
+                    }
+                }
+            }
+            Children::Mounted(frames) => {
+                for (c, child) in frames {
                     self.stack(i, c, child, live, &mut drawn);
                 }
             }
-        } else {
-            for &c in in_paint_order(self.layout, self.styled, &b.children).iter() {
-                if let Some(child) = self.boxed_with(c, [x, y], live, wrap) {
-                    self.stack(i, c, child, live, &mut drawn);
+            Children::All => {
+                for &c in in_paint_order(self.layout, self.styled, &b.children).iter() {
+                    if let Some(child) = self.boxed_with(c, [x, y], live, wrap) {
+                        self.stack(i, c, child, live, &mut drawn);
+                    }
                 }
             }
         }

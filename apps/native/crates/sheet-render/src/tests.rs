@@ -1612,6 +1612,13 @@ fn lod_paint_prunes_subpixel_text_and_keeps_frame_structure() {
     assert!(lod_els.iter().any(|e| e.text.as_deref() == Some("Hero")), "large 48px display text stays visible at 0.12 LOD");
     assert!(!lod_els.iter().any(|e| e.text.as_deref() == Some("Card heading")), "sub-pixel 14px text is pruned at 0.12 LOD");
     assert!(!lod_els.iter().any(|e| e.text.as_deref() == Some("Body copy")), "sub-pixel 11px text is pruned at 0.12 LOD");
+
+    let tier = canvas_lod(0.093, 500).expect("overview");
+    let overview = paint.boxed_lod(root, [0.; 2], tier, &|_| None, &|_, _, _, e| e).expect("overview frame");
+    let mut rt = rune::Runtime::new(overview, |el, _| el.clone(), (400., 320.), rune::Env::default());
+    rt.frame(0.);
+    assert!(rt.elements().len() < lod_els.len(), "skip tiny text hints in the full-page overview");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Hero")));
 }
 
 #[test]

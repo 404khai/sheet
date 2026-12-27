@@ -134,6 +134,24 @@ The first four cases run eight warmups and 100 measured iterations. For a quick 
 cargo test --locked --release -p sheet benchmarks::editing -- --ignored --exact --nocapture
 ```
 
+### Large designs
+
+From `apps/native`, run the same 500 screens on Page 1, on an added page and in a single section on an added page. A fourth case, `material_page_500_frames`, uses 3,000 translucent panels with CSS backdrop filters and Liquid Glass and vibrancy presets. Expect 1,500 nonzero blurs on CSS-only builds and 2,500 on builds with native materials. The other 500 panels use clear glass with an explicit zero blur.
+
+```sh
+cargo test --locked --release -p sheet --lib 500_frames -- --ignored --nocapture --test-threads=1
+cargo test --locked --release -p sheet --lib flat_page_navigation -- --ignored --nocapture
+cargo test --locked -p sheet-db --lib large_design_reopens_at_the_limit -- --ignored
+```
+
+Each screen contains six cards, giving about 15,500 nodes. The tests report median and p95 times in microseconds for panning across frame boundaries at 100% (`pan_across`), pinching near 100% (`zoom_in`) and pinching around the fit-to-page view (`zoom_out`). Each step includes input handling and a headless Rune frame, excluding display presentation. The tests discard eight warmups and measure 100 steps per gesture by default. Use the same benchmark source, window size and `SHEET_BENCH_SAMPLES` on both builds.
+
+`flat_page_navigation` puts 250,001 rectangles directly on one added page. It measures hover, pan and zoom near actual size, panning with a distant selection and zooming around the fitted overview. Zoomed-out views can draw consecutive plain fills in a single shape. Below 1%, the editor can sample dense groups of tiny opaque rectangles into images with a combined 16 MiB pixel budget per mounted overview. Selected layers, effects, media and text keep their individual paint paths. Hit testing and exports always use the design geometry.
+
+The SQLite test saves a design with one million nodes across 50 added pages, checks that the next layer is rejected, and reopens the file from disk.
+
+The editor keeps up to 16 inactive page layouts with a combined estimated budget of 20 MiB. The estimate covers the main style, box and index entries. It excludes the open document, active layout, variable-length data, images and renderer resources. Measure process memory separately.
+
 ## Apple Silicon frame preparation and idle checks
 
 From `apps/native` on macOS, with an awake display and the test window visible:

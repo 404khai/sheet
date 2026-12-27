@@ -186,6 +186,20 @@ pub(crate) fn clips(style: &ComputedStyle) -> bool {
     style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible
 }
 
+/// Rune's layer cache isolates the subtree from previously painted siblings.
+/// A backdrop filter or a lens must keep sampling those siblings as they move.
+/// Check the actual paint once on a frame memo miss, including sharp lenses
+/// whose blur radius is zero.
+pub(crate) fn cache_if_independent(frame: rune::El) -> rune::El {
+    fn reads_backdrop(el: &rune::El) -> bool {
+        el.vis.cold.rare_extra_get().is_some_and(|fx| {
+            fx.backdrop_blur > 0. || fx.effect.is_some_and(|slot| slot.backdrop)
+        }) || el.children.iter().any(reads_backdrop)
+    }
+
+    if reads_backdrop(&frame) { frame } else { frame.cache() }
+}
+
 /// Whether glass at `rect` visibly picks up a frame painted before `root`. Past 2.5σ a blur
 /// carries under 1% of what it samples.
 fn shows_neighbor(paint: &Paint<'_>, root: usize, [x, y, w, h]: [f32; 4], blur: f32) -> bool {
