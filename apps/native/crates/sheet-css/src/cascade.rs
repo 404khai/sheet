@@ -1023,7 +1023,10 @@ impl StyledTree {
                             continue;
                         }
                         let mut bindings = Vec::new();
-                        let Some(v) = substitute_traced(raw, &own_vars, 0, trace.is_some().then_some(&mut bindings)) else { continue };
+                        // Failed substitution is invalid at computed-value time.
+                        // The winning declaration still replaces earlier values.
+                        let v = substitute_traced(raw, &own_vars, 0, trace.is_some().then_some(&mut bindings))
+                            .unwrap_or(Cow::Borrowed("unset"));
                         // An SVG attribute may leave out the unit CSS asks for.
                         let attribute = svg && *inline == 0 && rule.is_none();
                         let v = if attribute && matches!(k, "font-size" | "letter-spacing") && v.trim().parse::<f32>().is_ok_and(f32::is_finite) {

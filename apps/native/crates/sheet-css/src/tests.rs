@@ -12,6 +12,30 @@ fn resetting_a_custom_property_reveals_the_fallback_instead_of_the_inherited_val
 }
 
 #[test]
+fn failed_variable_substitution_unsets_the_winning_declaration() {
+    let style = style_of("<style>:root{color:#446688}nav{background-color:red;color:green}</style>\
+        <nav style='--surface:initial;background-color:var(--surface);color:var(--missing)'></nav>");
+    assert!(!style.background_color.is_visible());
+    assert_eq!(style.color.to_hex(), "#446688");
+    let shorthand = style_of("<style>nav{background-color:red}</style><nav style='background:var(--missing)'></nav>");
+    assert!(!shorthand.background_color.is_visible());
+}
+
+#[test]
+fn preview_probes_positive_and_negated_interactions_independently() {
+    let document = Document::empty("d", "Preview", 0.);
+    let html = document.import_html("<nav class='card'></nav>", sheet_model::html::Target::Append { parent: None }).unwrap();
+    let document = document.apply(&sheet_model::Transaction::new("Preview", html.operations)).unwrap().document;
+    let index = document.index();
+    let possible = |s| crate::rules::preview_selector_matches(&document, &index, s);
+    assert!(possible(".card:hover:not(:active)"));
+    assert!(possible(".card:active:not(:hover)"));
+    assert!(possible(".card:is(:focus-visible,:hover):not(:active)"));
+    assert!(!possible(".missing:hover:not(:active)"));
+    assert!(!possible(".card:hover:not(:hover)"));
+}
+
+#[test]
 fn design_materials_allow_an_explicit_blur_and_ordered_backdrop_filters() {
     let s = style_of("<div style='-sheet-material:liquid-glass dark;backdrop-filter:blur(3px) saturate(120%) blur(4px) brightness(0.8)'></div>");
     assert_eq!(s.backdrop_blur(), 3.);
