@@ -205,6 +205,61 @@ fn marquee_checks_overflow_before_rotating_the_frame() {
 }
 
 #[test]
+fn marquee_keeps_a_visible_child_at_a_tiny_scale() {
+    let mut rt = canvas(|ed, db| {
+        let html = "<main style='position:absolute;left:40px;top:40px;width:200px;height:200px;overflow:hidden'>
+            <div style='position:absolute;left:50px;top:50px;width:10000px;height:10000px;transform-origin:0 0;transform:scale(0.0003)'></div>
+        </main>";
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("fixture");
+        ed.transact(db, sheet_model::Transaction::new("Scaled layer", plan.operations));
+    });
+    let (_, ids) = kids(&rt);
+    sweep(&mut rt, [60., 60.], [120., 120.], Mods::NONE);
+    assert_eq!(selection(&rt), ids, "the 3 × 3 projected box is inside the frame");
+}
+
+#[test]
+fn marquee_excludes_layers_inside_a_transparent_frame_or_page() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_page(db);
+        let page = ed.page.clone().expect("page");
+        ed.add_rect(db, [40., 40., 200., 200.]);
+        let frame = ed.selected.clone().expect("frame");
+        ed.add_rect(db, [80., 80., 20., 20.]);
+        let child = ed.selected.clone().expect("child");
+        let area = [0., 0., 300., 300.];
+        ed.select_marquee(Some(&frame), area, false);
+        assert_eq!(ed.selected.as_ref(), Some(&child));
+        for id in [&frame, &page] {
+            ed.patch_styles(db, id, [("opacity".into(), Some("0".into()))].into(), "Transparent");
+            ed.select_marquee(Some(&frame), area, false);
+            assert!(ed.selected.is_none(), "hidden by {id}");
+            ed.select_marquee(None, area, false);
+            assert!(ed.selected.is_none(), "no visible frames");
+            ed.undo(db);
+        }
+    });
+}
+
+#[test]
+fn marquee_respects_rounded_clips_and_keeps_partially_visible_children() {
+    let mut rt = canvas(|ed, db| {
+        let html = "<main style='position:absolute;left:40px;top:40px;width:200px;height:200px;overflow:hidden;border-radius:50%'>
+            <div style='position:absolute;left:1px;top:1px;width:10px;height:10px'></div>
+            <div style='position:absolute;left:26px;top:26px;width:10px;height:10px'></div>
+            <div style='position:absolute;left:40px;top:2px;width:120px;height:5px'></div>
+        </main>";
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("fixture");
+        ed.transact(db, sheet_model::Transaction::new("Round frame", plan.operations));
+    });
+    let (_, ids) = kids(&rt);
+    sweep(&mut rt, [210., 100.], [40., 40.], Mods::NONE);
+    assert_eq!(selection(&rt), ids[1..], "the strip crosses the circle even with all four corners outside");
+}
+
+#[test]
 fn frame_marquee_on_a_translated_page_finds_distant_indexed_children() {
     let mut app = App::init_at(":memory:".into(), true);
     app.create();

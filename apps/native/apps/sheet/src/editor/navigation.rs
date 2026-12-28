@@ -2,6 +2,8 @@ use super::{Document, Editor, Gesture, HashMap, HashSet, Node, NodeId, Operation
 use sheet_db::Db;
 use std::sync::{Arc, Weak};
 
+mod clip;
+
 /// One conservative rectangle per run of siblings. Keep the document's
 /// order, so narrowing the search cannot reorder equal z-indices.
 #[derive(Default)]
@@ -80,23 +82,6 @@ impl Siblings {
         }
         out
     }
-}
-
-/// Test the child's border box against the parent's padding box before the
-/// parent transform. For a rotated or skewed child the two rectangles must
-/// overlap along both the parent's axes and the child's own axes.
-fn intersects_clip(rect: [f32; 4], style: &sheet_css::ComputedStyle, [x, y, w, h]: [f32; 4]) -> bool {
-    if w <= 0. || h <= 0. || rect[2] <= 0. || rect[3] <= 0. { return false; }
-    let overlaps = |[l, t, width, height]: [f32; 4]| l < x + w && t < y + h && l + width > x && t + height > y;
-    if style.transforms().is_empty() { return overlaps(rect); }
-    let transform = sheet_render::paint::BoxTransform::new(rect, style);
-    if !overlaps(transform.bounds(rect)) { return false; }
-
-    let corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(|p| transform.unproject(p));
-    (0..2).all(|axis| {
-        corners.iter().flatten().any(|p| p[axis] > rect[axis])
-            && corners.iter().flatten().any(|p| p[axis] < rect[axis] + rect[axis + 2])
-    })
 }
 
 impl Editor {
@@ -232,11 +217,18 @@ impl Editor {
             }
             None => self.frame_parent(),
         };
+        // Opacity hides a subtree without changing the children's computed values.
+        if std::iter::successors(Some(parent), |&i| self.styled.nodes[i].parent)
+            .any(|i| self.styled.nodes[i].style.opacity <= 0.001)
+        {
+            if !add { self.select(None); }
+            return;
+        }
         let scope = frame.or(self.page.as_deref());
         let container = &self.styled.nodes[parent];
         let clip = scope.filter(|_| crate::frame_cache::clips(&container.style))
             .and_then(|id| self.layout.by_node.get(id))
-            .map(|&i| sheet_render::css_geom::padding_box(self.layout.boxes[i].rect, &container.style));
+            .map(|&i| clip::Clip::new(&self.layout.boxes[i], &container.style));
         let inside = |i: usize| {
             let id = self.frame_id(i)?;
             let style = &self.styled.nodes[i].style;
@@ -244,9 +236,9 @@ impl Editor {
             let [l, t, width, height] = Self::projected_rect(&self.styled, &self.layout, id)?;
             let enclosed = width > 0. && height > 0. && l >= x && t >= y && l + width <= x + w && t + height <= y + h;
             if !enclosed { return None; }
-            if let Some(clip) = clip {
+            if let Some(clip) = &clip {
                 let rect = self.layout.boxes[*self.layout.by_node.get(id)?].rect;
-                if !intersects_clip(rect, style, clip) { return None; }
+                if !clip.intersects(rect, style) { return None; }
             }
             self.can_move(id).then(|| id.to_owned())
         };
