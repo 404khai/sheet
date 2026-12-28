@@ -7,14 +7,12 @@ The test logs, per-process resource use and per-round quantiles stay in output.
 
 import argparse
 import csv
-from contextlib import closing
 import json
 import math
 import os
 from pathlib import Path
 import shutil
 import statistics
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -64,25 +62,39 @@ def build_pair(folder, executable, motion):
     build(ROOT, folder / "head", executable, motion)
 
 
-def measure(proc, start):
+def command(args, data):
+    # On Linux a direct vfork/exec child can inherit the Python driver's
+    # memory high-water mark. GNU time measures its own fresh child instead.
+    if sys.platform.startswith("linux"):
+        return ["/usr/bin/time", "-f", "%M", "-o", data / "peak-kib", *args]
+    return args
+
+
+def measure(proc, start, data):
     _, status, usage = os.wait4(proc.pid, 0)
     proc.returncode = os.waitstatus_to_exitcode(status)
     wall = time.perf_counter() - start
     cpu = usage.ru_utime + usage.ru_stime
-    rss = usage.ru_maxrss / (1024 ** 2 if sys.platform == "darwin" else 1024)
+    if sys.platform.startswith("linux"):
+        rss = int((data / "peak-kib").read_text().splitlines()[-1]) / 1024
+    else:
+        rss = usage.ru_maxrss / (1024 ** 2 if sys.platform == "darwin" else 1024)
     return dict(wall_s=wall, cpu_s=cpu, peak_rss_mib=rss)
 
 
 def mcp(binary, data, log, samples):
     """Time stdio round trips including serialization, with the layout miss separate."""
-    with closing(sqlite3.connect(data / "sheet.db")) as db:
-        design, raw = db.execute("SELECT id, json_extract(canvas_document, '$.roots') FROM design").fetchone()
-        roots = json.loads(raw)
-    if len(roots) != 100_000:
-        raise ValueError("Expected 100,000 roots")
+    # Same deterministic identifiers as the Rust seed. Do not warm the
+    # document or allocate the entire root list before a cold request.
+    design = f"design_{0:032x}"
+
+    def frame(index):
+        key = ((index + 1) * 0x9E3779B97F4A7C15_D1B54A32D192ED03) % (1 << 128)
+        return f"element_{key:032x}"
+
     env = dict(os.environ, SHEET_DATA_DIR=str(data), SHEET_SQLITE_PATH=str(data / "sheet.db"))
     start = time.perf_counter()
-    with log.open("w") as out, subprocess.Popen([binary, "mcp", "--stdio"], stdin=subprocess.PIPE,
+    with log.open("w") as out, subprocess.Popen(command([binary, "mcp", "--stdio"], data), stdin=subprocess.PIPE,
                                                stdout=subprocess.PIPE, text=True, env=env) as proc:
         def rpc(num, method, params):
             request = json.dumps(dict(jsonrpc="2.0", id=num, method=method, params=params))
@@ -100,8 +112,8 @@ def mcp(binary, data, log, samples):
                                       clientInfo=dict(name="Scale Benchmark", version="1")))
             for i in range(2 * samples + 1):
                 count = 1 if not i or i % 2 else 20
-                indices = [(i * 104729 + 50000 + 617 * j) % len(roots) for j in range(count)]
-                ids = [roots[j] for j in indices]
+                indices = [(i * 104729 + 50000 + 617 * j) % 100_000 for j in range(count)]
+                ids = [frame(j) for j in indices]
                 arguments = dict(op="getComputedStyles", designId=design, nodeIds=ids, includeSources=True)
                 ns, result = rpc(i + 2, "tools/call", dict(name="inspect", arguments=arguments))
                 payload = json.loads(result["content"][0]["text"])
@@ -116,7 +128,7 @@ def mcp(binary, data, log, samples):
                 print(f"scale,{action},{ns},", file=out)
         finally:
             proc.stdin.close()
-        resources = measure(proc, start)
+        resources = measure(proc, start, data)
         if proc.returncode:
             raise RuntimeError(f"MCP exited with {proc.returncode}")
         return resources
@@ -128,8 +140,8 @@ def run(build, case, data, log, samples):
     args = [build / "sheet-test", "--test-threads=1", "--ignored", "--exact", "--nocapture", f"benchmarks::scale::{case}"]
     env = dict(os.environ, SHEET_SCALE_DIR=str(data), SHEET_BENCH_SAMPLES=str(samples))
     start = time.perf_counter()
-    with log.open("w") as out, subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT, env=env) as proc:
-        resources = measure(proc, start)
+    with log.open("w") as out, subprocess.Popen(command(args, data), stdout=out, stderr=subprocess.STDOUT, env=env) as proc:
+        resources = measure(proc, start, data)
     if proc.returncode or "1 passed; 0 failed" not in log.read_text():
         raise RuntimeError(f"{case} failed, see {log}")
     return resources
@@ -204,6 +216,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.samples <= 1000 or args.rounds < 1:
         parser.error("use 1–1,000 samples and at least one round")
+    if sys.platform.startswith("linux") and not Path("/usr/bin/time").is_file():
+        parser.error("install GNU time for Linux peak RSS measurements")
     if not hasattr(os, "wait4") or (args.desktop and not sys.platform.startswith("linux")):
         parser.error("use Linux or macOS for wait4, Linux for --desktop")
     builds, output = args.builds.resolve(), args.output.resolve()
