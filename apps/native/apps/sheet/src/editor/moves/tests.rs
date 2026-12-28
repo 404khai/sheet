@@ -260,6 +260,83 @@ fn marquee_respects_rounded_clips_and_keeps_partially_visible_children() {
 }
 
 #[test]
+fn marquee_uses_the_inner_radius_even_when_the_opposite_border_is_wide() {
+    let mut rt = canvas(|ed, db| {
+        let html = "<main style='position:absolute;left:40px;top:40px;box-sizing:border-box;width:200px;height:200px;overflow:hidden;border-right:160px solid black;border-top-left-radius:200px'>
+            <div style='position:absolute;left:5px;top:60px;width:10px;height:10px'></div>
+            <div style='position:absolute;left:20px;top:150px;width:10px;height:10px'></div>
+        </main>";
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("fixture");
+        ed.transact(db, sheet_model::Transaction::new("Wide border", plan.operations));
+    });
+    let (frame, ids) = kids(&rt);
+    assert_eq!(rect(&rt, &frame), [40., 40., 200., 200.]);
+    sweep(&mut rt, [43., 235.], [78., 65.], Mods::NONE);
+    assert_eq!(selection(&rt), ids[1..]);
+}
+
+fn bounded_frame(html: &str) -> (Runtime<App>, NodeId, Vec<NodeId>) {
+    use sheet_model::frames::{PageSpec, page_node};
+    let mut frame = String::new();
+    let rt = canvas(|ed, db| {
+        let node = page_node(PageSpec { name: "Small", order: 1., width: 200., height: 200., background: None, open: false });
+        let page = node.id().to_owned();
+        ed.transact(db, sheet_model::Transaction::new("Page", vec![sheet_model::Operation::NodeInsert { node }]));
+        ed.set_page(Some(page));
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: ed.page.as_deref() }).expect("fixture");
+        frame = plan.roots[0].clone();
+        ed.transact(db, sheet_model::Transaction::new("Frame", plan.operations));
+    });
+    let children = rt.state.editor().expect("editor").index.children(&frame).to_vec();
+    (rt, frame, children)
+}
+
+#[test]
+fn marquee_applies_the_page_clip_after_the_frame_transform() {
+    let (mut rt, frame, ids) = bounded_frame("<main style='position:absolute;left:0;top:0;width:400px;height:200px;overflow:hidden'>
+        <div style='position:absolute;left:190px;top:80px;width:20px;height:20px'></div>
+        <div style='position:absolute;left:250px;top:80px;width:20px;height:20px'></div>
+    </main>");
+    sweep(&mut rt, [20., 20.], [300., 120.], Mods::NONE);
+    assert_eq!(selection(&rt), ids[..1], "the page shows part of the first layer");
+    rt.state.with_editor(|ed, db| {
+        ed.patch_styles(db, &frame, [("transform".into(), Some("translateX(-100px)".into()))].into(), "Move frame");
+    });
+    rt.frame(0.016);
+    sweep(&mut rt, [20., 20.], [300., 120.], Mods::NONE);
+    assert_eq!(selection(&rt), ids);
+}
+
+#[test]
+fn marquee_requires_a_region_visible_through_both_clips() {
+    let (mut rt, frame, ids) = bounded_frame("<main style='position:absolute;left:180px;top:0;width:200px;height:200px;overflow:hidden;border-radius:50%'>
+        <div style='position:absolute;left:0;top:0;width:120px;height:10px'></div>
+        <div style='position:absolute;left:0;top:80px;width:120px;height:10px'></div>
+    </main>");
+    // Both strips intersect each clip separately, but only the second
+    // reaches the circle within the 20 pixels the page leaves visible.
+    rt.state.editor_mut().expect("editor").select_marquee(Some(&frame), [0., 0., 400., 200.], false);
+    assert_eq!(selection(&rt), ids[1..]);
+}
+
+#[test]
+fn marquee_distinguishes_disjoint_and_overlapping_rounded_clips() {
+    let (mut rt, frame, ids) = bounded_frame("<main style='position:absolute;left:150px;top:150px;width:200px;height:200px;overflow:hidden;border-radius:50%'>
+        <div style='position:absolute;left:0;top:0;width:50px;height:50px'></div>
+    </main>");
+    rt.state.with_editor(|ed, db| {
+        let page = ed.page.clone().expect("page");
+        ed.patch_styles(db, &page, [("border-radius".into(), Some("50%".into()))].into(), "Round page");
+        let area = [0., 0., 400., 400.];
+        ed.select_marquee(Some(&frame), area, false);
+        assert!(ed.selected.is_none(), "the two circles miss each other despite overlapping boxes");
+        ed.patch_styles(db, &frame, [("transform".into(), Some("translate(-20px,-20px)".into()))].into(), "Move frame");
+        ed.select_marquee(Some(&frame), area, false);
+        assert!(ed.selection().eq(&ids), "part of the child is in both circles");
+    });
+}
+
+#[test]
 fn frame_marquee_on_a_translated_page_finds_distant_indexed_children() {
     let mut app = App::init_at(":memory:".into(), true);
     app.create();

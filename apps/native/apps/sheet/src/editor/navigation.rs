@@ -226,9 +226,7 @@ impl Editor {
         }
         let scope = frame.or(self.page.as_deref());
         let container = &self.styled.nodes[parent];
-        let clip = scope.filter(|_| crate::frame_cache::clips(&container.style))
-            .and_then(|id| self.layout.by_node.get(id))
-            .map(|&i| clip::Clip::new(&self.layout.boxes[i], &container.style));
+        let clips = clip::Clips::new(self, parent);
         let inside = |i: usize| {
             let id = self.frame_id(i)?;
             let style = &self.styled.nodes[i].style;
@@ -236,10 +234,8 @@ impl Editor {
             let [l, t, width, height] = Self::projected_rect(&self.styled, &self.layout, id)?;
             let enclosed = width > 0. && height > 0. && l >= x && t >= y && l + width <= x + w && t + height <= y + h;
             if !enclosed { return None; }
-            if let Some(clip) = &clip {
-                let rect = self.layout.boxes[*self.layout.by_node.get(id)?].rect;
-                if !clip.intersects(rect, style) { return None; }
-            }
+            let rect = self.layout.boxes[*self.layout.by_node.get(id)?].rect;
+            if !clips.intersects(rect, style) { return None; }
             self.can_move(id).then(|| id.to_owned())
         };
         let mut layers: Vec<_> = if let Some(near) = self.sibling_candidates(scope, [x, y, x + w, y + h]) {
