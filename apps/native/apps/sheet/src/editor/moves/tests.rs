@@ -77,6 +77,7 @@ fn sweep(rt: &mut Runtime<App>, from: [f32; 2], to: [f32; 2], mods: Mods) {
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.frame(0.016);
+    assert!(!rt.state.editor().expect("editor").gesture.is_idle(), "canvas missed the press at ({x}, {y})");
     rt.pointer_move(u, v);
     rt.frame(0.016);
     rt.pointer_up(u, v);
@@ -88,7 +89,8 @@ fn sweep(rt: &mut Runtime<App>, from: [f32; 2], to: [f32; 2], mods: Mods) {
 fn marquee_previews_in_both_directions_and_escape_preserves_the_selection() {
     let mut rt = canvas(rects);
     let ids = rt.state.editor().expect("editor").doc.roots.clone();
-    rt.update(|s, _| s.editor_mut().expect("editor").set_camera([80., 30.], 0.5));
+    // Both corners must be clear of the macOS window controls when reversing the drag.
+    rt.update(|s, _| s.editor_mut().expect("editor").set_camera([160., 160.], 0.5));
     select(&mut rt, &ids[2..]);
     let before = rt.state.editor().expect("editor").revision();
     let [x, y] = screen(&rt, [450., 300.]);
