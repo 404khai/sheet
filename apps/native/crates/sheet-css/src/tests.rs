@@ -762,6 +762,31 @@ fn style_of(html: &str) -> crate::style::ComputedStyle {
 }
 
 #[test]
+fn placed_boxes_share_computed_values_but_keep_their_own_geometry_and_edits() {
+    use std::sync::Arc;
+    let doc = Document::empty("d", "Frames", 0.);
+    let html = "<style>main{position:absolute;background:var(--ink,red);padding:9px;border-radius:4px}</style>
+        <main style='left:12px;width:200px'><p>First</p></main>
+        <main style='left:48px;width:80px'><p>Second</p></main>
+        <main style='left:72px;width:80px;--ink:blue'></main>";
+    let ops = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("frames");
+    let doc = doc.apply(&sheet_model::Transaction::new("Frames", ops.operations)).expect("insert").document;
+    let tree = StyledTree::build(&doc, &doc.roots, Env { viewport: (800., 600.) });
+    let frames: Vec<_> = tree.nodes.iter().filter(|n| n.tag() == Some("main")).map(|n| &n.style).collect();
+    assert_eq!(frames.len(), 3);
+    assert_ne!(frames[0].inset, frames[1].inset);
+    assert_ne!(frames[0].width, frames[1].width);
+    assert!(Arc::ptr_eq(&frames[0].properties, &frames[1].properties));
+    assert!(!Arc::ptr_eq(&frames[1].properties, &frames[2].properties));
+    assert_eq!(frames[2].background_color.to_hex(), "#0000ff");
+    let mut copy = (**frames[1]).clone();
+    copy.padding.left = Length::px(30.);
+    assert_eq!(frames[0].padding.left, Length::px(9.));
+    assert_eq!(frames[1].padding.left, Length::px(9.));
+    assert_eq!(copy.padding.left, Length::px(30.));
+}
+
+#[test]
 fn escapes_and_spaces_in_a_selector_mean_what_they_do_in_a_browser() {
     let applies = |selector: &str, html: &str| {
         let mut d = Document::empty("d", "D", 0.0);
@@ -1203,16 +1228,16 @@ fn background_shorthand_inherits_its_size_and_drops_invalid_values() {
 #[test]
 fn corners_keep_both_radii_through_shorthands_and_longhands() {
     let px = Length::px;
-    let ellipses = style_of(r#"<div style="border-radius:10px 20% 30px / 5px 15px"></div>"#).radius;
+    let ellipses = style_of(r#"<div style="border-radius:10px 20% 30px / 5px 15px"></div>"#).radius.clone();
     assert_eq!(ellipses, [[px(10.0), px(5.0)], [Length::pct(20.0), px(15.0)], [px(30.0), px(5.0)], [Length::pct(20.0), px(15.0)]]);
-    let four = style_of(r#"<div style="border-radius:1px 2px 3px 4px/5px 6px 7px 8px"></div>"#).radius;
+    let four = style_of(r#"<div style="border-radius:1px 2px 3px 4px/5px 6px 7px 8px"></div>"#).radius.clone();
     assert_eq!(four, [[px(1.0), px(5.0)], [px(2.0), px(6.0)], [px(3.0), px(7.0)], [px(4.0), px(8.0)]]);
 
     // One radius is a round corner, and what CSS can't read leaves the corner as it was.
     let mixed = style_of(
         r#"<div style="border-radius:9px;border-top-left-radius:50% 25%;border-top-right-radius:4px;border-bottom-right-radius:-3px;border-bottom-left-radius:1px 2px 3px"></div>"#,
     )
-    .radius;
+    .radius.clone();
     assert_eq!(mixed, [[Length::pct(50.0), Length::pct(25.0)], [px(4.0), px(4.0)], [px(9.0), px(9.0)], [px(9.0), px(9.0)]]);
 
     for (value, longhands) in [
@@ -1391,7 +1416,7 @@ fn each_background_layer_has_its_own_clip_and_text_is_one() {
 #[test]
 fn pictures_and_backgrounds_know_the_box_they_are_placed_in() {
     use crate::paint::BoxArea::{Border, Content, Padding};
-    let position = |css: &str| style_of(&format!(r#"<div style="{css}"></div>"#)).object_position;
+    let position = |css: &str| style_of(&format!(r#"<div style="{css}"></div>"#)).object_position.clone();
     let (px, pct) = (Length::px, Length::pct);
     for (css, want) in [
         ("", [pct(50.0), pct(50.0)]), ("object-position:left", [pct(0.0), pct(50.0)]), ("object-position:bottom", [pct(50.0), pct(100.0)]),
@@ -1405,7 +1430,7 @@ fn pictures_and_backgrounds_know_the_box_they_are_placed_in() {
 
     let boxes = |css: &str| {
         let style = style_of(&format!(r#"<div style="{css}"></div>"#));
-        let fx = style.effects.unwrap_or_default();
+        let fx = style.effects.clone().unwrap_or_default();
         ([fx.background_origin_for(0), fx.background_origin_for(1)], [fx.background_clip_for(0), fx.background_clip_for(1)].map(ends_at), ends_at(fx.color_clip()))
     };
     let two = "background-image:linear-gradient(red,red),linear-gradient(blue,blue)";
@@ -1479,7 +1504,7 @@ fn prefixed_longhands_and_their_shorthand_reset_each_other() {
 #[test]
 fn a_background_color_is_clipped_like_the_lowest_declared_layer() {
     use crate::paint::BoxArea::{Border, Content, Padding};
-    let clip = |css: &str| style_of(&format!(r#"<div style="background-color:red;{css}"></div>"#)).effects.map(|fx| ends_at(fx.color_clip()));
+    let clip = |css: &str| style_of(&format!(r#"<div style="background-color:red;{css}"></div>"#)).effects.as_deref().map(|fx| ends_at(fx.color_clip()));
     let image = "linear-gradient(red,blue)";
     for (images, clips, want) in [
         // Only as many clips count as there are layers, painted or not.
@@ -1725,7 +1750,7 @@ fn shorthands_and_positions_take_math_like_their_longhands() {
     let layered = fx("background:linear-gradient(red, blue) right min(10%, 20px) top 0 / min(100%, 40px) 20px no-repeat");
     let effects = layered.effects.as_deref().expect("effects");
     assert_eq!(effects.background_size, [tile_size("min(100%, 40px) 20px")]);
-    let object = fx("object-position:right min(10%, 20px) bottom max(10%, 20px)").object_position;
+    let object = fx("object-position:right min(10%, 20px) bottom max(10%, 20px)").object_position.clone();
     // Of the room left over: as far from the far edge as it says.
     assert_eq!(object.each_ref().map(|at| at.resolve(100.0)), [Some(90.0), Some(80.0)]);
     assert_eq!(object.each_ref().map(|at| at.resolve(1000.0)), [Some(980.0), Some(900.0)]);
@@ -1753,7 +1778,7 @@ fn gradients_count_ems_and_the_viewport_of_the_element_they_are_on() {
 #[test]
 fn a_tile_is_as_big_as_its_element_and_window_say() {
     use crate::paint::TileSize;
-    let sizes = |css: &str| style_of(&format!(r#"<div style="font-size:24px;background-image:linear-gradient(red, blue);mask-image:linear-gradient(red, blue);{css}"></div>"#)).effects.map(|fx| (fx.background_size.clone(), fx.mask_size.clone())).expect("effects");
+    let sizes = |css: &str| style_of(&format!(r#"<div style="font-size:24px;background-image:linear-gradient(red, blue);mask-image:linear-gradient(red, blue);{css}"></div>"#)).effects.as_deref().map(|fx| (fx.background_size.clone(), fx.mask_size.clone())).expect("effects");
     let sides = |x: f32, y: f32| TileSize::Sides([Some(Length::px(x)), Some(Length::px(y))]);
     assert_eq!(sizes("background-size:2em 10vw;mask-size:1.5em 10vh").0, [sides(48.0, 80.0)]);
     assert_eq!(sizes("background-size:2em 10vw;mask-size:1.5em 10vh").1, [sides(36.0, 60.0)]);

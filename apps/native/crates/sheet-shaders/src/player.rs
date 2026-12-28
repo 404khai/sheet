@@ -280,6 +280,8 @@ fn create_renderer(_shared: &Shared) -> Result<Renderer, String> {
 }
 
 fn run(shared: Shared) {
+    #[cfg(target_os = "macos")]
+    sheet_appkit::set_worker_qos(true);
     let (lock, cvar) = &*shared;
     let start = Instant::now();
     let mut check_at = start;

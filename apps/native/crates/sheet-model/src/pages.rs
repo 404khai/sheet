@@ -39,10 +39,26 @@ impl Document {
 
     /// Top-level nodes drawn on `page`.
     pub fn visible_roots(&self, page: &PageId) -> Vec<NodeId> {
+        self.visible_root_ids(page).into_owned()
+    }
+
+    /// Borrow the authored list when it already contains just this page's
+    /// roots in order. Imported ties retain their authored order. Missing,
+    /// unsorted or mixed-page roots keep the normal filter and stable sort.
+    pub fn visible_root_ids<'a>(&'a self, page: &'a PageId) -> std::borrow::Cow<'a, [NodeId]> {
+        use std::borrow::Cow;
         match page {
-            None => self.sorted_roots(|node| !page_node(node)),
-            Some(id) if self.is_page_node(id) => vec![id.clone()],
-            Some(_) => Vec::new(),
+            Some(id) if self.is_page_node(id) => Cow::Borrowed(std::slice::from_ref(id)),
+            Some(_) => Cow::Borrowed(&[]),
+            None => {
+                let mut previous: Option<f64> = None;
+                let ready = self.roots.iter().all(|id| {
+                    let Some(node) = self.nodes.get(id) else { return false };
+                    let order = node.order();
+                    !page_node(node) && previous.replace(order).is_none_or(|last| !last.total_cmp(&order).is_gt())
+                });
+                if ready { Cow::Borrowed(&self.roots) } else { Cow::Owned(self.sorted_roots(|node| !page_node(node))) }
+            }
         }
     }
 

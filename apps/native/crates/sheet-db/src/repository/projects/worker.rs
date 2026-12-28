@@ -1,5 +1,5 @@
 //! Poll file stamps to survive branch switches, replaced folders and network
-//! disks. On local Linux disks an inotify watch lets idle polls skip the walk.
+//! disks. On supported local disks inotify or FSEvents can skip idle walks.
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -104,6 +104,49 @@ mod local {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod local {
+    use super::*;
+    use sheet_appkit::DirectoryWatch;
+
+    pub(super) struct Tree {
+        roots: Vec<PathBuf>,
+        watch: DirectoryWatch,
+        checked: Instant,
+        stamp: u64,
+    }
+
+    pub(super) fn observe(roots: &[PathBuf], tree: &mut Option<Tree>, settle: bool) -> u64 {
+        let mut current = tree.take().filter(|t| t.roots == roots);
+        let changed = current.as_ref().and_then(|t| t.watch.take_changes());
+        // Events can be coalesced or arrive after the settle interval.
+        // Always confirm an external update with a fresh second walk.
+        if !settle && changed == Some(false)
+            && let Some(t) = &current && t.checked.elapsed() < Duration::from_secs(60)
+        {
+            let value = t.stamp;
+            *tree = current;
+            return value;
+        }
+        if changed.is_none() {
+            current = None;
+            if let Some(watch) = DirectoryWatch::new(roots.iter().map(|root| root.join(FOLDER))) {
+                current = Some(Tree { roots: roots.to_vec(), watch, checked: Instant::now(), stamp: 0 });
+            }
+        }
+        // A nested volume may not have the same coverage as its parent.
+        let value = stamp(roots, |dir| {
+            if current.is_some() && !DirectoryWatch::local(dir) { current = None; }
+        });
+        if let Some(t) = &mut current {
+            t.stamp = value;
+            t.checked = Instant::now();
+        }
+        *tree = current;
+        value
+    }
+}
+
 impl SyncWorker {
     pub fn start(path: &Path) -> Result<Self, crate::DbError> {
         let db = Db::open_worker(path)?;
@@ -119,13 +162,10 @@ impl SyncWorker {
 }
 
 fn run(db: &Db, stop: &AtomicBool) {
-    #[cfg(target_os = "linux")]
-    let mut observe = {
-        let mut tree = None;
-        move |roots: &[PathBuf]| local::observe(roots, &mut tree)
-    };
-    #[cfg(not(target_os = "linux"))]
-    let observe = |roots: &[PathBuf]| stamp(roots, |_| {});
+    #[cfg(target_os = "macos")]
+    sheet_appkit::set_worker_qos(false);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut tree = None;
     let mut synced = None;
     let mut version = None;
     let mut busy_until = Instant::now();
@@ -133,13 +173,24 @@ fn run(db: &Db, stop: &AtomicBool) {
         let generation = db.edit_generation();
         let roots: Vec<_> = db.projects().unwrap_or_default().into_iter().map(|p| p.root).collect();
         let mut again = false;
-        if !roots.is_empty() {
-            let seen = observe(&roots);
+        if roots.is_empty() {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            drop(tree.take());
+            synced = None;
+            version = None;
+        } else {
+            #[cfg(target_os = "linux")]
+            let mut observe = |roots: &[PathBuf], _| local::observe(roots, &mut tree);
+            #[cfg(target_os = "macos")]
+            let mut observe = |roots: &[PathBuf], settle| local::observe(roots, &mut tree, settle);
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let observe = |roots: &[PathBuf], _| stamp(roots, |_| {});
+            let seen = observe(&roots, false);
             let edits = (generation, db.data_version());
             let scope = if synced != Some(seen) { Some(Scope::Everything) } else { (version != Some(edits)).then_some(Scope::Edits) };
             if let Some(scope) = scope {
                 std::thread::sleep(SETTLE);
-                if scope == Scope::Everything && observe(&roots) != seen {
+                if scope == Scope::Everything && observe(&roots, true) != seen {
                     continue;
                 }
                 match db.sync_projects(scope) {
@@ -160,6 +211,38 @@ fn run(db: &Db, stop: &AtomicBool) {
         let wait = if again || Instant::now() < busy_until { ACTIVE } else { IDLE };
         db.wait_for_edit(generation, wait);
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn recursive_events_and_settle_walk_cover_atomic_replacements() {
+    let dir = tempfile::tempdir().expect("project");
+    let roots = vec![dir.path().canonicalize().expect("root")];
+    let designs = roots[0].join(FOLDER);
+    let frames = designs.join("board/frames");
+    fs::create_dir_all(&frames).expect("frames");
+    let file = frames.join("a.json");
+    fs::write(&file, b"old").expect("initial");
+    let mut tree = None;
+    let before = local::observe(&roots, &mut tree, false);
+    assert_eq!(local::observe(&roots, &mut tree, false), before);
+    fs::write(frames.join("new"), b"new contents").expect("replacement");
+    fs::rename(frames.join("new"), &file).expect("install");
+    let start = Instant::now();
+    let changed = loop {
+        let value = local::observe(&roots, &mut tree, false);
+        if value != before { break value; }
+        assert!(start.elapsed() < Duration::from_secs(5), "missed a nested replacement");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    fs::write(&file, b"another edit during settle").expect("simultaneous edit");
+    assert_ne!(local::observe(&roots, &mut tree, true), changed);
+    fs::rename(&designs, roots[0].join("old")).expect("move tree");
+    fs::create_dir(&designs).expect("replace root");
+    assert_eq!(local::observe(&roots, &mut tree, false), stamp(&roots, |_| {}));
+    fs::remove_dir(&designs).expect("remove root");
+    local::observe(&roots, &mut tree, false);
+    assert!(tree.is_none(), "keep polling a missing folder");
 }
 
 #[cfg(all(test, target_os = "linux"))]

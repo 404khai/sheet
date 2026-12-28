@@ -127,7 +127,7 @@ pub struct App {
     agent_working: bool,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     store_watch: Option<store_watch::StoreWatch>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     existing_readers: store_watch::ExistingReaders,
     last_db_stamp: Option<(u64, i64)>,
     external_edits: editor::ExternalEdits,
@@ -200,6 +200,9 @@ pub struct App {
     inactive: std::collections::HashMap<String, editor::inactive::Tab>,
     /// The open tabs' design ids, in the order the strip shows them.
     pub tab_order: Vec<String>,
+    /// Adding a tab preserves every existing key. Closing one can shift them.
+    #[cfg(not(target_os = "macos"))]
+    tab_prefix: u64,
     /// The ⌘K palette, while it is open.
     pub palette: Option<palette::Palette>,
     /// The welcome, while it is up (`onboarding.rs`).
@@ -227,7 +230,7 @@ struct Startup {
     path: std::path::PathBuf,
     prefs_file: Option<std::path::PathBuf>,
     prefs: settings::Prefs,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     existing_readers: store_watch::ExistingReaders,
 }
 
@@ -237,14 +240,14 @@ impl Startup {
         let prefs = prefs_file.as_deref().map(settings::Prefs::load_at).unwrap_or_default();
         Self {
             path, prefs_file, prefs,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             existing_readers: Default::default(),
         }
     }
 
     fn open(self) -> (Self, Result<Db, String>) {
         let startup = self;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let startup = Self { existing_readers: store_watch::ExistingReaders::detect(&startup.path), ..startup };
         let db = Db::open(&startup.path).map_err(|e| e.to_string());
         (startup, db)
@@ -315,7 +318,7 @@ impl App {
             agent_working: false,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             store_watch: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             existing_readers: startup.existing_readers,
             last_db_stamp: None,
             external_edits: Default::default(),
@@ -365,6 +368,8 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             inactive: Default::default(),
             tab_order: Vec::new(),
+            #[cfg(not(target_os = "macos"))]
+            tab_prefix: 0,
             palette: None,
             onboarding,
             git_tour,
@@ -668,6 +673,8 @@ impl App {
         self.menu = None;
         let Some(at) = self.tab_order.iter().position(|t| t == id) else { return };
         self.tab_order.remove(at);
+        #[cfg(not(target_os = "macos"))]
+        { self.tab_prefix = self.tab_prefix.wrapping_add(1); }
         let mut closed = if self.editor().is_some_and(|e| e.design.id == id) {
             let next = self.tab_order.get(at).or_else(|| self.tab_order.last()).cloned();
             let current = match next {
@@ -960,14 +967,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             if !e.publish_focus(db) {
                 tx.wake_after(Duration::from_millis(100));
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             s.existing_readers.poll(db, clock, tx);
-            // Readers on Linux expire focus after 30 seconds. Keep one
-            // heartbeat when WAL notifications replace the polling timer.
-            #[cfg(target_os = "linux")]
-            if event.is_some() {
-                tx.wake_at_key(rune::WakeKey::new(2), clock + 10.);
-            }
             // Agent comments and asset uploads can change without a canvas edit.
             if pending_stamp.is_some() {
                 refresh_ok &= e.refresh_name(db, &mut changed);

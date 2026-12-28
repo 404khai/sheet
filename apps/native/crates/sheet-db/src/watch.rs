@@ -11,6 +11,38 @@ use std::{
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
+/// Match a published selection to its live editor. Linux start ticks are
+/// relative to boot, so also distinguish a later boot that reuses the PID.
+/// Missing procfs leaves the ordinary time-limited selection in place.
+pub(super) fn process_start(pid: i32) -> Option<i64> {
+    static BOOT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    if pid <= 0 { return None; }
+    let boot = (*BOOT.get_or_init(|| {
+        let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        Some(u128::from_str_radix(&id.trim().replace('-', ""), 16).ok()? as u64)
+    }))?;
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    Some((boot ^ start_ticks(&stat)?) as i64)
+}
+
+fn start_ticks(stat: &[u8]) -> Option<u64> {
+    // Field 2 (comm) may contain spaces, parentheses and non-UTF8 bytes.
+    // The remaining fields start with state (3). Start time is field 22.
+    let end = stat.iter().rposition(|&b| b == b')')?;
+    let mut fields = std::str::from_utf8(&stat[end + 1..]).ok()?.split_ascii_whitespace();
+    if matches!(fields.next()?, "Z" | "X" | "x") { return None; }
+    fields.nth(22 - 4)?.parse().ok()
+}
+
+#[test]
+fn session_requires_a_live_process_and_ignores_the_name() {
+    let fields = (4..=24).map(|v| v.to_string()).collect::<Vec<_>>().join(" ");
+    assert_eq!(start_ticks(format!("83 (name ) (nested)) S {fields}").as_bytes()), Some(22));
+    assert_eq!(start_ticks(format!("83 (gone) Z {fields}").as_bytes()), None);
+    assert_eq!(start_ticks(b"83 (short) S 4"), None);
+    assert_eq!(process_start(-1), None);
+}
+
 /// Remote changes need not generate inotify events. Keep the existing
 /// periodic checks on unknown, network and userspace filesystems.
 pub fn local(path: &Path) -> bool {

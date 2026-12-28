@@ -6,8 +6,14 @@
 
 mod workers;
 pub use workers::*;
+#[cfg(target_arch = "aarch64")]
+mod rgba;
+#[cfg(target_arch = "aarch64")]
+pub use rgba::straight_rgba_blocks;
 mod watch;
 pub use watch::{FileWatch, existing_sheet_readers, process_start};
+mod directories;
+pub use directories::DirectoryWatch;
 
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;

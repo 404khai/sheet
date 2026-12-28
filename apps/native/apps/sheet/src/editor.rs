@@ -153,7 +153,7 @@ pub struct PropField {
 const PAGE_CACHE_BYTES: usize = 20 * 1024 * 1024;
 
 fn layout_bytes(styled: &StyledTree, layout: &Layout) -> usize {
-    let node = size_of::<sheet_css::Styled>() + size_of::<sheet_css::ComputedStyle>();
+    let node = size_of::<sheet_css::Styled>() + size_of::<sheet_css::ComputedStyle>() + size_of::<sheet_css::style::StyleProperties>();
     let entry = size_of::<usize>() + size_of::<(NodeId, usize)>();
     styled.nodes.len() * (node + entry) + layout.boxes.len() * (size_of::<sheet_layout::LaidBox>() + entry)
 }

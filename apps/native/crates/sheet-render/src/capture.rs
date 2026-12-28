@@ -278,8 +278,16 @@ fn blur_reach(styled: &StyledTree, layout: &Layout, root: usize) -> f32 {
 }
 
 fn straight_alpha(pixels: &mut [u8]) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if crate::workers::parallel_pixels(pixels, straight_alpha_part) { return; }
+    straight_alpha_part(pixels);
+}
+
+fn straight_alpha_part(pixels: &mut [u8]) {
     // Rune blends into RGBA8 with premultiplied sRGB. Pixels and the saved PNG
     // expect straight alpha, including at the edges of text and soft shadows.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let pixels = sheet_appkit::straight_rgba_blocks::<false>(pixels);
     for pixel in pixels.as_chunks_mut::<4>().0 {
         let a = u32::from(pixel[3]);
         if (1..255).contains(&a) {
@@ -630,7 +638,7 @@ impl Scene {
             return Err(CaptureError::TooLarge { width: pw, height: ph });
         }
         if self.record_page && let Some(scope) = self.layout.boxes.first()
-            && let Some(parts) = crate::workers::frames(&scope.children, |roots| {
+            && let Some(parts) = crate::workers::record_frames(&self.layout, &scope.children, |roots| {
                 DisplayLists::record(&self.doc, &self.styled, &self.layout, roots, None)
             })
         {

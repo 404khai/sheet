@@ -28,15 +28,26 @@ fn wal_path(path: &Path) -> PathBuf {
     wal.into()
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Default)]
 pub(crate) struct ExistingReaders {
+    #[cfg(target_os = "macos")]
     processes: Vec<(i32, i64)>,
+    #[cfg(target_os = "linux")]
+    possible: bool,
     next_check: f64,
 }
 
-#[cfg(target_os = "macos")]
 impl ExistingReaders {
+    #[cfg(target_os = "linux")]
+    pub fn detect(path: &Path) -> Self {
+        // Check before SQLite opens this window. A pre-existing WAL may
+        // belong to an older MCP server that still expires focus after 30s.
+        // Err on the side of renewing, without enumerating other processes.
+        let possible = wal_path(path).try_exists().unwrap_or(true) || Db::editor_session_start().is_none();
+        Self { possible, next_check: 0. }
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn detect(path: &Path) -> Self {
         if !wal_path(path).is_file() || Db::editor_session_start().is_none() {
             return Self::default();
@@ -49,14 +60,35 @@ impl ExistingReaders {
     }
 
     pub fn poll(&mut self, db: &Db, clock: f64, tx: &mut rune::Tx) {
+        #[cfg(target_os = "linux")]
+        if !self.possible { return; }
+        #[cfg(target_os = "macos")]
         if self.processes.is_empty() { return; }
         if clock >= self.next_check {
-            self.processes.retain(|&(pid, started)| sheet_appkit::process_start(pid) == Some(started));
-            if self.processes.is_empty() { return; }
+            #[cfg(target_os = "macos")]
+            {
+                self.processes.retain(|&(pid, started)| sheet_appkit::process_start(pid) == Some(started));
+                if self.processes.is_empty() { return; }
+            }
             self.next_check = clock + if db.renew_editor_focus().is_ok() { 10. } else { 0.1 };
         }
         tx.wake_at(self.next_check);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_older_reader_keeps_the_compatibility_wake() {
+    let dir = tempfile::tempdir().expect("library");
+    let path = dir.path().join("sheet.db");
+    let mut first = ExistingReaders::detect(&path);
+    let db = Db::open(&path).expect("first window");
+    let mut tx = rune::Tx::default();
+    first.poll(&db, 0., &mut tx);
+    assert_eq!(tx.wakes.is_empty(), Db::editor_session_start().is_some());
+    let mut tx = rune::Tx::default();
+    ExistingReaders::detect(&path).poll(&db, 0., &mut tx);
+    assert_eq!(tx.wakes, [Duration::from_secs(10)]);
 }
 
 pub(crate) struct StoreWatch {

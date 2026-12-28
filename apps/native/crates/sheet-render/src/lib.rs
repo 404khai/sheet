@@ -63,7 +63,7 @@ pub fn lay_out(doc: &Document, page: &PageId, images: &Images) -> (StyledTree, L
 
 /// [`lay_out`] in a viewport of `size`, as a capture at a chosen width lays Page 1 out.
 pub fn lay_out_in(doc: &Document, page: &PageId, size: (f32, f32), images: &Images) -> (StyledTree, Layout) {
-    lay_out_roots(doc, &doc.visible_roots(page), size, images)
+    lay_out_roots(doc, &doc.visible_root_ids(page), size, images)
 }
 
 /// Lay out an independent set of roots at the original viewport. Callers must
@@ -78,7 +78,7 @@ pub fn lay_out_recorded(doc: &Document, page: &PageId, images: &Images) -> (Styl
 }
 
 pub fn lay_out_visible(doc: &Document, page: &PageId, images: &Images, bounds: Option<[f32; 4]>) -> (StyledTree, Layout, DisplayLists) {
-    prepare(doc, &doc.visible_roots(page), page_box(doc, page), images, Recording::Paint(bounds))
+    prepare(doc, &doc.visible_root_ids(page), page_box(doc, page), images, Recording::Paint(bounds))
 }
 
 enum Recording {
@@ -187,7 +187,7 @@ fn independent_part(st: &StyledTree) -> bool {
 const PARALLEL_NODES: usize = 400;
 
 fn independent_sheets(doc: &Document, roots: &[String], viewport: (f32, f32)) -> Option<Arc<sheet_css::cascade::Sheets>> {
-    if doc.nodes.len() < PARALLEL_NODES || !independent_roots(doc, roots) {
+    if doc.nodes.len() < PARALLEL_NODES || !workers::can_split_frames() || !independent_roots(doc, roots) {
         return None;
     }
     let sheets = sheet_css::cascade::Sheets::compile_cached(doc, viewport);
@@ -202,7 +202,7 @@ fn lay_out_roots_parallel(
     doc: &Document, roots: &[String], size: (f32, f32), images: &Images, record: Recording,
 ) -> Option<(StyledTree, Layout, DisplayLists)> {
     let sheets = independent_sheets(doc, roots, size)?;
-    let parts = workers::frames(roots, |chunk| {
+    let parts = workers::layout_frames(doc, roots, |chunk| {
         let styled = StyledTree::build_with_sheets(doc, chunk, Env { viewport: size }, &sheets);
         if !independent_part(&styled) {
             return None;
@@ -250,7 +250,7 @@ fn lay_out_roots_parallel(
 pub fn style_page(doc: &Document, roots: &[String], viewport: (f32, f32)) -> StyledTree {
     let env = Env { viewport };
     if let Some(sheets) = independent_sheets(doc, roots, viewport)
-        && let Some(parts) = workers::frames(roots, |chunk| StyledTree::build_with_sheets(doc, chunk, env, &sheets))
+        && let Some(parts) = workers::layout_frames(doc, roots, |chunk| StyledTree::build_with_sheets(doc, chunk, env, &sheets))
         && parts.iter().all(independent_part)
     {
         return merge_parts(parts.into_iter().map(|st| (st, None)).collect(), viewport).0;
@@ -274,7 +274,7 @@ pub fn container_sizes(styled: &StyledTree, layout: &Layout) -> sheet_css::Conta
 pub fn lay_out_live_in(doc: &Document, page: &PageId, viewport: (f32, f32), images: &Images, state: sheet_css::cascade::DynamicState<'_>) -> (StyledTree, Layout) {
     let natural = |src: &str| images.get(src).map(|(_, s)| s);
     let mut host = RuneHost { images: &natural };
-    style_and_lay_out_in(doc, &doc.visible_roots(page), page_box(doc, page), viewport, &mut host, state)
+    style_and_lay_out_in(doc, &doc.visible_root_ids(page), page_box(doc, page), viewport, &mut host, state)
 }
 
 fn style_and_lay_out(doc: &Document, roots: &[String], size: (f32, f32), host: &mut dyn sheet_layout::Host, state: sheet_css::cascade::DynamicState<'_>) -> (StyledTree, Layout) {

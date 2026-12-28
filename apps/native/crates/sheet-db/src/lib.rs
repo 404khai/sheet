@@ -11,6 +11,10 @@ mod drafts;
 mod snapshots;
 #[cfg(target_os = "linux")]
 pub mod watch;
+#[cfg(target_os = "linux")]
+use watch::process_start;
+#[cfg(target_os = "macos")]
+use sheet_appkit::process_start;
 pub mod comments;
 pub mod frame_grids;
 pub mod guides;
@@ -864,7 +868,7 @@ impl Db {
              RETURNING updated_at",
             params![LOCAL_USER, focus.design_id, focus.page_id, json, now_ms()], |r| r.get(0),
         ).map_err(sql("save the editor selection"))?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(started) = Self::editor_session_start() {
             tx.execute(
                 "INSERT OR REPLACE INTO editor_session (user_id, stamp, pid, started) VALUES (?1, ?2, ?3, ?4)",
@@ -900,7 +904,7 @@ impl Db {
 
     /// Renew a live editor without reclaiming focus from a different window.
     pub fn refresh_editor_focus(&self) -> Result<(), DbError> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if Self::editor_session_start().is_some() { return Ok(()); }
         self.renew_editor_focus()
     }
@@ -917,7 +921,7 @@ impl Db {
                 "UPDATE editor_focus SET updated_at = ?3 WHERE user_id = ?1 AND updated_at = ?2",
                 params![LOCAL_USER, stamp, now],
             ).map_err(sql("renew the editor selection"))?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             if updated > 0 && Self::editor_session_start().is_some() {
                 tx.execute(
                     "UPDATE editor_session SET stamp = ?3 WHERE user_id = ?1 AND stamp = ?2",
@@ -930,10 +934,10 @@ impl Db {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn editor_session_start() -> Option<i64> {
         static START: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
-        *START.get_or_init(|| sheet_appkit::process_start(std::process::id() as i32))
+        *START.get_or_init(|| process_start(std::process::id() as i32))
     }
 
     fn try_write(&self, write: impl FnOnce() -> Result<(), DbError>) -> Result<(), DbError> {
@@ -953,10 +957,10 @@ impl Db {
                 params![LOCAL_USER], |r| {
                     let at: i64 = r.get(3)?;
                     if at < now_ms() - 30_000 {
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
                         let live = r.get::<_, Option<i32>>(4)?.zip(r.get::<_, Option<i64>>(5)?)
-                            .is_some_and(|(pid, started)| sheet_appkit::process_start(pid) == Some(started));
-                        #[cfg(not(target_os = "macos"))]
+                            .is_some_and(|(pid, started)| process_start(pid) == Some(started));
+                        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                         let live = false;
                         if !live { return Ok(None); }
                     }
@@ -1639,7 +1643,7 @@ mod tests {
         assert_eq!(db.page_cameras(&id).expect("read"), vec![(None, [9., 2.], 1.5)]);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn focus_only_uses_the_session_for_its_own_stamp() {
         let db = Db::in_memory().expect("db");
@@ -1653,7 +1657,7 @@ mod tests {
         assert_eq!(db.editor_focus().expect("read").map(|(f, _)| f), Some(focus));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn legacy_focus_renewal_keeps_the_session_stamp_and_respects_a_new_owner() {
         let dir = tempfile::tempdir().expect("catalog");
@@ -1681,7 +1685,7 @@ mod tests {
         assert_eq!(other.editor_focus().expect("read").expect("focus").0, newer);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn only_the_same_live_session_can_keep_an_idle_selection() {
         let dir = tempfile::tempdir().expect("catalog");

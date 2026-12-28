@@ -23,6 +23,17 @@ impl PartialEq for Nodes {
     }
 }
 
+fn ordered(mut list: Vec<&Node>) -> Vec<NodeId> {
+    list.sort_unstable_by(|a, b| a.order().total_cmp(&b.order()).then_with(|| a.id().cmp(b.id())));
+    list.into_iter().map(|node| node.id().to_owned()).collect()
+}
+
+impl Index {
+    pub(super) fn ordered_roots(&self, nodes: &Nodes) -> &Vec<NodeId> {
+        self.roots.get_or_init(|| ordered(nodes.values().filter(|n| n.parent_id().is_none()).collect()))
+    }
+}
+
 impl Nodes {
     pub fn shares_storage(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.entries, &other.entries)
@@ -101,7 +112,7 @@ impl Nodes {
     }
 
     pub(super) fn indexed_roots(&self) -> Option<&Vec<NodeId>> {
-        self.index.get().map(|index| &index.roots)
+        self.index.get().map(|index| index.ordered_roots(self))
     }
 
     pub(super) fn index(&self) -> Arc<Index> {
@@ -111,21 +122,13 @@ impl Nodes {
                 // owned IDs, and a temporary pointer is much smaller than a
                 // copy of the order and String for every layer.
                 let mut raw_children: HashMap<&str, Vec<&Node>> = HashMap::new();
-                let mut roots = Vec::new();
                 for node in self.values() {
                     if let Some(parent) = node.parent_id() {
                         raw_children.entry(parent).or_default().push(node);
-                    } else {
-                        roots.push(node);
                     }
                 }
-                let ordered = |mut list: Vec<&Node>| -> Vec<NodeId> {
-                    list.sort_unstable_by(|a, b| a.order().total_cmp(&b.order()).then_with(|| a.id().cmp(b.id())));
-                    list.into_iter().map(|node| node.id().to_owned()).collect()
-                };
-                let roots = ordered(roots);
                 let children = raw_children.into_iter().map(|(parent, list)| (parent.to_owned(), ordered(list))).collect();
-                Arc::new(Index { roots, children, too_deep: OnceLock::new() })
+                Arc::new(Index { roots: OnceLock::new(), children, too_deep: OnceLock::new() })
             })
             .clone()
     }

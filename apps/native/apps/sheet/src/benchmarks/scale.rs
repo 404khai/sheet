@@ -35,7 +35,7 @@ fn frame(i: usize) -> String {
 #[test]
 #[ignore = "generate disposable scale catalogs"]
 fn seed() {
-    for (name, designs) in [("library", DESIGNS), ("canvas", 1)] {
+    for (name, designs) in [("library", DESIGNS), ("copies", DESIGNS), ("canvas", 1)] {
         let path = directory().join(name);
         std::fs::create_dir(&path).expect("a new directory");
         let db = Db::open(&path.join("sheet.db")).expect("new catalog");
@@ -60,6 +60,13 @@ fn seed() {
                 let Node::Element(el) = &mut node else {
                     panic!("frame must be a box")
                 };
+                // Distinct covers are the primary library measurement. A
+                // separate catalog tests the common case of duplicating a
+                // design without changing its appearance.
+                if name == "library" {
+                    let color = (d + 1).wrapping_mul(0x9e3779) & 0xffffff;
+                    el.styles.insert("background".into(), format!("#{color:06x}"));
+                }
                 el.id.clone_from(&key);
                 doc.roots.push(key.clone());
                 doc.nodes.insert(key, node);

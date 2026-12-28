@@ -447,7 +447,7 @@ impl Ctx<'_> {
         }
         let mut boxes = Boxes::new(doc, self.db, self.pages);
         for (page, set) in by_page {
-            let laid = boxes.page(&page);
+            let laid = boxes.style_boxes(&page, &set);
             let mut matched = laid.inspect(doc, &page, &set);
             for id in set {
                 let inspection = matched.remove(&id).unwrap_or_default();

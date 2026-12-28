@@ -133,7 +133,9 @@ pub fn strip(t: &Theme, app: &App, new: Option<El>, reduced: bool) -> El {
                 app.tab_order.len(), 180.,
                 |s: &App, i| s.tab_order.get(i).map_or_else(Default::default, |id| format!("tab/{id}").into()),
                 move |s: &App, i| s.tab_order.get(i).map_or_else(el, |id| tab(&theme, s, id, reduced)),
-            ));
+            )
+            .virtual_rows_version(app.tab_prefix)
+            .virtual_rows_append_only());
     } else {
         for id in &app.tab_order {
             strip = strip.child(tab(t, app, id, reduced));

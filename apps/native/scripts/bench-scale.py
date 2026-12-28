@@ -6,6 +6,7 @@ The test logs, per-process resource use and per-round quantiles stay in output.
 """
 
 import argparse
+from contextlib import contextmanager
 import csv
 import json
 import math
@@ -16,6 +17,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,12 +31,19 @@ def build(source, dest, executable, motion):
     env = dict(os.environ, CARGO_TARGET_DIR=str(dest / "target"))
     # Separate target directories prevent a fresh binary from accidentally
     # linking a stale path dependency from the other checkout.
+    packages = ["-p", "sheet"]
+    if motion:
+        # Also support bench-native.py's Play and concurrent MCP test.
+        packages.extend(["-p", "sheet-server"])
     output = subprocess.check_output([
-        "cargo", "test", "--locked", "--release", "--lib", "-p", "sheet", "--no-run",
+        "cargo", "test", "--locked", "--release", "--lib", *packages, "--no-run",
         "--message-format=json-render-diagnostics",
     ], cwd=source, env=env)
-    binary, = [item["executable"] for item in map(json.loads, output.splitlines()) if item.get("executable")]
-    shutil.copy2(binary, dest / "sheet-test")
+    tests = {item["target"]["name"]: item["executable"]
+             for item in map(json.loads, output.splitlines()) if item.get("executable")}
+    shutil.copy2(tests["sheet"], dest / "sheet-test")
+    if motion:
+        shutil.copy2(tests["sheet_server"], dest / "sheet_server-test")
     if executable:
         subprocess.run(["cargo", "build", "--locked", "--release", "-p", "sheet", "-p", "sheet-server"], cwd=source, env=env, check=True)
         shutil.copy2(dest / "target/release/sheet", dest / "sheet")
@@ -70,6 +79,53 @@ def command(args, data):
     return args
 
 
+@contextmanager
+def sample_process(proc, start):
+    """Keep anonymous RSS and active CPU separate from the OS peak RSS."""
+    record = dict(sampled_anon_mib="", peak_1s_cpu_pct="")
+    if not sys.platform.startswith("linux"):
+        yield record
+        return
+    done = threading.Event()
+
+    def observe():
+        # GNU time launches one child. Leave wait4 to the main thread.
+        children = Path(f"/proc/{proc.pid}/task/{proc.pid}/children")
+        previous, ticks = start, 0
+        hz = os.sysconf("SC_CLK_TCK")
+        app = None
+        try:
+            while not done.wait(0.05):
+                if app is None:
+                    pids = children.read_text().split()
+                    if len(pids) != 1:
+                        continue
+                    app = Path("/proc") / pids[0]
+                for line in (app / "status").read_text().splitlines():
+                    if line.startswith("RssAnon:"):
+                        record["sampled_anon_mib"] = max(record["sampled_anon_mib"] or 0, int(line.split()[1]) / 1024)
+                        break
+                if time.perf_counter() - previous >= 1:
+                    # Fields 14 and 15 follow the PID and parenthesized comm.
+                    fields = (app / "stat").read_bytes().rsplit(b")", 1)[-1].split()
+                    total = int(fields[11]) + int(fields[12])
+                    now = time.perf_counter()
+                    percent = 100 * (total - ticks) / hz / (now - previous)
+                    record["peak_1s_cpu_pct"] = max(record["peak_1s_cpu_pct"] or 0, percent)
+                    previous, ticks = now, total
+        except (OSError, ValueError, IndexError):
+            # The process can exit between reads, or procfs may be restricted.
+            return
+
+    monitor = threading.Thread(target=observe)
+    monitor.start()
+    try:
+        yield record
+    finally:
+        done.set()
+        monitor.join()
+
+
 def measure(proc, start, data):
     _, status, usage = os.wait4(proc.pid, 0)
     proc.returncode = os.waitstatus_to_exitcode(status)
@@ -79,7 +135,7 @@ def measure(proc, start, data):
         rss = int((data / "peak-kib").read_text().splitlines()[-1]) / 1024
     else:
         rss = usage.ru_maxrss / (1024 ** 2 if sys.platform == "darwin" else 1024)
-    return dict(wall_s=wall, cpu_s=cpu, peak_rss_mib=rss)
+    return dict(wall_s=wall, cpu_s=cpu, mean_cpu_pct=100 * cpu / wall, peak_rss_mib=rss)
 
 
 def mcp(binary, data, log, samples):
@@ -95,7 +151,7 @@ def mcp(binary, data, log, samples):
     env = dict(os.environ, SHEET_DATA_DIR=str(data), SHEET_SQLITE_PATH=str(data / "sheet.db"))
     start = time.perf_counter()
     with log.open("w") as out, subprocess.Popen(command([binary, "mcp", "--stdio"], data), stdin=subprocess.PIPE,
-                                               stdout=subprocess.PIPE, text=True, env=env) as proc:
+                                               stdout=subprocess.PIPE, text=True, env=env) as proc, sample_process(proc, start) as sampled:
         def rpc(num, method, params):
             request = json.dumps(dict(jsonrpc="2.0", id=num, method=method, params=params))
             issued = time.perf_counter_ns()
@@ -131,7 +187,7 @@ def mcp(binary, data, log, samples):
         resources = measure(proc, start, data)
         if proc.returncode:
             raise RuntimeError(f"MCP exited with {proc.returncode}")
-        return resources
+    return dict(**resources, **sampled)
 
 
 def run(build, case, data, log, samples):
@@ -141,10 +197,11 @@ def run(build, case, data, log, samples):
     env = dict(os.environ, SHEET_SCALE_DIR=str(data), SHEET_BENCH_SAMPLES=str(samples))
     start = time.perf_counter()
     with log.open("w") as out, subprocess.Popen(command(args, data), stdout=out, stderr=subprocess.STDOUT, env=env) as proc:
-        resources = measure(proc, start, data)
+        with sample_process(proc, start) as sampled:
+            resources = measure(proc, start, data)
     if proc.returncode or "1 passed; 0 failed" not in log.read_text():
         raise RuntimeError(f"{case} failed, see {log}")
-    return resources
+    return dict(**resources, **sampled)
 
 
 def rows(log, case, samples):

@@ -4,6 +4,7 @@
 import csv
 import ctypes
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -134,13 +135,21 @@ def window(binary, library, scene, data, log):
             if not selected[0].startswith("design_"):
                 raise RuntimeError(f"Unexpected focus {selected}")
         time.sleep(5)
+        covers = {}
+        if scene in ("library", "copies", "project"):
+            hashes = sorted(hashlib.sha256(p.read_bytes()).digest()
+                            for p in (data / "thumbnails").glob("*.png") if p.stat().st_size)
+            if len(hashes) < 12 or len(set(hashes)) != (1 if scene == "copies" else len(hashes)):
+                raise RuntimeError(f"Unexpected cover variety for {scene}: {len(set(hashes))} of {len(hashes)}")
+            covers = dict(covers=len(hashes), unique_covers=len(set(hashes)),
+                          covers_sha256=hashlib.sha256(b"".join(hashes)).hexdigest())
         idle_start = sample(proc, clock)
         ready, high, anon, files = rss(proc.pid)
         time.sleep(75 if scene == "project" else 30)
         idle_end = sample(proc, clock)
         result = dict(ready_rss_mib=ready, ready_anon_mib=anon, ready_file_mib=files, peak_rss_mib=high,
                       setup_cpu_s=idle_start[1] / 1e9, setup_wall_s=(idle_start[0] - start) / 1e9,
-                      idle_s=(idle_end[0] - idle_start[0]) / 1e9, idle_cpu_pct=usage(idle_start, idle_end))
+                      idle_s=(idle_end[0] - idle_start[0]) / 1e9, idle_cpu_pct=usage(idle_start, idle_end), **covers)
         if scene == "editor":
             # 6 s of real wheel input. Deliver the events in a separate process,
             # outside the CPU meter, in alternating directions.
@@ -174,7 +183,9 @@ def window(binary, library, scene, data, log):
             result["peak_rss_mib"] = max(high, rss(proc.pid)[1])
         done.set()
         monitor.join()
-        result["window_peak_1s_cpu_pct"] = max(intervals)
+        # Replay-aligned seconds and launch-aligned seconds can straddle
+        # different work. Report the highest full interval on either clock.
+        result["window_peak_1s_cpu_pct"] = max(max(intervals), result.get("peak_1s_cpu_pct", 0))
         result["peak_rss_mib"] = max(result["peak_rss_mib"], rss(proc.pid)[1])
         return result
     finally:
@@ -192,16 +203,20 @@ def window(binary, library, scene, data, log):
 
 def main(builds, library, output, rounds):
     results = []
+    covers = {}
     fields = ["round", "scene", "version", "ready_rss_mib", "ready_anon_mib", "ready_file_mib", "peak_rss_mib",
               "setup_cpu_s", "setup_wall_s", "idle_s", "idle_cpu_pct", "active_s", "active_cpu_pct", "peak_1s_cpu_pct",
-              "external_edit_s", "window_peak_1s_cpu_pct"]
+              "external_edit_s", "window_peak_1s_cpu_pct", "covers", "unique_covers", "covers_sha256"]
     for n in range(1, rounds + 1):
-        for i, scene in enumerate(("empty", "library", "editor", "project")):
+        for i, scene in enumerate(("empty", "library", "editor", "project", "copies")):
+            seed = library.parent / "copies" if scene == "copies" else library
             for version in (("base", "head") if (n + i) % 2 else ("head", "base")):
                 args = ["xvfb-run", "-a", "-s", "-screen 0 1440x900x24", sys.executable,
                         str(Path(__file__).resolve()), "--window", str(builds / version / "sheet"),
-                        str(library), scene, str(output / f"{n}-{version}-{scene}-window.log")]
+                        str(seed), scene, str(output / f"{n}-{version}-{scene}-window.log")]
                 record = json.loads(subprocess.check_output(args))
+                if "covers_sha256" in record and covers.setdefault((n, scene), record["covers_sha256"]) != record["covers_sha256"]:
+                    raise ValueError(f"{scene} thumbnail pixels differ between builds in round {n}")
                 print(n, version, scene, record, flush=True)
                 results.append(dict(round=n, scene=scene, version=version, **record))
                 with (output / "windows.csv").open("w", newline="") as out:

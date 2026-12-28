@@ -502,6 +502,8 @@ pub fn to_wgsl(glsl: &str, stage: naga::ShaderStage) -> Result<String, String> {
 /// Paper draws into a premultiplied canvas; Rune's pixels are straight alpha. A glow adds light
 /// without covering anything, which straight alpha can't say, so it covers as much as it shines.
 pub(crate) fn unpremultiply(rgba: &mut [u8]) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let rgba = sheet_appkit::straight_rgba_blocks::<true>(rgba);
     for p in rgba.as_chunks_mut::<4>().0 {
         p[3] = p[3].max(p[0]).max(p[1]).max(p[2]);
         let a = p[3] as u32;

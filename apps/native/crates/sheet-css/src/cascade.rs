@@ -690,7 +690,7 @@ impl StyledTree {
     /// before units are resolved).
     pub fn matched_declarations(doc: &Document, page: &sheet_model::PageId, env: Env, ids: &HashSet<NodeId>, sizes: &ContainerSizes) -> HashMap<NodeId, BTreeMap<String, String>> {
         let mut declarations = HashMap::new();
-        Self::build_inner(doc, &doc.visible_roots(page), env, sizes, DynamicState::default(), Some(Capture::new(ids, &mut declarations)), None);
+        Self::build_inner(doc, &doc.visible_root_ids(page), env, sizes, DynamicState::default(), Some(Capture::new(ids, &mut declarations)), None);
         declarations
     }
 
@@ -719,7 +719,7 @@ impl StyledTree {
     fn subtree_declarations(doc: &Document, page: &sheet_model::PageId, env: Env, root: &str, ids: &HashSet<NodeId>, sizes: &ContainerSizes) -> HashMap<NodeId, BTreeMap<String, String>> {
         let mut declarations = HashMap::new();
         let capture = Capture { root, ..Capture::new(ids, &mut declarations) };
-        Self::build_inner(doc, &doc.visible_roots(page), env, sizes, DynamicState::default(), Some(capture), None);
+        Self::build_inner(doc, &doc.visible_root_ids(page), env, sizes, DynamicState::default(), Some(capture), None);
         declarations
     }
 
@@ -1199,12 +1199,23 @@ impl<'a> RepeatedElements<'a> {
 struct SharedStyles {
     recent: [Option<Arc<ComputedStyle>>; 16],
     next: usize,
+    positioned: Option<Arc<crate::style::StyleProperties>>,
 }
 
 impl SharedStyles {
-    fn share(&mut self, style: ComputedStyle) -> Arc<ComputedStyle> {
+    fn share(&mut self, mut style: ComputedStyle) -> Arc<ComputedStyle> {
         if let Some(hit) = self.recent.iter().flatten().find(|s| ***s == style) {
             return hit.clone();
+        }
+        // A row of frames can have entirely different insets and sizes,
+        // with ordinary in-flow children between them. Compare the computed
+        // values, so selectors, variables and inheritance still take effect.
+        if matches!(style.position, crate::style::Position::Absolute | crate::style::Position::Fixed) {
+            if let Some(common) = &self.positioned && *common == style.properties {
+                style.properties = common.clone();
+            } else {
+                self.positioned = Some(style.properties.clone());
+            }
         }
         let style = Arc::new(style);
         self.recent[self.next] = Some(style.clone());

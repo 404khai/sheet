@@ -288,8 +288,9 @@ impl std::error::Error for ParseError {}
 /// Children of every parent, ordered, built once per document revision.
 #[derive(Clone, Debug, Default)]
 pub struct Index {
-    /// All parentless nodes in order, including component template roots.
-    roots: Vec<NodeId>,
+    /// Ordered parentless nodes, including component template roots. Flat
+    /// pages can render directly from the authored roots without this copy.
+    roots: std::sync::OnceLock<Vec<NodeId>>,
     children: HashMap<NodeId, Vec<NodeId>>,
     too_deep: std::sync::OnceLock<bool>,
 }
@@ -410,7 +411,7 @@ impl Document {
             if index.children.len() < MAX_ELEMENT_DEPTH {
                 return false;
             }
-            let mut stack = vec![(index.roots.as_slice(), 1)];
+            let mut stack = vec![(index.ordered_roots(&self.nodes).as_slice(), 1)];
             while let Some((siblings, depth)) = stack.pop() {
                 for id in siblings {
                     if depth > MAX_ELEMENT_DEPTH && self.element(id).is_some() {

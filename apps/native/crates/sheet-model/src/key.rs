@@ -12,12 +12,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A shared, immutable name. Compares, orders and hashes as its text, so maps keyed by
-/// [`Key`] are looked up with a `&str`.
+/// [`Key`] are looked up with a `&str`. Keeping the length with the interned
+/// text makes each declaration hold a single pointer.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Key(Arc<str>);
+pub struct Key(Arc<String>);
 
-fn table() -> &'static Mutex<HashSet<Arc<str>>> {
-    static TABLE: OnceLock<Mutex<HashSet<Arc<str>>>> = OnceLock::new();
+fn table() -> &'static Mutex<HashSet<Key>> {
+    static TABLE: OnceLock<Mutex<HashSet<Key>>> = OnceLock::new();
     TABLE.get_or_init(Default::default)
 }
 
@@ -27,18 +28,17 @@ impl Key {
     pub fn new(name: &str) -> Key {
         const MAX_INTERNED: usize = 4096;
         const MAX_KEY_BYTES: usize = 128;
-        if name.len() > MAX_KEY_BYTES {
-            return Key(Arc::from(name));
-        }
-        let Ok(mut set) = table().lock() else { return Key(Arc::from(name)) };
+        let owned = || Key(Arc::new(name.to_owned()));
+        if name.len() > MAX_KEY_BYTES { return owned(); }
+        let Ok(mut set) = table().lock() else { return owned() };
         if let Some(shared) = set.get(name) {
-            return Key(shared.clone());
+            return shared.clone();
         }
-        let shared: Arc<str> = Arc::from(name);
+        let shared = owned();
         if set.len() < MAX_INTERNED {
             set.insert(shared.clone());
         }
-        Key(shared)
+        shared
     }
 
     pub fn as_str(&self) -> &str {
@@ -91,7 +91,7 @@ impl From<&Key> for Key {
 
 impl From<Key> for String {
     fn from(key: Key) -> String {
-        key.0.to_string()
+        Arc::unwrap_or_clone(key.0)
     }
 }
 
