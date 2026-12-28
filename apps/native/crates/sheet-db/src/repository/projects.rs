@@ -874,17 +874,22 @@ impl Db {
 
     /// Moves the image under `id` to a new ID for every design but `design` that uses it.
     fn split_asset(&self, design: &str, id: &str) -> Result<()> {
-        let sharing = self.designs_using(id, design)?;
-        let Some((first, _)) = sharing.first() else { return Ok(()) };
         let fresh = sheet_model::new_id("asset");
+        let mut sharing = Vec::new();
+        for (summary, doc) in self.designs_using(id, design)? {
+            // Sync counts fewer uses than a delete does. A design it can't point at the new ID is left alone.
+            if !assets::references(&doc).contains(id) { continue; }
+            let mut doc = (*doc).clone();
+            assets::replace(&mut doc, id, &fresh);
+            if !assets::references(&doc).contains(id) { sharing.push((summary, doc)); }
+        }
+        let Some((first, _)) = sharing.first() else { return Ok(()) };
         // An image no single design owns shows in each of them.
         let owner = (sharing.len() == 1).then_some(&first.id);
         self.conn
             .execute("UPDATE asset SET id = ?1, design_id = ?2 WHERE id = ?3 AND user_id = ?4", params![fresh, owner, id, LOCAL_USER])
             .map_err(sql("keep the earlier image"))?;
         for (summary, doc) in sharing {
-            let mut doc = (*doc).clone();
-            assets::replace(&mut doc, id, &fresh);
             self.save(&summary.id, &doc, summary.revision)?;
         }
         Ok(())

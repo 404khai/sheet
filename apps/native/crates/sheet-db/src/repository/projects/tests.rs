@@ -208,6 +208,29 @@ fn a_folder_saved_without_an_image_it_names_with_spaces_still_opens() {
 }
 
 #[test]
+fn a_replaced_image_leaves_designs_that_sync_does_not_count_alone() {
+    let (_tmp, root, db) = setup();
+    let id = db.create_in_project("Home", Some(&root)).expect("create").id;
+    let asset = db.create_asset(Some(&id), "a.png", "image/png", b"pixels").expect("asset");
+    let using = |image: String| {
+        let mut node = frame("Hero");
+        if let Node::Element(n) = &mut node { n.styles.insert("background-image".into(), image); }
+        node
+    };
+    insert(&db, &id, using(format!("url(asset:{asset})")));
+    sync(&db);
+    let spaced = db.create("Spaced").expect("create").id;
+    insert(&db, &spaced, using(format!("url(' asset:{asset} ')")));
+    let before = (db.revision(&spaced).expect("revision"), text(&db, &spaced));
+    assert_eq!(db.asset_users(&asset).expect("users").len(), 2);
+
+    fs::write(root.join("designs/home").join(asset_path(&asset).expect("path")), b"sharper").expect("replace");
+    sync(&db);
+    assert_eq!(db.asset_bytes(&asset).expect("asset").expect("image").1, b"sharper");
+    assert_eq!((db.revision(&spaced).expect("revision"), text(&db, &spaced)), before);
+}
+
+#[test]
 fn an_interrupted_write_finishes_instead_of_loading_half_a_design() {
     let (_tmp, root, db) = setup();
     let id = design(&db, &root, "Home");
