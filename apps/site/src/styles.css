@@ -368,11 +368,6 @@ img, svg {
   white-space: nowrap;
 }
 
-.small-download, .secondary, .theme {
-  color: var(--hero-ink);
-  backdrop-filter: blur(14px);
-}
-
 .small-download {
   height: 38px;
   padding: 0 16px 0 18px;
@@ -389,11 +384,6 @@ img, svg {
   font-size: 1.0625rem;
   min-height: 50px;
   padding: 0 24px;
-}
-
-.primary {
-  color: var(--button-ink);
-  background-color: var(--ink);
 }
 
 .primary .mark {
@@ -510,15 +500,9 @@ img, svg {
 }
 
 .brew-install .install-command .copy-button {
-  width: 38px;
-  min-height: 38px;
-  background: transparent;
-  box-shadow: none;
-}
-
-.brew-install .install-command .copy-button:is(:hover, :focus-visible, :active) {
-  background: var(--well);
-  box-shadow: none;
+  width: 34px;
+  min-height: 34px;
+  margin: 2px;
 }
 
 .showcase figure {
@@ -579,7 +563,6 @@ img, svg {
   border-radius: inherit;
 }
 
-.chapters button[aria-pressed=true] { color: var(--ink); }
 .chapters .glyph { font-size: 17px; }
 .chapters .replay { width: 44px; padding: 0; }
 .chapters + p { color: var(--secondary); margin: 15px auto 0; text-wrap: balance; }
@@ -659,9 +642,9 @@ img, svg {
 
 .closing .intro { margin: 14px auto 26px; }
 #platforms button {
-  margin: 5px auto 0;
+  margin: 16px auto 0;
   font-size: 0.875rem;
-  gap: 3px;
+  gap: 5px;
 }
 
 html:has(dialog[open]) { overflow: hidden; }
@@ -774,11 +757,11 @@ html:has(dialog[open]) { overflow: hidden; }
 
 @media (hover: hover) and (pointer: fine) {
   .brand:hover img { transform: rotate(-8deg) scale(1.05); }
-  .mast nav > a:not(.github):hover, .more summary:hover, #platforms button:hover { opacity: 0.67; }
+  .mast nav > a:not(.github):hover, .more summary:hover { opacity: 0.67; }
   .section-links a:hover { background: var(--well); }
   .github:hover .star-count svg { transform: rotate(18deg) scale(1.12); }
   .small-download:hover .mark { transform: translateY(1.5px); }
-  .chapters button:not([aria-pressed=true]):hover, .platforms button:not([aria-pressed=true]):hover { background: var(--well); color: var(--ink); }
+  .chapters button[aria-pressed=false]:hover, .platforms button:not([aria-pressed=true]):hover { background: var(--well); color: var(--ink); }
   .install a:hover, .build-note a:hover { text-decoration: underline; }
 }
 
@@ -802,6 +785,13 @@ html:has(dialog[open]) { overflow: hidden; }
   .hero .intro { margin-top: 15px; }
   .actions { margin-top: 24px; }
   .showcase figure { max-width: max(960px, 140vh); margin-top: clamp(34px, 13vh - 60px, 46px); }
+}
+
+@media (min-width: 681px) and (max-width: 780px) {
+  .mast nav { gap: 16px; font-size: .9375rem; }
+  .mast nav :is(.theme, .language) { margin-inline: 0; }
+  .mast .github { min-width: 24px; }
+  .mast .github span { display: none; }
 }
 
 @media (max-width: 680px) {
@@ -838,7 +828,9 @@ html:has(dialog[open]) { overflow: hidden; }
 }
 
 @media (max-width: 380px) {
+  .mast { width: calc(100% - 30px); }
   .mast nav { gap: 7px; }
+  .github { min-width: 32px; }
   .chapters button { font-size: 0.6875rem; }
   .download-inner { padding: 26px 15px 22px; }
   .platforms button { gap: 4px; font-size: 0.8125rem; }

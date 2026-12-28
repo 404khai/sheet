@@ -17,7 +17,7 @@
 .agents .description { margin-top: 16px; max-width: 22em; }
 
 .clients {
-  --tile-size: clamp(34px, 4.08vw, 52px);
+  --tile-size: clamp(28px, 3.5vw, 44px);
   display: flex;
   justify-content: space-between;
   margin: 24px -4px -4px;
@@ -38,7 +38,7 @@
   width: 4px;
   height: 4px;
   border-radius: var(--radius-sm);
-  background: var(--secondary);
+  background: var(--blue);
   opacity: 0;
   transform: scale(.7);
   transition: opacity 140ms ease, transform 180ms var(--ease-out);
@@ -68,6 +68,7 @@
 }
 .connection-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -151,7 +152,7 @@
   }
   .agent-setup h2 { font-size: min(10.05vw, 2.5rem); }
   .agents .description { max-width: 26em; }
-  .clients { --tile-size: clamp(34px, 10.65vw, 52px); margin-top: 16px; }
+  .clients { --tile-size: min(9vw, 48px); margin-top: 16px; }
   .clients button:first-child::before { left: 0; translate: 30% 0; }
   .clients button:last-child::before { left: auto; right: 0; translate: 50% 0; }
   .connection-body { min-height: 100px; font-size: .875rem; }

@@ -63,7 +63,6 @@
   transition: transform 240ms var(--ease-out), opacity 160ms ease;
 }
 .question-toggle::after { transform: rotate(90deg); }
-.question[aria-expanded=true] .question-toggle { color: var(--ink); }
 .question[aria-expanded=true] .question-toggle::before { transform: rotate(180deg); }
 .question[aria-expanded=true] .question-toggle::after { transform: rotate(180deg) scaleX(.5); opacity: 0; }
 .question:active .question-toggle { transform: scale(.85); }
@@ -94,7 +93,7 @@
 .answer :is(a, strong) { color: var(--ink); font-weight: 500; }
 .answer a { text-decoration: underline; text-underline-offset: 3px; }
 @media (hover: hover) and (pointer: fine) {
-  .question:hover .question-toggle { color: var(--ink); }
+  .question:hover .question-toggle { transform: scale(1.08); }
 }
 
 @media (max-width: 780px) {

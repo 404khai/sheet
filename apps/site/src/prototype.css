@@ -227,7 +227,7 @@
   font-weight: 500;
   transition: transform 150ms var(--ease-out), background-color 180ms ease;
 }
-.save-trail[aria-pressed=true] { background-color: #005f5a; }
+.save-trail[aria-pressed=true] { outline: 2px solid #1563ff; outline-offset: 2px; }
 @media (prefers-reduced-motion: no-preference) {
   .save-trail[aria-pressed=true] svg { animation: bookmark 300ms var(--ease-out); }
 }
@@ -277,7 +277,6 @@
 .trail:active, .save-trail:active, .back-trail:active { transform: scale(0.975); }
 @media (hover: hover) and (pointer: fine) {
   .trail:hover b { text-decoration: underline; text-underline-offset: 0.16em; }
-  .save-trail:hover { background-color: #2c4641; }
 }
 @media (max-width: 780px) {
   .prototype h2 { max-width: 10em; }

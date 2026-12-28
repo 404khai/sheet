@@ -193,14 +193,7 @@
   color: var(--subtle-on-dark);
   transition: color 180ms ease;
 }
-.code-bar button[aria-pressed=true] { color: var(--on-dark); }
-.code-bar button[aria-pressed=true]::after {
-  content: '';
-  position: absolute;
-  inset: auto 0 -12px;
-  height: 2px;
-  background: currentColor;
-}
+.code-bar button[aria-pressed] { padding-inline: 12px; border-radius: var(--radius-sm); }
 .code-bar button:last-child { margin-left: auto; }
 .switch {
   background: #676c77;
@@ -219,7 +212,6 @@
   border-radius: var(--radius-sm);
   transition: transform 180ms var(--ease-out);
 }
-.code-bar [aria-checked=true] .switch { background: #3377ec; }
 .code-bar [aria-checked=true] .switch::after { transform: translateX(12px); }
 .button-source pre {
   font-size: clamp(0.75rem, 1.12vw, 0.9rem);
@@ -237,21 +229,19 @@
   margin-top: auto;
   align-self: flex-end;
 }
-.button-source .copy-button[data-copied=true] { color: #93dece; }
 
 @media (hover: hover) and (pointer: fine) {
   .button-controls button:hover span { transform: translateY(-1px); }
   .code-bar button:hover { color: var(--on-dark); }
-  .button-source .copy-button:hover { background-color: #393939; }
 }
 
 @media (max-width: 780px) {
   .handoff-stage { grid-template-columns: 100%; margin-top: 24px; border-radius: var(--radius-lg); }
   .button-source { padding-bottom: 18px; }
   .button-canvas { min-height: 304px; padding-bottom: 44px; }
-  .code-bar { gap: 16px; padding-block: 6px; }
+  .code-bar { gap: clamp(4px, 3vw, 16px); padding-block: 6px; }
   .code-bar button { font-size: 0.875rem; gap: 7px; }
-  .code-bar button[aria-pressed=true]::after { bottom: -7px; }
+  .code-bar button[aria-pressed] { padding-inline: 7px; }
 }
 @media (max-width: 410px) {
   .button-canvas { min-height: 270px; padding-bottom: 52px; }

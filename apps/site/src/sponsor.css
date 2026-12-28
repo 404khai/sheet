@@ -2,7 +2,7 @@
 .showcase:has(.sponsor-button) { padding-top: clamp(104px, 13vh, 136px); }
 
 .sponsor-button {
-  --rim: #f9fcff;
+  --rim: #155bfd;
   display: flex;
   align-items: center;
   min-height: 40px;
@@ -10,22 +10,12 @@
   margin: 0 auto 23px;
   padding: 6px 15px 6px 7px;
   border-radius: 30px;
-  background: color-mix(in srgb, var(--paper) 52%, transparent);
-  box-shadow: inset 0 1px #fffc, 0 0 0 1px #1e467623, 0 2px 3px #1e46760d;
   font-size: .9375rem;
-  font-weight: 500;
-  transition: background-color 200ms ease, box-shadow 200ms ease, transform 180ms var(--ease-out);
 }
 
 .sponsor-button:not(:has(.sponsor-faces)) { padding-inline: 15px 13px; }
 .sponsor-button .glyph { font-size: .85em; opacity: .62; transition: transform 230ms var(--ease-out); }
 .sponsor-button:hover .glyph { transform: translateX(2px); }
-
-.dark .sponsor-button {
-  --rim: #263445;
-  background: #d7efff10;
-  box-shadow: inset 0 1px #fff2, 0 0 0 1px #c5dcff24, 0 2px 3px #0001;
-}
 
 .sponsor-faces { display: flex; padding-right: 2px; }
 .sponsor-face {
@@ -81,10 +71,6 @@
 .sponsor-heart svg { width: 55%; position: absolute; left: 86%; top: -34%; color: #e74842; opacity: 0; }
 
 @media (hover: hover) and (pointer: fine) {
-  .sponsor-button:hover {
-    background-color: color-mix(in srgb, var(--paper) 85%, transparent);
-    box-shadow: inset 0 1px #ffffff40, 0 0 0 1px var(--line), 0 4px 12px #11235514;
-  }
   .sponsor-face:hover { z-index: 1; transform: translateY(-3px) scale(1.09); }
   .sponsor-face:hover .sponsor-tip { opacity: 1; transform: translate(-50%, 0); transition-delay: 150ms; }
   .sponsor-button:hover .sponsor-heart { transform: rotate(-9deg) scale(1.14); }
@@ -92,7 +78,6 @@
   .sponsor-product:hover img { transform: rotate(-5deg); }
   .sponsor-product:hover strong { color: var(--blue); }
 }
-.sponsor-button:active { transform: scale(.97); }
 
 .sponsor-dialog > div {
   position: relative;
@@ -161,9 +146,11 @@
   box-shadow: inset 0 0 0 1.5px var(--blue), 0 0 0 3px color-mix(in srgb, var(--blue) 10%, transparent);
 }
 .sponsor-amounts { display: flex; gap: 8px; margin-top: 6px; }
-.sponsor-amounts button:hover { background-color: var(--well); }
-.sponsor-amounts button:active { transform: scale(.965); }
-.sponsor-amounts button[aria-pressed=true], .sponsor-amounts label[data-selected=true]:not(:focus-within) {
+.sponsor-amounts button[aria-pressed=true] {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.sponsor-amounts label[data-selected=true]:not(:focus-within) {
   background: color-mix(in srgb, var(--blue) 8%, transparent);
   color: var(--blue);
   box-shadow: inset 0 0 0 1.5px var(--blue);
@@ -187,17 +174,8 @@
 .sponsor-dialog .button { margin-top: 22px; width: 100%; min-height: 46px; font-size: 1rem; }
 .sponsor-dialog .button:disabled { opacity: .65; }
 .sponsor-dialog .checkout-continue {
-  --cap-face: linear-gradient(#ffffff59, #ffffff0f 19%, transparent 42%, #003fb72b),
-    linear-gradient(#235dff, #005af4);
-  --cap-edge: inset 0 1.5px 1px #ffffffa6, inset 0 0 0 1px #ffffff38,
-    inset 0 -1px 1px #00249147, 0 0 0 1px #013dab66, 0 4px 10px -3px #085dff55;
   justify-content: space-between;
   padding: 7px 8px 7px 16px;
-  border-radius: 14px;
-  background-color: #0757f8;
-  color: white;
-  font-weight: 650;
-  text-shadow: 0 1px 1px #0030804d;
 }
 .checkout-continue > span {
   display: grid;
