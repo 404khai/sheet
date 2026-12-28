@@ -78,7 +78,24 @@ The [12 December 2026 comparison](../apps/native/benchmarks/2026-12-12/README.md
 
 These fixtures run against temporary catalogs using the local Rust toolchain, Python 3.9+, SQLite, and a GPU for rendering. They never touch personal designs. Run all commands below from `apps/native` on macOS or Linux with a clean checkout.
 
-## Reproduce the comparison
+### 100,000 frames across a library and on one canvas
+
+The [large library report](../apps/native/benchmarks/2026-12-28/README.md) compares `5a932eec` with the optimized app. It separates action time, time through the following Rune frame, process memory, and CPU in a desktop window.
+
+To reproduce the release measurements from `apps/native`, use a clone with the baseline commit and enough temporary space for 104,000 project files. Each build has its own Cargo target directory. The scripts use disposable catalogs and keep the result logs.
+
+```sh
+out=$(mktemp -d)
+python3 scripts/bench-scale.py "$out/builds" "$out/results" --build --rounds 4 --samples 32 --motion --desktop
+```
+
+- On macOS, omit `--desktop`. Linux uses GNU time (`/usr/bin/time`) for peak RSS. The window tests also require Xvfb, xauth, xdotool, the native X11 libraries and an available Vulkan device. They run in a separate X server.
+- `--motion` builds the Rune tooling executable and checks six settled screens and 96 replayed frames. With existing builds, run `python3 scripts/check-scale-motion.py "$out/builds" "$out/visuals"` to repeat just that check.
+- For a shorter run with the same binaries, use `python3 scripts/bench-scale.py "$out/builds" "$out/quick" --only canvas mcp --rounds 1 --samples 8`. Use a new output directory for each run.
+
+The scale suite checks editor selection, camera centering, tab identity, computed style sources, and the frame written by each project edit. Linux window runs check the persisted camera after real wheel input and confirm that a frame replaced on disk reaches the editor's library after the idle interval.
+
+## Reproduce the December 12 comparison
 
 The checkout must contain the baseline commit `08d9b59`. In a shallow clone, run `git fetch --unshallow origin main` before building. The builder verifies the commit before exporting the fixture.
 

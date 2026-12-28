@@ -1,0 +1,15 @@
+case,version,metric,samples,p99_ms,p99_9_ms,max_ms,over_1_60_s,over_2_60_s,over_3_60_s
+burst,base,all calls,4800,28.485,46.165,63.248,230,19,3
+burst,base,frame completion,1800,26.374,69.446,70.923,72,11,5
+burst,base,frame work,1800,20.643,44.322,50.15,42,5,1
+burst,head,all calls,4800,26.639,46.628,61.247,153,19,1
+burst,head,frame completion,1800,18.62,37.523,38.812,30,4,0
+burst,head,frame work,1800,16.426,30.587,34.335,15,1,0
+editor,base,all calls,4800,26.181,64.797,104.36,111,28,10
+editor,base,frame completion,1800,51.477,106.545,106.771,208,53,21
+editor,base,frame work,1800,27.282,40.505,58.755,118,8,1
+editor,head,all calls,4800,18.586,54.226,72.352,64,14,5
+editor,head,frame completion,1800,35.366,63.871,65.934,97,22,9
+editor,head,frame work,1800,22.546,34.933,36.63,57,3,0
+server,base,all calls,4800,20.94,48.649,80.27,69,20,4
+server,head,all calls,4800,43.958,93.378,114.984,260,87,33
