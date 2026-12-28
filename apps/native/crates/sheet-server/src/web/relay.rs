@@ -11,7 +11,7 @@ use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
 
 use super::*;
 
-pub const HOST: &str = "web.sheet.dipxsy.app";
+pub const HOST: &str = "web.usesheet.xyz";
 /// Parts of copies that may be on their way at once, 256 KB in all. A page's answer waits behind no more.
 const UNANSWERED: usize = 4;
 const TIMEOUT: Duration = Duration::from_secs(15);

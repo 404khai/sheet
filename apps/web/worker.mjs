@@ -103,6 +103,8 @@ export default {
     const path = url.pathname
     const get = request.method === 'GET'
     if (get && (path === '/' || /^\/d\/[a-f0-9]{64}\/[\w-]{1,80}$/.test(path))) {
+      // Only pages move. Released desktop apps and open tabs still use the old domain for everything else.
+      if (url.hostname === 'web.sheet.dipxsy.app') return Response.redirect(`https://web.usesheet.xyz${path}${url.search}`, 301)
       return asset(env, url, '/index.html', 'text/html; charset=utf-8')
     }
     if (get && path === '/app.js') return asset(env, url, '/app.js.gz', 'text/javascript', 'gzip')

@@ -226,7 +226,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 - `exportDesign` returns inline SVG as UTF-8 and PDF as base64 in `data`. Pass an absolute `path` for file output and inspect `complete` before delivery. Use `pdf` for a single page.
 - For a [PDF deck](assets-and-exports.md#pick-an-export), verify `pdf-deck` and `rootIds` in the current schema via `tools/list`. Use `format: "pdf-deck"` with `rootIds` and omit `rootId`. Never fall back to `pdf`. Before delivery, check `pageCount` and `pages[].rootId` against the requested count and order.
 - `finishWork` accepts only `designId` and ends your presence for that design.
-- `shareDesign` makes a design public at its hosted `https://web.sheet.dipxsy.app/d/<device>/<id>` link; anyone with the link can view but not edit. `stopSharing` ends public access and needs `confirmed:true` after the person approves. Neither links to the loopback MCP port.
+- `shareDesign` makes a design public at its hosted `https://web.usesheet.xyz/d/<device>/<id>` link; anyone with the link can view but not edit. `stopSharing` ends public access and needs `confirmed:true` after the person approves. Neither links to the loopback MCP port.
 
 ## Local protocol recipe
 

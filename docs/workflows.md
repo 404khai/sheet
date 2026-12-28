@@ -168,7 +168,7 @@ The web version is the desktop editor running in a browser. Your desktop library
 
 1. On the desktop home screen, click **Pair** beside search.
 2. To keep editing while the computer is off or offline, enable **Cloud sync for this code**. This lets [Cloudflare store temporary copies](legal/PRIVACY.md). You can change this setting until the browser pairs, even after copying the code. Each new code starts with cloud sync off.
-3. Open [web.sheet.dipxsy.app](https://web.sheet.dipxsy.app) in your browser and enter the current code. It works once for up to 10 minutes. Closing the panel or choosing **New code** cancels the old code.
+3. Open [web.usesheet.xyz](https://web.usesheet.xyz) in your browser and enter the current code. It works once for up to 10 minutes. Closing the panel or choosing **New code** cancels the old code.
 
 The browser signs out **seven days after pairing**, even if you use it every day. Pair again with a fresh code for another seven days. The interface follows the desktop language while connected and uses the last synced language while the desktop is away.
 

@@ -44,7 +44,7 @@ The app has no analytics, no tracking, no crash reporting, and no accounts.
 
 Data can leave your machine when you use these features.
 
-- **The web version.** When you open Pair or make a design public, Sheet connects to `web.sheet.dipxsy.app`. It reconnects on launch, and stays connected in the background after you close Sheet, for paired browsers, public designs and to collect outstanding cloud edits. Cloudflare terminates secure connections and processes traffic including device credentials, pairing codes, browser credentials, designs, edits and images. The relay uses an IP-based rate limit and keeps a temporary pairing route (code digest to library identifier) for up to 10 minutes. It does not persist design contents for relay-only browsers or public links.
+- **The web version.** When you open Pair or make a design public, Sheet connects to `web.usesheet.xyz` (`web.sheet.dipxsy.app` in version 1.7.2 and earlier). It reconnects on launch, and stays connected in the background after you close Sheet, for paired browsers, public designs and to collect outstanding cloud edits. Cloudflare terminates secure connections and processes traffic including device credentials, pairing codes, browser credentials, designs, edits and images. The relay uses an IP-based rate limit and keeps a temporary pairing route (code digest to library identifier) for up to 10 minutes. It does not persist design contents for relay-only browsers or public links.
 
   A paired browser has access to your whole library: every design with its hidden layers, components, comments, pictures and export settings, and for Git projects the current branch, change status and each design’s commit history (short IDs, subjects, author names and dates). It can change and delete designs.
 

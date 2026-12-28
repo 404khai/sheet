@@ -4,7 +4,11 @@
   "compatibility_date": "2025-12-01",
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "web.sheet.dipxsy.app", "custom_domain": true }],
+  // Released desktop apps still connect to web.sheet.dipxsy.app. Keep it attached.
+  "routes": [
+    { "pattern": "web.usesheet.xyz", "custom_domain": true },
+    { "pattern": "web.sheet.dipxsy.app", "custom_domain": true }
+  ],
   "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" },
   // Keep the production namespace unbound. Local tests use their own relay.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Relay"] }],
