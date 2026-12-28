@@ -231,6 +231,33 @@ fn a_replaced_image_leaves_designs_that_sync_does_not_count_alone() {
 }
 
 #[test]
+fn a_replaced_image_is_kept_for_a_design_that_also_names_it_in_escapes() {
+    let (_tmp, root, db) = setup();
+    let id = db.create_in_project("Home", Some(&root)).expect("create").id;
+    let asset = db.create_asset(Some(&id), "a.png", "image/png", b"pixels").expect("asset");
+    let using = |shader: Option<String>| {
+        let mut node = frame("Hero");
+        if let Node::Element(n) = &mut node {
+            n.styles.insert("background-image".into(), format!("url(asset:{asset})"));
+            n.attributes.extend(shader.map(|params| ("data-shader-params".into(), params)));
+        }
+        node
+    };
+    insert(&db, &id, using(None));
+    sync(&db);
+    let other = db.create("Other").expect("create").id;
+    insert(&db, &other, using(Some(format!(r#"{{"image":"/api/asset/{}"}}"#, asset.replacen("asset", r"\u0061sset", 1)))));
+
+    fs::write(root.join("designs/home").join(asset_path(&asset).expect("path")), b"sharper").expect("replace");
+    sync(&db);
+    let doc = db.get(&other).expect("design").document;
+    let kept: Vec<_> = assets::references(&doc).into_iter().filter(|id| *id != asset).collect();
+    assert_eq!(kept.len(), 1, "{}", doc.to_json());
+    assert_eq!(db.asset_bytes(&kept[0]).expect("asset").expect("image").1, b"pixels");
+    assert_eq!(db.asset_owner(&kept[0]).expect("owner"), Some(Some(other)));
+}
+
+#[test]
 fn an_interrupted_write_finishes_instead_of_loading_half_a_design() {
     let (_tmp, root, db) = setup();
     let id = design(&db, &root, "Home");

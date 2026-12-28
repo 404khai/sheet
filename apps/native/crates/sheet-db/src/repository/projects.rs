@@ -879,9 +879,9 @@ impl Db {
         for (summary, doc) in self.designs_using(id, design)? {
             // Sync counts fewer uses than a delete does. A design it can't point at the new ID is left alone.
             if !assets::references(&doc).contains(id) { continue; }
-            let mut doc = (*doc).clone();
-            assets::replace(&mut doc, id, &fresh);
-            if !assets::references(&doc).contains(id) { sharing.push((summary, doc)); }
+            let mut moved = (*doc).clone();
+            assets::replace(&mut moved, id, &fresh);
+            if moved != *doc { sharing.push((summary, moved)); }
         }
         let Some((first, _)) = sharing.first() else { return Ok(()) };
         // An image no single design owns shows in each of them.
