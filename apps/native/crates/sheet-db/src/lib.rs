@@ -9,6 +9,8 @@ pub mod b64;
 mod asset_files;
 mod drafts;
 mod snapshots;
+#[cfg(target_os = "linux")]
+pub mod watch;
 pub mod comments;
 pub mod frame_grids;
 pub mod guides;
@@ -536,7 +538,7 @@ impl Db {
             .unwrap_or(0)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn try_writer_barrier(&self) -> Result<(), DbError> {
         self.try_write(|| {
             let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
@@ -582,8 +584,14 @@ impl Db {
     }
 
     pub fn design_name(&self, id: &str) -> Result<String, DbError> {
-        self.conn.prepare_cached("SELECT name FROM design WHERE id = ?1 AND user_id = ?2")
-            .and_then(|mut stmt| stmt.query_row(params![id, LOCAL_USER], |r| r.get(0)).optional())
+        self.design_version(id).map(|(_, name)| name)
+    }
+
+    /// Renames do not advance the revision. Check the pair in one SQLite
+    /// snapshot, without reading the canvas or evicting a cached document.
+    pub fn design_version(&self, id: &str) -> Result<(i64, String), DbError> {
+        self.conn.prepare_cached("SELECT revision, name FROM design INDEXED BY design_head_idx WHERE id = ?1 AND user_id = ?2")
+            .and_then(|mut stmt| stmt.query_row(params![id, LOCAL_USER], |r| Ok((r.get(0)?, r.get(1)?))).optional())
             .map_err(sql("read design name"))?.ok_or_else(|| DbError::NotFound { design: id.into() })
     }
 

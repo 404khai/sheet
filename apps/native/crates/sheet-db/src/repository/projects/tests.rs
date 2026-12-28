@@ -263,7 +263,7 @@ fn an_interrupted_write_finishes_instead_of_loading_half_a_design() {
     let id = design(&db, &root, "Home");
     let dir = root.join("designs/home");
     let base = scan(&dir).expect("scan").expect("files");
-    let link = || db.links(Some(&id)).expect("links").pop().expect("link");
+    let link = || db.link(&id, false).expect("link").expect("link");
     let mut before = link();
     insert(&db, &id, frame("Footer"));
     sync(&db);
@@ -364,7 +364,7 @@ fn the_worker_syncs_both_ways() {
     let id = db.create_in_project("Home", Some(&root)).expect("create").id;
     insert(&db, &id, frame("Hero"));
     let revision = db.revision(&id).expect("revision");
-    let synced = || db.links(Some(&id)).expect("links").pop().is_some_and(|l| l.revision == revision);
+    let synced = || db.link(&id, false).expect("link").is_some_and(|l| l.revision == revision);
     until(&synced);
     edit(&frame_file(&root.join("designs/home")), "300px", "512px");
     until(&|| text(&db, &id).contains("512px"));
@@ -413,4 +413,31 @@ fn project_operations_accept_symlinked_paths() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].root, proj_b.root);
     assert!(db.design_files(&b_design.id).expect("b design still linked").is_some());
+}
+
+#[test]
+fn edits_sync_only_changed_links_and_a_full_scan_leaves_open_snapshots_resident() {
+    let (_tmp, root, db) = setup();
+    let mut ids = Vec::new();
+    for i in 0..8 {
+        let id = db.create_in_project(&format!("Design {i}"), Some(&root)).expect("create").id;
+        insert(&db, &id, frame("Card"));
+        ids.push(id);
+    }
+    assert!(!db.sync_projects(Scope::Edits).expect("write files"));
+    let (version, original) = db.current_design(&ids[0]).expect("first design");
+    sync(&db);
+    assert!(Arc::ptr_eq(&original, &db.snapshot_at(&ids[0], version.revision).expect("still resident")));
+    db.rename(&ids[1], "Special").expect("rename");
+    insert(&db, &ids[2], frame("Note"));
+    db.set_archived(&ids[3], true).expect("archive");
+    let edits = db.edited().expect("changes");
+    assert_eq!(edits.len(), 2);
+    assert!(edits.contains(&ids[1]) && edits.contains(&ids[2]));
+    assert!(!db.sync_projects(Scope::Edits).expect("sync changes"));
+    assert!(db.edited().expect("all synced").is_empty());
+    assert_eq!(db.design_version(&ids[1]).expect("version"), (1, "Special".to_owned()));
+    assert!(root.join("designs/special/document.json").is_file());
+    assert!(db.link(&ids[3], true).expect("active").is_none());
+    assert!(db.link(&ids[3], false).expect("archived").is_some());
 }

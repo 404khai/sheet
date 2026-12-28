@@ -3796,7 +3796,9 @@ name = "sheet-db"
 version = "1.7.1"
 dependencies = [
  "base64 0.22.1",
+ "linux-raw-sys",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
