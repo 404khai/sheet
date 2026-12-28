@@ -1,10 +1,20 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "sheet-site",
+  "main": "./worker/sponsors.ts",
   "compatibility_date": "2026-10-01",
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/sponsors", "/api/sponsors/*"]
   },
-  "routes": [{ "pattern": "sheet.dipxsy.app", "custom_domain": true }]
+  "routes": [{ "pattern": "sheet.dipxsy.app", "custom_domain": true }],
+  "vars": { "DODO_PAYMENTS_ENVIRONMENT": "live_mode" },
+  "durable_objects": {
+    "bindings": [{ "name": "SPONSORS", "class_name": "Sponsors" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Sponsors"] }],
+  "ratelimits": [
+    { "name": "CHECKOUT_LIMIT", "namespace_id": "1002", "simple": { "limit": 10, "period": 60 } }
+  ]
 }

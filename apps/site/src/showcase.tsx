@@ -8,6 +8,7 @@ import { Icon, type IconName } from './icons'
 import { HomebrewInstall } from './install-command'
 import type { Agent } from './marks'
 import { Sticker } from './sticker'
+import { SponsorButton } from './sponsor'
 import './editor.css'
 
 const scenes = [
@@ -56,6 +57,7 @@ function Hero({ children }: { children: ReactNode }) {
       }}
       onPointerLeave={() => { x.set(0); y.set(0) }}
     >
+      <SponsorButton />
       <h1 id="site-heading">
         <span>{t('Design#hero')}<Sticker name="pointer">
           <svg className="click-lines" viewBox="0 0 40 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round">

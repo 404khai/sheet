@@ -7,20 +7,28 @@
     "dev": "vite",
     "build": "vite build",
     "deploy": "vite build && wrangler deploy",
-    "check": "tsc --noEmit"
+    "deploy:sponsors": "vite build --mode sponsors && wrangler deploy -c wrangler.sponsors.jsonc",
+    "test": "node --test worker/*.test.mjs",
+    "check": "tsc --noEmit && tsc -p worker"
   },
   "dependencies": {
+    "dodopayments": "^2.68.0",
     "effect": "^4.2.1",
     "motion": "^14.7.1",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.72.4",
+    "@cloudflare/workers-types": "^5.20261223.1",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261217.0",
+    "standardwebhooks": "^1.4.2",
     "typescript": "^6.0.3",
     "vite": "^8.3.4",
-    "wrangler": "^4.149.0"
+    "wrangler": "^4.176.1"
   }
 }

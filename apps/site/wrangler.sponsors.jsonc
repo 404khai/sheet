@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sheet-sponsor-preview",
+  "main": "./worker/sponsors.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "./.wrangler/sponsor-preview",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/sponsors", "/api/sponsors/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "SPONSORS", "class_name": "Sponsors" }]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["SponsorPreview"] },
+    { "tag": "v2", "renamed_classes": [{ "from": "SponsorPreview", "to": "Sponsors" }] }
+  ],
+  "ratelimits": [
+    { "name": "CHECKOUT_LIMIT", "namespace_id": "1003", "simple": { "limit": 10, "period": 60 } }
+  ]
+}
