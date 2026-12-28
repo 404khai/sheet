@@ -133,7 +133,7 @@ fn frame_marquee_adds_whole_siblings_and_they_move_in_one_undo_step() {
     let (frame, ids) = kids(&rt);
     let before = rt.state.editor().expect("editor").revision();
     sweep(&mut rt, [60., 60.], [61., 61.], Mods::NONE);
-    assert_eq!(selection(&rt), [frame.clone()]);
+    assert_eq!(selection(&rt), std::slice::from_ref(&frame));
     sweep(&mut rt, [60., 60.], [280., 140.], Mods::NONE);
     assert_eq!(selection(&rt), ids[..2]);
     sweep(&mut rt, [140., 220.], [60., 60.], Mods::SHIFT);
@@ -181,6 +181,46 @@ fn frame_marquee_stays_in_scope_and_ctrl_still_moves_the_frame() {
     assert_eq!(selection(&rt), ids[..1], "exclude clipped children and other frames");
     sweep(&mut rt, [60., 60.], [90., 80.], Mods::CTRL);
     assert_eq!(rect(&rt, &frame), [70., 60., 200., 200.]);
+}
+
+#[test]
+fn marquee_checks_overflow_before_rotating_the_frame() {
+    let mut rt = canvas(|ed, db| {
+        let html = "<main style='position:absolute;left:100px;top:100px;width:200px;height:200px;overflow:hidden;transform:rotate(45deg)'>
+            <div style='position:absolute;left:210px;top:80px;width:20px;height:20px'></div>
+            <div style='position:absolute;left:210px;top:80px;width:20px;height:20px;transform:translateX(-70px)'></div>
+            <div style='position:absolute;left:199px;top:199px;width:20px;height:20px;transform:rotate(45deg)'></div>
+        </main>";
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("fixture");
+        ed.transact(db, sheet_model::Transaction::new("Rotated frame", plan.operations));
+    });
+    let (_, ids) = kids(&rt);
+    sweep(&mut rt, [200., 73.], [330., 310.], Mods::NONE);
+    assert_eq!(selection(&rt), ids[1..2], "only the translated child reaches the frame");
+    // The rotated third child's bounds cross the corner, but its edges miss it.
+    sweep(&mut rt, [170., 110.], [350., 390.], Mods::NONE);
+    assert_eq!(selection(&rt), ids[1..2]);
+}
+
+#[test]
+fn frame_marquee_on_a_translated_page_finds_distant_indexed_children() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_page(db);
+        let page = ed.page.clone().expect("page");
+        let others = "<div style='position:absolute;left:200px;top:40px;width:20px;height:20px'></div>".repeat(1023);
+        let html = format!("<main style='position:absolute;left:4000px;top:100px;width:300px;height:200px'>
+            <div style='position:absolute;left:20px;top:40px;width:20px;height:20px'></div>{others}</main>");
+        let plan = ed.doc.import_html(&html, sheet_model::html::Target::Append { parent: Some(&page) }).expect("fixture");
+        let frame = &plan.roots[0];
+        ed.transact(db, sheet_model::Transaction::new("Large frame", plan.operations));
+        let first = ed.index.children(frame)[0].clone();
+        assert!(ed.sibling_candidates(Some(frame), [110., 130., 150., 170.]).is_some());
+        ed.patch_styles(db, &page, [("transform".into(), Some("translateX(-3900px)".into()))].into(), "Move page");
+        ed.select_marquee(Some(frame), [110., 130., 40., 40.], false);
+        assert!(ed.selection().eq([&first]));
+    });
 }
 
 #[test]

@@ -82,6 +82,23 @@ impl Siblings {
     }
 }
 
+/// Test the child's border box against the parent's padding box before the
+/// parent transform. For a rotated or skewed child the two rectangles must
+/// overlap along both the parent's axes and the child's own axes.
+fn intersects_clip(rect: [f32; 4], style: &sheet_css::ComputedStyle, [x, y, w, h]: [f32; 4]) -> bool {
+    if w <= 0. || h <= 0. || rect[2] <= 0. || rect[3] <= 0. { return false; }
+    let overlaps = |[l, t, width, height]: [f32; 4]| l < x + w && t < y + h && l + width > x && t + height > y;
+    if style.transforms().is_empty() { return overlaps(rect); }
+    let transform = sheet_render::paint::BoxTransform::new(rect, style);
+    if !overlaps(transform.bounds(rect)) { return false; }
+
+    let corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(|p| transform.unproject(p));
+    (0..2).all(|axis| {
+        corners.iter().flatten().any(|p| p[axis] > rect[axis])
+            && corners.iter().flatten().any(|p| p[axis] < rect[axis] + rect[axis + 2])
+    })
+}
+
 impl Editor {
     fn frame_blocks(&self, parent: usize) -> Option<std::cell::RefMut<'_, Siblings>> {
         let frames = &self.layout.boxes[parent].children;
@@ -117,6 +134,14 @@ impl Editor {
             None => 0,
         };
         if !self.frame_blocks(i)?.direct { return None; }
+        // The index is in the parent's layout coordinates. The query is in
+        // page coordinates, so a transform anywhere above the children matters.
+        let parent = self.layout.boxes[i].styled;
+        if std::iter::successors(Some(parent), |&j| self.styled.nodes[j].parent)
+            .any(|j| !self.styled.nodes[j].style.transforms().is_empty())
+        {
+            return None;
+        }
         self.frame_candidates(i, view)
     }
 
@@ -209,27 +234,23 @@ impl Editor {
         };
         let scope = frame.or(self.page.as_deref());
         let container = &self.styled.nodes[parent];
-        let clip = scope.and_then(|id| {
-            use sheet_css::style::Overflow;
-            if container.style.overflow_x == Overflow::Visible && container.style.overflow_y == Overflow::Visible { return None; }
-            Self::projected_rect(&self.styled, &self.layout, id)
-        });
+        let clip = scope.filter(|_| crate::frame_cache::clips(&container.style))
+            .and_then(|id| self.layout.by_node.get(id))
+            .map(|&i| sheet_render::css_geom::padding_box(self.layout.boxes[i].rect, &container.style));
         let inside = |i: usize| {
             let id = self.frame_id(i)?;
             let style = &self.styled.nodes[i].style;
             if !style.visible || style.opacity <= 0.001 { return None; }
             let [l, t, width, height] = Self::projected_rect(&self.styled, &self.layout, id)?;
-            if clip.is_some_and(|[cx, cy, cw, ch]| l >= cx + cw || t >= cy + ch || l + width <= cx || t + height <= cy) {
-                return None;
+            let enclosed = width > 0. && height > 0. && l >= x && t >= y && l + width <= x + w && t + height <= y + h;
+            if !enclosed { return None; }
+            if let Some(clip) = clip {
+                let rect = self.layout.boxes[*self.layout.by_node.get(id)?].rect;
+                if !intersects_clip(rect, style, clip) { return None; }
             }
-            (width > 0. && height > 0. && l >= x && t >= y && l + width <= x + w && t + height <= y + h
-                && self.can_move(id)).then(|| id.to_owned())
+            self.can_move(id).then(|| id.to_owned())
         };
-        // The large-page index is in the parent's coordinates. A transformed
-        // container needs the full projected test even far from its layout box.
-        let mut layers: Vec<_> = if container.style.transforms().is_empty()
-            && let Some(near) = self.sibling_candidates(scope, [x, y, x + w, y + h])
-        {
+        let mut layers: Vec<_> = if let Some(near) = self.sibling_candidates(scope, [x, y, x + w, y + h]) {
             near.into_iter().filter_map(|i| inside(self.layout.boxes[i].styled)).collect()
         } else {
             container.children.iter().copied().filter_map(inside).collect()
