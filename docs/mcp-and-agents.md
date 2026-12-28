@@ -20,7 +20,7 @@ Designs in a [project folder](./projects.md) are files. Agents version them [wit
   ```
   In packaged releases, invoke the bundled `sheet-mcp` binary directly (`sheet-mcp --stdio`). Without `--database`, the server uses its [environment](#environment-variables) and creates the library on first use.
 
-After updating Sheet, restart standalone MCP servers with the matching build. Older servers treat a selection as closed after 30 seconds without a timestamp update. On macOS, Sheet keeps the timestamp fresh for Sheet processes that already had the same database open at launch. An older server started **after** the editor won’t get this compatibility behavior.
+After updating Sheet, restart standalone MCP servers with the matching build. Older servers treat a selection as closed after 30 seconds without a timestamp update. On Linux, Sheet renews the timestamp every 10 seconds while a design is open. On macOS, it does so only for Sheet processes that already had the same database open at launch, so an older server started **after** the editor won’t get this compatibility behavior.
 
 ### When Sheet is closed
 

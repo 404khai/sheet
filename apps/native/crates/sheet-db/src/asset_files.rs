@@ -93,4 +93,21 @@ mod tests {
         db.delete_asset(&b).expect("delete last reference");
         assert_eq!(fs::read_dir(&assets).expect("asset dir").count(), 0);
     }
+
+    #[test]
+    fn nothing_else_writes_between_the_check_and_the_delete() {
+        let dir = tempfile::tempdir().expect("asset directory");
+        let path = dir.path().join("sheet.db");
+        let db = crate::Db::open(&path).expect("database opens");
+        let id = db.create_asset(None, "one.png", "image/png", &vec![42; INLINE_LIMIT + 1]).expect("store bytes");
+        let other = rusqlite::Connection::open(&path).expect("another connection");
+        other.busy_timeout(std::time::Duration::ZERO).expect("no waiting");
+        let write = || other.execute("UPDATE asset SET name = 'taken' WHERE id = ?1", [&id]);
+
+        assert!(!db.delete_asset_if(&id, |_| { assert!(write().is_err()); Ok(false) }).expect("refused"));
+        assert!(db.asset_bytes(&id).expect("read").is_some());
+        assert_eq!(write().expect("free again"), 1);
+        assert!(db.delete_asset_if(&id, |_| { assert!(write().is_err()); Ok(true) }).expect("deleted"));
+        assert!(db.asset_bytes(&id).expect("read").is_none());
+    }
 }

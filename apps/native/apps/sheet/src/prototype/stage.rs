@@ -21,8 +21,6 @@ pub(super) struct Stage {
     page: Option<Arc<Document>>,
     /// Frames the session has left, which keep their switches, text and scroll.
     rested: HashMap<NodeId, (u64, Frame)>,
-    /// Nodes changed since the last refresh, which may belong to a rested frame.
-    changed: Vec<NodeId>,
 }
 
 impl Stage {
@@ -30,10 +28,6 @@ impl Stage {
         if self.version != ed.version {
             *self = Self { version: ed.version, ..Default::default() };
         }
-    }
-
-    pub(super) fn note(&mut self, id: &str) {
-        self.changed.push(id.to_owned());
     }
 
     pub(super) fn scope(&mut self, ed: &Editor, frame: &str) -> Option<Arc<Document>> {
@@ -123,11 +117,12 @@ impl Prototype {
             .filter(|f| *f != self.current && ed.doc.nodes.get(f).is_some_and(|n| n.parent_id() == ed.page.as_deref()));
         let touched: HashSet<NodeId> = self.attrs.keys().chain(self.texts.keys()).chain(self.placed.keys())
             .chain(self.animation_names.keys()).chain(self.scroll.keys()).filter_map(on_page).collect();
-        for id in std::mem::take(&mut self.stage.changed) {
-            if let Some(frame) = on_page(&id) { self.stage.rested.remove(&frame); }
-        }
+        for frame in self.changed.iter().filter_map(on_page) { self.stage.rested.remove(&frame); }
+        // The page's own mode, attributes and styles reach every frame on it.
+        let page_touched = ed.page.as_ref().is_some_and(|page| self.mode.is_some() || self.attrs.contains_key(page)
+            || self.placed.contains_key(page) || self.animation_names.contains_key(page));
         let scope = self.stage.scope(ed, &self.current)
-            .filter(|_| touched.iter().all(|f| self.stage.scope(ed, f).is_some()));
+            .filter(|_| !page_touched && touched.iter().all(|f| self.stage.scope(ed, f).is_some()));
         let was = std::mem::replace(&mut self.isolated, scope.is_some());
         self.repaint |= self.render.is_some() && self.isolated && !was;
         let Some(scope) = scope else {
@@ -159,6 +154,12 @@ impl Prototype {
         self.render.as_ref().map(|frame| (&self.current, self.paint_gen, frame)).into_iter()
             .chain(self.stage.rested.iter().map(|(id, (generation, frame))| (id, *generation, frame)))
             .filter(|_| self.isolated)
+    }
+
+    /// `frame` as the session has it at rest, when that differs from the committed page.
+    pub(super) fn session_frame(&self, frame: &str) -> Option<&Frame> {
+        if !self.isolated || frame == self.current { return self.basis.as_ref(); }
+        self.stage.rested.get(frame).map(|(_, frame)| frame)
     }
 
     pub(crate) fn whole_page(&self) -> Option<&Frame> {

@@ -378,55 +378,58 @@ impl Writer<'_> {
         if b.anonymous {
             return self.children(i);
         }
-        if !ink::shows(s) {
+        if !crate::paint::visible_subtree(&scene.styled, &scene.layout, i) {
             return Vec::new();
         }
         let id = node.node_id().map(|id| self.ids.layer(&scene.doc.layer_name(id)));
         let radii = corners_elliptical(s, rect[2], rect[3]);
-        let mut inside = self.shell(s, rect, b.padding, &radii);
+        let mut inside = Vec::new();
         let mut content = Vec::new();
-        if let Some(own) = node.node_id().filter(|_| node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE)) {
-            content.extend(self.still(own, rect, &radii));
-        } else if let Some(data) = node.attributes.get(sheet_model::three::ATTRIBUTE)
-            && let Some(own) = node.node_id()
-            && scene.shows_layer(b.styled, b.rect, |slot| !self.holds.contains(&slot))
-        {
-            let size = crate::three::still_size(rect[2], rect[3], self.ratio);
-            match self.three.get(self.images, own, data, size) {
-                Ok(frame) => content.extend(self.still_pixels(frame, rect, &radii)),
-                Err(reason) => {
-                    self.skipped.push(SkippedImage { node_id: own.to_owned(), reason });
-                    if reason == crate::three::CAPTURE_LIMIT {
-                        self.note("Some Three.js layers exceeded the capture budget. Export fewer layers at a time.");
+        if s.visible {
+            inside = self.shell(s, rect, b.padding, &radii);
+            if let Some(own) = node.node_id().filter(|_| node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE)) {
+                content.extend(self.still(own, rect, &radii));
+            } else if let Some(data) = node.attributes.get(sheet_model::three::ATTRIBUTE)
+                && let Some(own) = node.node_id()
+                && scene.shows_layer(b.styled, b.rect, |slot| !self.holds.contains(&slot))
+            {
+                let size = crate::three::still_size(rect[2], rect[3], self.ratio);
+                match self.three.get(self.images, own, data, size) {
+                    Ok(frame) => content.extend(self.still_pixels(frame, rect, &radii)),
+                    Err(reason) => {
+                        self.skipped.push(SkippedImage { node_id: own.to_owned(), reason });
+                        if reason == crate::three::CAPTURE_LIMIT {
+                            self.note("Some Three.js layers exceeded the capture budget. Export fewer layers at a time.");
+                        } else {
+                            self.note("A Three.js scene could not be rendered and was left out.");
+                        }
+                    }
+                }
+            }
+            match &b.content {
+                Content::Svg => content.extend(self.svg(i, rect)),
+                Content::Image { src } => content.extend(self.img(src, s, rect, b.padding, &radii)),
+                Content::Field(run) => {
+                    if let Some(control) = crate::form::control(node, rect[2], rect[3]) {
+                        for part in control.parts {
+                            let [x, y, w, h] = part.rect;
+                            let geom = shape([rect[0] + x, rect[1] + y, w, h], [[part.radius; 2]; 4]);
+                            let color = part.fill.with_alpha(part.fill.a * control.opacity);
+                            content.push(painted(geom, Some(&Paint::Color(color))));
+                        }
+                        if let Some([x, y, size]) = control.check
+                            && let Some((_, rest)) = crate::form::CHECK.split_once(" d=\"")
+                            && let Some((d, _)) = rest.split_once('"')
+                        {
+                            content.push(Element::new("path").with("d", d).with("fill", "#ffffff").with("opacity", control.opacity)
+                                .with("transform", format!("translate({} {}) scale({})", rect[0] + x, rect[1] + y, size / 16.)));
+                        }
                     } else {
-                        self.note("A Three.js scene could not be rendered and was left out.");
+                        content.extend(self.text(run, ink::field(run, s, rect, b.padding), s, (rect, b.padding), false));
                     }
                 }
+                Content::Box | Content::Text(_) => {}
             }
-        }
-        match &b.content {
-            Content::Svg => content.extend(self.svg(i, rect)),
-            Content::Image { src } => content.extend(self.img(src, s, rect, b.padding, &radii)),
-            Content::Field(run) => {
-                if let Some(control) = crate::form::control(node, rect[2], rect[3]) {
-                    for part in control.parts {
-                        let [x, y, w, h] = part.rect;
-                        let geom = shape([rect[0] + x, rect[1] + y, w, h], [[part.radius; 2]; 4]);
-                        let color = part.fill.with_alpha(part.fill.a * control.opacity);
-                        content.push(painted(geom, Some(&Paint::Color(color))));
-                    }
-                    if let Some([x, y, size]) = control.check
-                        && let Some((_, rest)) = crate::form::CHECK.split_once(" d=\"")
-                        && let Some((d, _)) = rest.split_once('"')
-                    {
-                        content.push(Element::new("path").with("d", d).with("fill", "#ffffff").with("opacity", control.opacity)
-                            .with("transform", format!("translate({} {}) scale({})", rect[0] + x, rect[1] + y, size / 16.)));
-                    }
-                } else {
-                    content.extend(self.text(run, ink::field(run, s, rect, b.padding), s, (rect, b.padding), false));
-                }
-            }
-            Content::Box | Content::Text(_) => {}
         }
         content.extend(self.children(i));
         // An inline SVG on its own already ends at its box.

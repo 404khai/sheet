@@ -360,11 +360,13 @@ pub struct Menu {
     pub expanded: Option<String>,
     /// A preference the user can change without closing the menu.
     pub footer: Option<fn(&Theme, &App) -> El>,
+    /// Long pickers keep their exact dimensions and key order while open.
+    long: Option<(f32, u64)>,
 }
 
 impl Menu {
     pub fn new(anchor: impl Into<Anchor>, pick: impl Fn(&mut App, &str, &mut Tx) + 'static) -> Menu {
-        Menu { anchor: anchor.into(), entries: Vec::new(), pick: Rc::new(pick), expanded: None, footer: None }
+        Menu { anchor: anchor.into(), entries: Vec::new(), pick: Rc::new(pick), expanded: None, footer: None, long: None }
     }
     pub fn item(mut self, item: Item) -> Menu {
         self.entries.push(Entry::Item(item));
@@ -396,8 +398,81 @@ const ROW_PAD: f32 = 9.0;
 const MAX_WIDTH: f32 = 320.0;
 /// Fits the longest right-click menu at the smallest window height.
 const MAX_HEIGHT: f32 = 540.0;
+const MIN_WIDTH: f32 = 178.0;
 const GAP: f32 = 6.0;
 const LABEL: rune::TextStyle = rune::TextStyle { weight: 475.0, ..ty::MEDIUM };
+
+fn item_width(item: &Item) -> f32 {
+    let mut width = rune::text::measure(&item.label, &[], LABEL, None).0 + 2.0 * (INSET + ROW_PAD) + 4.0;
+    // A glyph and the check each take 16 points and a gap of 9.
+    if item.mark.is_some() { width += 25.0; }
+    if matches!(item.tone, Tone::Choice(_)) || !item.children.is_empty() { width += 25.0; }
+    if item.uncommitted { width += 15.0; }
+    if let Some(detail) = &item.detail {
+        width += rune::text::measure(detail, &[], ty::SM, None).0 + 24.0;
+    }
+    width.ceil().min(MAX_WIDTH)
+}
+
+impl Entry {
+    fn height(&self) -> f32 {
+        match self {
+            Self::Item(_) => 30.,
+            Self::Heading(_) => 24.,
+            Self::Separator => 9.,
+        }
+    }
+
+    fn row(&self, theme: &Theme, n: usize, menu: &Menu, app: &App) -> El {
+        match self {
+            Self::Separator => el().w_full().py(4.0).px(ROW_PAD).child(el().w_full().h(1.0).fill(theme.edge)),
+            Self::Heading(title) => row().w_full().h(24.0).px(ROW_PAD).items_center()
+                .child(label(title.clone(), ty::LABEL, theme.muted_fg)),
+            Self::Item(item) => item_row(theme, item, n, menu, app),
+        }
+    }
+}
+
+fn long_picker(menu: &Menu) -> Option<(f32, u64)> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if menu.entries.len() <= 64 || !matches!(menu.anchor, Anchor::Key(_)) || menu.footer.is_some() {
+        return None;
+    }
+    let mut hash = DefaultHasher::new();
+    let mut width = MIN_WIDTH;
+    for entry in &menu.entries {
+        std::mem::discriminant(entry).hash(&mut hash);
+        if let Entry::Item(item) = entry {
+            if !item.children.is_empty() { return None; }
+            item.id.hash(&mut hash);
+            if width < MAX_WIDTH { width = width.max(item_width(item)); }
+        }
+    }
+    Some((width, hash.finish()))
+}
+
+/// The Mac design picker can have a row for every open design. Build just
+/// the visible rows, retaining the same item keys, labels and separators.
+fn picker_rows(theme: Theme, count: usize, version: u64) -> El {
+    fn entry(s: &App, n: usize) -> Option<&Entry> { s.menu.as_ref()?.entries.get(n) }
+    col().key("menu/rows").w_full().growth(rune::GrowthSpec::default())
+        .virtual_rows(count, 30.,
+            move |s: &App, n| match entry(s, n) {
+                Some(Entry::Item(item)) => item.key(n).into(),
+                _ => format!("menu/divider/{n}").into(),
+            },
+            move |s: &App, n| {
+                let Some(menu) = &s.menu else { return el() };
+                menu.entries.get(n).map_or_else(el, |e| e.row(&theme, n, menu, s))
+            })
+        .virtual_rows_version(version)
+        .virtual_row_heights(move |s: &App, n| entry(s, n).map(Entry::height))
+        .virtual_row_heights_version(version)
+        .virtual_row_labels(move |s: &App, n| match entry(s, n) {
+            Some(Entry::Item(item)) => item.label.as_str().into(),
+            _ => "".into(),
+        })
+}
 
 /// Menus can sit over detailed artwork. Blur the canvas under the panel once,
 /// keeping the type and glyphs fully opaque even on a vibrant window.
@@ -416,37 +491,27 @@ fn surface(t: &Theme, panel: El) -> El {
 /// The open menu, drawn over everything: a clear layer that closes it on a press, the point it
 /// hangs from (for a right-click), and the panel.
 pub fn view(t: &Theme, menu: &Menu, app: &App, window: f32) -> El {
-    let height = 2.0 * INSET + menu.entries.iter().map(|e| match e {
-        Entry::Item(_) => 30.0,
-        Entry::Heading(_) => 24.0,
-        Entry::Separator => 9.0,
-    }).sum::<f32>();
-    // Near the bottom a right-click menu moves up instead of shrinking to a scroll.
-    let lowest = (window - height.min(MAX_HEIGHT) - GAP - 14.0).max(0.0);
     let (anchor_key, point) = match &menu.anchor {
         Anchor::Key(k) | Anchor::Above(k) | Anchor::BelowEnd(k) => (k.clone(), None),
-        Anchor::Point([x, y]) => (POINT_KEY.to_owned(), Some(el().key(POINT_KEY).absolute(*x, y.min(lowest)).size(1.0, 1.0))),
+        Anchor::Point([x, y]) => {
+            // Near the bottom a right-click menu moves up instead of shrinking to a scroll.
+            let height = 2.0 * INSET + menu.entries.iter().map(Entry::height).sum::<f32>();
+            let lowest = (window - height.min(MAX_HEIGHT) - GAP - 14.0).max(0.0);
+            (POINT_KEY.to_owned(), Some(el().key(POINT_KEY).absolute(*x, y.min(lowest)).size(1.0, 1.0)))
+        }
     };
-    let branches = menu.entries.iter().any(|e| matches!(e, Entry::Item(i) if !i.children.is_empty()));
+    let branches = menu.long.is_none() && menu.entries.iter().any(|e| matches!(e, Entry::Item(i) if !i.children.is_empty()));
     let mut flyout = None;
     let mut list = col().w_full().padding(INSET);
-    let mut min_width: f32 = 178.0;
-    for (n, entry) in menu.entries.iter().enumerate() {
-        list = list.child(match entry {
-            Entry::Separator => el().w_full().py(4.0).px(ROW_PAD).child(el().w_full().h(1.0).fill(t.edge)),
-            Entry::Heading(title) => row().w_full().h(24.0).px(ROW_PAD).items_center()
-                .child(label(title.clone(), ty::LABEL, t.muted_fg)),
-            Entry::Item(item) => {
-                let mut width = rune::text::measure(&item.label, &[], LABEL, None).0 + 2.0 * (INSET + ROW_PAD) + 4.0;
-                // A glyph and the check each take 16 points and a gap of 9.
-                if item.mark.is_some() { width += 25.0; }
-                if matches!(item.tone, Tone::Choice(_)) || !item.children.is_empty() { width += 25.0; }
-                if item.uncommitted { width += 15.0; }
-                if let Some(detail) = &item.detail {
-                    width += rune::text::measure(detail, &[], ty::SM, None).0 + 24.0;
-                }
-                min_width = min_width.max(width.ceil().min(MAX_WIDTH));
-                let mut r = item_row(t, item, n, menu, app);
+    let mut min_width = MIN_WIDTH;
+    if let Some((width, version)) = menu.long {
+        min_width = width;
+        list = list.child(picker_rows(*t, menu.entries.len(), version));
+    } else {
+        for (n, entry) in menu.entries.iter().enumerate() {
+            let mut r = entry.row(t, n, menu, app);
+            if let Entry::Item(item) = entry {
+                if min_width < MAX_WIDTH { min_width = min_width.max(item_width(item)); }
                 if branches {
                     let expand = (item.enabled && !item.children.is_empty()).then(|| item.id.clone());
                     let key = item.key(n);
@@ -462,9 +527,9 @@ pub fn view(t: &Theme, menu: &Menu, app: &App, window: f32) -> El {
                             }
                         });
                 }
-                r
             }
-        });
+            list = list.child(r);
+        }
     }
     if let Some(footer) = menu.footer {
         list = list.child(footer(t, app));
@@ -599,7 +664,8 @@ fn item_row(t: &Theme, item: &Item, n: usize, menu: &Menu, _app: &App) -> El {
 
 impl App {
     /// Opens `menu`, closing any other.
-    pub fn open_menu(&mut self, menu: Menu) {
+    pub fn open_menu(&mut self, mut menu: Menu) {
+        menu.long = long_picker(&menu);
         self.menu = Some(menu);
     }
 }
@@ -607,6 +673,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_picker_reveals_and_activates_a_distant_item_across_sections() {
+        let mut app = App::init_at(":memory:".into(), true);
+        let mut menu = Menu::new("picker", |s, id, _| s.clipboard_html = id.to_owned());
+        for i in 0..1000 {
+            if i == 500 { menu = menu.separator().heading("More designs"); }
+            menu = menu.item(Item::new(format!("switch/{i}"), format!("Design {i}")).checked(i == 999));
+        }
+        app.open_menu(menu);
+        let mut rt = rune::Runtime::new(app, |s, _| {
+            el().w_full().h_full().child(el().key("picker").size(90., 32.))
+                .children(s.menu.as_ref().map(|m| view(&Theme::dark(), m, s, 800.)))
+        }, (1240., 800.), rune::Env::default());
+        rt.frame(0.);
+        rt.settle_all();
+        rt.frame(0.25);
+        let last = "menu/item/1001/switch/999";
+        assert!(rt.find("menu/item/0/switch/0").is_some());
+        assert!(rt.find(last).is_none());
+        rt.update(|_, tx| tx.scroll_into_view_in("menu/scroll", last));
+        rt.frame(1. / 60.);
+        rt.settle_all();
+        rt.frame(0.25);
+        let ([_, top, _, h], _) = rt.presented("menu/scroll").expect("viewport");
+        let ([_, y, _, item], _) = rt.presented(last).expect("last choice");
+        assert!(y >= top && y + item <= top + h + 0.5);
+        rt.click(last);
+        assert!(rt.state.menu.is_none());
+        assert_eq!(rt.state.clipboard_html, "switch/999");
+    }
 
     #[cfg(not(target_os = "macos"))]
     #[test]

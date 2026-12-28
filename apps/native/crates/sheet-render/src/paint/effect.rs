@@ -12,7 +12,7 @@ use super::*;
 /// The outer element sees the artwork behind the entire box, even when its
 /// paint has been split into several layers for masks, borders or filters.
 pub(super) fn backdrop(mut e: El, s: &ComputedStyle, radii: &Radii, [w, h]: [f32; 2], nested: bool, blur_allowed: bool, base: impl FnOnce() -> El) -> El {
-    let Some(fx) = s.effects.as_deref().filter(|fx| !fx.backdrop_filter.is_empty()) else { return e };
+    let Some(fx) = s.effects.as_deref().filter(|fx| s.visible && !fx.backdrop_filter.is_empty()) else { return e };
     if s.opacity <= 0.001 { return e.opacity(0.); }
     if nested { e = e.corners(circular(radii)); }
     // The lens shader has a single corner radius. Other outlines still get
@@ -821,7 +821,7 @@ impl<'a> Effects<'a> {
         if masked && (last.blur > 0.0 || last.shadow.is_some()) || blend_mode(fx.blend) != BlendMode::Normal && last.shadow.is_some() {
             passes.push(Pass::default());
         }
-        Self { s, fx: Some(fx), passes, brightness, defer_opacity: !plain && s.has_backdrop(), keep }
+        Self { s, fx: Some(fx), passes, brightness, defer_opacity: !plain && s.visible && s.has_backdrop(), keep }
     }
 
     /// Whether the box is drawn inside other elements, which take its place.

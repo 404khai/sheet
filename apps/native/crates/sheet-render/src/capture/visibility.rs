@@ -51,7 +51,7 @@ impl Scene {
             let node = &self.styled.nodes[i];
             let Some(&slot) = node.node_id().and_then(|id| self.layout.by_node.get(id)) else { continue };
             let s = &node.style;
-            if !s.visible || s.opacity <= 0.001 { return false; }
+            if (i == styled && !s.visible) || s.opacity <= 0.001 { return false; }
             let bounds = self.layout.boxes[slot].rect;
             if i != styled && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible) {
                 clip(&mut areas, padding_box(bounds, s));

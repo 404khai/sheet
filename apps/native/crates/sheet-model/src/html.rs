@@ -434,6 +434,7 @@ pub fn parse_declarations(s: &str) -> crate::Props {
             continue;
         }
         let k = if k.starts_with("--") { k.to_owned() } else { k.to_ascii_lowercase() };
+        out.remove(k.as_str());
         out.insert(k.into(), v.to_owned());
     }
     out
@@ -614,6 +615,42 @@ pub(crate) fn needs_marker(selector: &str, markers: &HashSet<&str>) -> bool {
     })
 }
 
+/// `selector` with each run of white space as one space, except where the space counts: in quotes
+/// and right after an escape such as `\31 `, which it ends.
+fn single_spaced(selector: &str) -> String {
+    let mut out = String::with_capacity(selector.len());
+    let mut quote = None::<char>;
+    let mut chars = selector.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.push(c);
+            let Some(next) = chars.next() else { break };
+            out.push(next);
+            if next.is_ascii_hexdigit() {
+                for _ in 0..5 {
+                    let Some(digit) = chars.next_if(char::is_ascii_hexdigit) else { break };
+                    out.push(digit);
+                }
+                if let Some(end) = chars.next_if(char::is_ascii_whitespace) {
+                    if end == '\r' { chars.next_if_eq(&'\n'); }
+                    out.push(' ');
+                }
+            }
+        } else if quote.is_none() && c.is_ascii_whitespace() {
+            while chars.next_if(char::is_ascii_whitespace).is_some() {}
+            out.push(' ');
+        } else {
+            match quote {
+                Some(q) if c == q => quote = None,
+                None if matches!(c, '"' | '\'') => quote = Some(c),
+                _ => {}
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn strip_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
@@ -679,7 +716,7 @@ fn rules_in(s: &str, conditions: &[Condition], out: &mut Vec<(String, crate::Pro
         }
         let decls = parse_declarations(body);
         if !decls.is_empty() {
-            out.push((prelude.split_whitespace().collect::<Vec<_>>().join(" "), decls, conditions.to_vec()));
+            out.push((single_spaced(prelude), decls, conditions.to_vec()));
         }
     }
 }
@@ -1076,13 +1113,18 @@ impl Builder<'_> {
                 let first = self.nodes.len();
                 let first_later = self.later.len();
                 let namespace = if svg { Namespace::Svg } else { Namespace::Html };
-                let pre = !svg && tag_name == "pre";
+                let pre_tag = !svg && tag_name == "pre";
+                let white_space_pre = !svg && styles.get("white-space").is_some_and(|v| {
+                    let v = v.split("!important").next().unwrap_or(v).trim();
+                    matches!(v.to_ascii_lowercase().as_str(), "pre" | "pre-wrap" | "break-spaces")
+                });
+                let pre = pre_tag || white_space_pre;
                 self.nodes.push(Node::Element(ElementNode { id: id.clone(), parent_id: parent, order, namespace, tag: tag_name, attributes, styles }));
                 let mut n = 0.0;
                 for (i, child) in children.iter().enumerate() {
                     n += 1.0;
                     let verbatim = if pre {
-                        Verbatim { inside: true, leading: i == 0 }
+                        Verbatim { inside: true, leading: pre_tag && i == 0 }
                     } else {
                         Verbatim { inside: verbatim.inside, leading: false }
                     };
@@ -1103,7 +1145,7 @@ impl Builder<'_> {
         let component = self.doc.components.get(component_id)?.clone();
         let root = new_id("element");
         let mut props = BTreeMap::new();
-        let mut placement = BTreeMap::new();
+        let mut placement = crate::Props::new();
         for (k, v) in attrs {
             if k.eq_ignore_ascii_case("style") {
                 placement = parse_declarations(v);
@@ -1210,7 +1252,7 @@ impl Document {
                 let pending = operations.iter().filter_map(|op| if let Operation::StylesheetInsert { stylesheet } = op { Some(stylesheet.order) } else { None });
                 let orders: Vec<f64> = self.stylesheets.values().map(|s| s.order).chain(pending).collect();
                 let order = orders.iter().copied().fold(0.0, f64::max) + 1.0;
-                operations.push(Operation::StylesheetInsert { stylesheet: StyleSheet { id: id.clone(), name: name.into(), order, rules: HashMap::new(), rule_order: Vec::new() } });
+                operations.push(Operation::StylesheetInsert { stylesheet: StyleSheet { id: id.clone(), name: name.into(), order, rules: Default::default(), rule_order: Vec::new() } });
                 id
             }
         };

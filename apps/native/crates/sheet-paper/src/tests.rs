@@ -29,7 +29,7 @@ fn copied_artboard_keeps_names_text_tokens_and_graphics() {
     has(&html, "fill=\"none\" stroke=\"var(--muted)\" stroke-width=\"1\" stroke-dasharray=\"3 4\"");
     // The canvas position stays behind, and a fixed row keeps its height.
     assert!(!html.contains("680px"));
-    has(&html, "gap:16px;height:56px;border-top:1px solid var(--line);flex-shrink:0");
+    has(&html, "align-items:center;height:56px;gap:16px;border-top:1px solid var(--line);flex-shrink:0");
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn every_kind_of_token_becomes_a_variable() {
             "b":{"0":["a",["Hi"]]},"styleMeta":{"fill":[{"type":"solid","color":"t:4-0"}]}}}}"#);
     let PaperImport { html, warnings, .. } = import(&clip);
     has(&html, ":root{--brand:var(--blue-500);--blue-500:#000000;--faint:40%;--wash:color-mix(in oklab, var(--brand) var(--faint), transparent);--space:12px;--bold:700;--tall:150%;--face:'Playfair Display', system-ui;}");
-    has(&html, "font-family:var(--face);font-weight:var(--bold);line-height:var(--tall);opacity:var(--faint);padding:var(--space) 8px;font-size:16px;color:var(--wash)");
+    has(&html, "padding:var(--space) 8px;opacity:var(--faint);font-weight:var(--bold);line-height:var(--tall);font-family:var(--face);font-size:16px;color:var(--wash)");
     assert_eq!(warnings, ["A Paper value for `width` was left out."]);
 }
 
@@ -227,7 +227,7 @@ fn component_code_draws_lists_slots_nested_and_recursive_components() {
     }
     // Text gets its styles from the layers around it, a heading looks like any other text, and a
     // font without an italic stays upright.
-    has(&html, "<h3 style=\"box-sizing:border-box;margin:0;font-size:14px;font-weight:400;color:#161917;font-family:'Geist', system-ui;line-height:20px\">Head</h3>");
+    has(&html, "<h3 style=\"box-sizing:border-box;margin:0;font-size:14px;font-weight:400;font-family:'Geist', system-ui;line-height:20px;color:#161917\">Head</h3>");
     assert!(!html.contains("italic"), "{html}");
     has(&html, "<path d=\"M4 4h16v16H4z\" fill=\"#1F6B4A\" stroke-width=\"2\"></path>");
 }
@@ -236,8 +236,8 @@ fn component_code_draws_lists_slots_nested_and_recursive_components() {
 fn edits_on_an_instance_land_on_the_layer_they_were_made_on() {
     let html = import(COMPONENTS).html;
     let dots = layers(&html, "Dot");
-    has(dots[2], "height:8px;width:8px");
-    has(dots[3], "border-radius:2px;height:16px;width:16px");
+    has(dots[2], "width:8px;height:8px");
+    has(dots[3], "background-color:#1F6B4A;border-radius:2px;height:16px;width:16px");
     has(layers(&html, "Label")[3], "font-weight:700;color:#0090ff\">Edited");
     // Inside a list, inside a component in that list, and on that component itself.
     has(&html, ">one</span>");
@@ -248,7 +248,7 @@ fn edits_on_an_instance_land_on_the_layer_they_were_made_on() {
     has(badges[badges.len() - 1], "background-color:#ffe0e0");
     // The second of two that look the same in the code.
     has(&html, "display:inline-block;color:#0090ff\">y</b>");
-    has(&html, "font-weight:bold;color:#161917;font-family:'Geist', system-ui;font-size:14px;line-height:20px;display:inline-block\">x</b>");
+    has(&html, "font-weight:bold;font-family:'Geist', system-ui;font-size:14px;line-height:20px;color:#161917;display:inline-block\">x</b>");
     has(&html, ">Changed <span style=\"font-weight:700;color:#e5484d\">rich</span> text</p>");
     has(&html, ">Loose, edited</span>");
     has(&html, ">Pressed</span></button>");
@@ -344,7 +344,7 @@ fn vectors_keep_their_gradients_clips_masks_and_text() {
     assert!(warnings.is_empty(), "{warnings:?}");
     // Two drawings that call their parts the same don't share them.
     for own in ["v1-", "v2-"] {
-        has(&html, &format!("<linearGradient gradientUnits=\"userSpaceOnUse\" id=\"{own}g\"><stop offset=\"0\" stop-color=\"#E5484D\"></stop></linearGradient>"));
+        has(&html, &format!("<linearGradient id=\"{own}g\" gradientUnits=\"userSpaceOnUse\"><stop offset=\"0\" stop-color=\"#E5484D\"></stop></linearGradient>"));
         has(&html, &format!("<clipPath id=\"{own}c\"><use href=\"#{own}g\"></use></clipPath>"));
         has(&html, &format!("<rect clip-path=\"url(#{own}c)\" fill=\"url(#{own}g)\"></rect>"));
     }
@@ -359,7 +359,7 @@ fn shader_settings_counted_on_another_scale_are_converted() {
     let clip = format!(r#"{OPEN}{{"topLevelNodeIds":["a","b","c"],"fileId":"F1","images":{{}},"tokens":{{}},"parentToChildrenIndex":{{}},"nodes":{{{nodes}}}}}{CLOSE}"#);
     let PaperImport { html, pictures, .. } = import(&clip);
     let html = html.replace("&quot;", "'");
-    has(&html, "'mixing':0.933,");
+    has(&html, "'mixing':0.933}");
     has(&html, "'softness':0.5}");
     assert_eq!(pictures, ["https://shaders.paper.design/images/logos/diamond.svg"]);
 }

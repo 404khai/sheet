@@ -125,6 +125,10 @@ pub struct ExportPreview {
 }
 
 impl ExportPreview {
+    pub(crate) fn shows(&self, doc: &std::sync::Arc<sheet_model::Document>) -> bool {
+        std::ptr::eq(self.doc.as_ptr(), std::sync::Arc::as_ptr(doc))
+    }
+
     pub fn current(&self, ed: &Editor) -> bool {
         ed.export_format.is_image()
             && self.doc.ptr_eq(&std::sync::Arc::downgrade(&ed.doc))
@@ -148,6 +152,14 @@ const CODE_PREVIEW_LINES: usize = 60;
 const CODE_PREVIEW_COLUMNS: usize = 512;
 
 impl CodePreview {
+    pub(crate) fn shows(&self, doc: &std::sync::Arc<sheet_model::Document>) -> bool {
+        std::ptr::eq(self.doc.as_ptr(), std::sync::Arc::as_ptr(doc))
+    }
+
+    pub(crate) fn rebind(&mut self, doc: std::sync::Weak<sheet_model::Document>) {
+        self.doc = doc;
+    }
+
     /// For the design and settings as they are now.
     pub(crate) fn blank(ed: &Editor) -> CodePreview {
         CodePreview {

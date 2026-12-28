@@ -2,7 +2,6 @@
 //! alone miss class sizes, padding, intrinsic content and component instances.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
@@ -242,7 +241,7 @@ pub(crate) fn place_import(db: &Db, doc: &Document, page: &PageId, tx: &mut Tran
     for (id, frame, offset_x, offset_y) in frames {
         let (left, top) = space.place(frame)?;
         space.reserve([left, top, left + frame.width, top + frame.height]);
-        let mut styles = BTreeMap::new();
+        let mut styles = sheet_model::PropsPatch::new();
         if frame.left.is_none() {
             styles.insert("left".into(), Some(px(left - offset_x)));
         }

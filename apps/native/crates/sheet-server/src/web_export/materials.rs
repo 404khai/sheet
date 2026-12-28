@@ -133,7 +133,7 @@ fn separate_ranks(doc: &mut Document) {
         let mut split = HashMap::new();
         for rule in sheet.rules.values_mut() {
             if !rule.declarations.contains_key(PROPERTY) || !rule.selector.contains(',') { continue; }
-            let Some(list) = sheet_css::selector::parse_list(&rule.selector) else { continue };
+            let Some(list) = sheet_css::selector::parse_element_list(&rule.selector) else { continue };
             if !list.windows(2).any(|s| s[0].specificity != s[1].specificity) { continue; }
             let original = std::mem::take(&mut rule.selector);
             let mut arms = sheet_css::tokens::split_top(&original, ',').into_iter();
@@ -164,7 +164,7 @@ fn alternatives(doc: &Document, tree: &StyledTree) -> HashMap<String, Vec<Candid
         rule.declarations.get(PROPERTY)?;
         let contextual = rule.declarations[PROPERTY].contains("var(") || [TINT, "background", FILTER, WEBKIT].iter()
             .any(|&key| rule.declarations.contains_key(key));
-        let selectors = sheet_css::selector::parse_list(&rule.selector)?;
+        let selectors = sheet_css::selector::parse_element_list(&rule.selector)?;
         Some(((sheet.id.clone(), rule.id.clone()), order, selectors, contextual))
     }).collect::<Vec<_>>();
     let mut result = HashMap::<String, Vec<Candidate>>::new();
@@ -242,6 +242,13 @@ fn binding(var: &str, value: &str) -> String {
     value
 }
 
+fn element_arms(selector: &str) -> Vec<&str> {
+    sheet_css::tokens::split_top(selector, ',').into_iter()
+        .map(str::trim)
+        .filter(|part| sheet_css::selector::parse_list(part).is_some())
+        .collect()
+}
+
 /// Share one rule across boxes with the same paint, source and conditions.
 /// A :where() qualifier adds no specificity. An authored fill or filter is
 /// adjusted immediately after its source, so later responsive rules still win.
@@ -252,7 +259,7 @@ struct Fallbacks {
 }
 
 impl Fallbacks {
-    fn add(&mut self, sheets: &HashMap<String, StyleSheet>, surface: &str, from: Option<Source>, paint: Props) -> String {
+    fn add(&mut self, sheets: &BTreeMap<String, StyleSheet>, surface: &str, from: Option<Source>, paint: Props) -> String {
         let key = (from.clone(), paint.clone());
         if let Some(name) = self.names.get(&key) { return name.clone(); }
         let name = format!("s{}", self.names.len());
@@ -260,8 +267,12 @@ impl Fallbacks {
         let marker = format!(":where([{surface}~=\"{name}\"])");
         let rule = from.as_ref().and_then(|(sheet, id)| sheets.get(sheet)?.rules.get(id));
         let selector = if let Some(rule) = rule {
-            sheet_css::tokens::split_top(&rule.selector, ',').into_iter()
-                .map(|part| format!("{}{marker}", part.trim())).collect::<Vec<_>>().join(",")
+            let parts = element_arms(&rule.selector);
+            if parts.is_empty() {
+                marker
+            } else {
+                parts.into_iter().map(|part| format!("{part}{marker}")).collect::<Vec<_>>().join(",")
+            }
         } else { marker };
         let conditions = rule.map(|r| r.conditions.clone()).unwrap_or_default();
         let id = sheet_model::new_id("rule");
@@ -288,7 +299,12 @@ impl Fallbacks {
                 if let Some(rule) = sheet.rules.get_mut(&id) && vars.translate(rule, presets)
                     && !rule.conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. }))
                 {
-                    add(format!(":where({})", rule.selector), rule.conditions.clone(), vars.bindings());
+                    let selector = if sheet_css::selector::parse_element_list(&rule.selector).is_some() {
+                        element_arms(&rule.selector).join(",")
+                    } else {
+                        rule.selector.clone()
+                    };
+                    add(format!(":where({selector})"), rule.conditions.clone(), vars.bindings());
                 }
                 sheet.rule_order.push(id.clone());
                 if let Some(extra) = self.rules.remove(&Some((sheet.id.clone(), id))) {
@@ -425,14 +441,14 @@ fn project_instances(doc: &mut Document, surface: &str, vars: &Variables, tokens
             let changed = qualifier != template.and_then(|e| e.attributes.get(surface));
             // A token on a component root can supply a descendant's material
             // even when the root has no material or qualifier of its own.
-            let generated = live.styles.keys().chain(template.into_iter().flat_map(|e| e.styles.keys()))
-                .filter(|key| key.starts_with(&vars.prefix) || tokens.contains(key.as_str())).map(|k| k.as_str());
-            let relevant = changed || qualifier.is_some() || generated.clone().next().is_some();
+            let generated: Vec<&str> = live.styles.keys().chain(template.into_iter().flat_map(|e| e.styles.keys()))
+                .filter(|key| key.starts_with(&vars.prefix) || tokens.contains(key.as_str())).map(|k| k.as_str()).collect();
+            let relevant = changed || qualifier.is_some() || !generated.is_empty();
             if !relevant && !instance.overrides.contains_key(id) { continue; }
 
             let mut edits = BTreeMap::new();
             if relevant {
-                for key in generated.chain([TINT, FILTER, WEBKIT]) {
+                for key in generated.into_iter().chain([TINT, FILTER, WEBKIT]) {
                     let value = live.styles.get(key);
                     if value != template.and_then(|e| e.styles.get(key)) {
                         edits.insert(key.to_owned(), value.cloned());

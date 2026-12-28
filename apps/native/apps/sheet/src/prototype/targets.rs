@@ -2,14 +2,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use sheet_css::cascade::{DynamicState, LiveInput};
 use sheet_css::style::{Display, Overflow};
-use sheet_model::{ElementNode, NodeId};
+use sheet_css::StyledTree;
+use sheet_layout::Layout;
+use sheet_model::{Document, ElementNode, NodeId};
 
-use super::{Device, Editor, Playback, Prototype, focusable, frame_for, parent_chain, phone_size, tree_ids, web_url};
+use super::{Device, Editor, Frame, Playback, Prototype, focusable, frame_for, parent_chain, phone_size, tree_ids, web_url};
 
 #[derive(Default)]
 pub(crate) struct Targets {
     version: u64,
-    playable: HashMap<NodeId, bool>,
+    /// Live and maximized playback use different viewports, so media queries can differ.
+    live: HashMap<NodeId, bool>,
+    maximized: HashMap<NodeId, bool>,
     any: Option<bool>,
     interactive: Option<bool>,
     dynamic_css: bool,
@@ -23,8 +27,9 @@ impl Targets {
         // Most design files contain CSS, but no dynamic selectors or keyframes.
         // Avoid a live cascade for every static frame when opening such a page.
         let dynamic_css = ed.doc.stylesheets.values().flat_map(|s| s.rules.values()).any(|rule| {
-            rule.selector.contains(':')
-                || rule.conditions.iter().any(|c| matches!(c, sheet_model::Condition::Keyframes { .. }))
+            rule.conditions.iter().any(|c| matches!(c, sheet_model::Condition::Keyframes { .. }))
+                || (rule.selector.contains(':') && sheet_css::selector::parse_element_list(&rule.selector)
+                    .is_some_and(|selectors| selectors.iter().any(|selector| selector.uses_input())))
         });
         *self = Self { version: ed.version, dynamic_css, ..Default::default() };
     }
@@ -52,6 +57,13 @@ pub(super) fn link(e: &ElementNode) -> Option<&str> {
     (e.tag == "a" && web_url(href)).then_some(href)
 }
 
+/// How far a container's content can scroll on each axis.
+pub(super) fn scroll_limit(layout: &sheet_layout::Layout, index: usize) -> [f32; 2] {
+    let [_, _, w, h] = layout.boxes[index].rect;
+    let [width, height] = content_extent(layout, index);
+    [(width - w).max(0.), (height - h).max(0.)]
+}
+
 pub(super) fn content_extent(layout: &sheet_layout::Layout, index: usize) -> [f32; 2] {
     let container = &layout.boxes[index];
     let [x, y, ..] = container.rect;
@@ -71,8 +83,7 @@ impl Editor {
         cache.sync(self);
         if let Some(any) = cache.any { return any; }
         drop(cache);
-        let frames = self.page_frames();
-        let any = frames.iter().any(|id| self.is_mobile_screen(id)) || frames.iter().any(|id| self.can_play(id, id));
+        let any = self.page_frames().any(|id| self.is_mobile_screen(id)) || self.page_frames().any(|id| self.can_play_live(id, id));
         self.play_targets.borrow_mut().any = Some(any);
         any
     }
@@ -85,8 +96,8 @@ impl Editor {
         if let Some(value) = cache.interactive { return value; }
         let (dynamic_css, containers) = (cache.dynamic_css, cache.containers(self));
         drop(cache);
-        let value = self.page_frames().iter().any(|id| {
-            if self.is_mobile_screen(id) { self.playable_selection(id, id, dynamic_css, &containers) } else { self.can_play(id, id) }
+        let value = self.page_frames().any(|id| {
+            if self.is_mobile_screen(id) { self.playable_selection(self.committed(), id, id, true, dynamic_css, &containers) } else { self.can_play_live(id, id) }
         });
         self.play_targets.borrow_mut().interactive = Some(value);
         value
@@ -107,7 +118,23 @@ impl Editor {
         (300. ..=500.).contains(&w) && h >= w * 1.5
     }
 
+    fn committed(&self) -> (&Document, &StyledTree, &Layout) {
+        (&self.doc, &self.styled, &self.layout)
+    }
+
+    /// The selection's frame, if it can play maximized.
     pub(crate) fn play_frame(&self) -> Option<NodeId> {
+        let (selected, frame) = self.selected_frame()?;
+        self.can_play(selected, &frame).then_some(frame)
+    }
+
+    /// The selection's frame, if it responds in place on the Live canvas.
+    pub(super) fn selected_live_frame(&self) -> Option<NodeId> {
+        let (selected, frame) = self.selected_frame()?;
+        self.can_play_live(selected, &frame).then_some(frame)
+    }
+
+    fn selected_frame(&self) -> Option<(&NodeId, NodeId)> {
         if !self.additional_selection.is_empty() || !self.gesture.is_idle() || self.scrub.is_some() {
             return None;
         }
@@ -116,36 +143,69 @@ impl Editor {
         if self.doc.nodes.get(&frame)?.parent_id() != self.page.as_deref() {
             return None;
         }
-        self.can_play(selected, &frame).then_some(frame)
+        Some((selected, frame))
     }
 
     pub(super) fn can_play(&self, selected: &str, frame: &str) -> bool {
+        self.can_play_in(selected, frame, false)
+    }
+
+    pub(super) fn can_play_live(&self, selected: &str, frame: &str) -> bool {
+        self.can_play_in(selected, frame, true)
+    }
+
+    fn can_play_in(&self, selected: &str, frame: &str, live: bool) -> bool {
         let mut cache = self.play_targets.borrow_mut();
         cache.sync(self);
-        if let Some(&value) = cache.playable.get(selected) {
+        let known = if live { &cache.live } else { &cache.maximized };
+        if let Some(&value) = known.get(selected) {
             return value;
         }
-        let value = (selected == frame && self.is_mobile_screen(frame)) || {
+        let value = (live && selected == frame && self.is_mobile_screen(frame)) || {
             let containers = cache.containers(self);
-            self.playable_selection(selected, frame, cache.dynamic_css, &containers)
+            self.playable_selection(self.committed(), selected, frame, live, cache.dynamic_css, &containers)
         };
-        cache.playable.insert(selected.to_owned(), value);
+        let known = if live { &mut cache.live } else { &mut cache.maximized };
+        known.insert(selected.to_owned(), value);
         value
     }
 
-    fn playable_selection(&self, selected: &str, frame: &str, dynamic_css: bool, containers: &sheet_css::ContainerSizes) -> bool {
-        let Some(&root) = self.layout.by_node.get(frame) else { return false };
-        let [_, _, w, h] = self.layout.boxes[root].rect;
+    /// Whether input reaches `frame` on the Live canvas. An action can enable or disable
+    /// another frame's controls, so a session answers from its own document.
+    pub(super) fn responds_live(&self, frame: &str) -> bool {
+        let Some(play) = self.prototype.as_ref().filter(|p| p.inline && p.canvas_version == self.version && p.revision == self.revision()) else {
+            return self.can_play_live(frame, frame);
+        };
+        let Some((doc, styled, layout)): Option<&Frame> = play.session_frame(frame) else { return self.can_play_live(frame, frame) };
+        if let Some(&value) = play.playable.borrow().get(frame) { return value; }
+        let dynamic_css = {
+            let mut cache = self.play_targets.borrow_mut();
+            cache.sync(self);
+            cache.dynamic_css
+        };
+        let value = self.is_mobile_screen(frame) || {
+            let containers = sheet_render::container_sizes(styled, layout);
+            self.playable_selection((doc, styled, layout), frame, frame, true, dynamic_css, &containers)
+        };
+        play.playable.borrow_mut().insert(frame.to_owned(), value);
+        value
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    /// The document can be a session's, which has the same nodes with other attributes.
+    fn playable_selection(&self, (doc, styled, layout): (&Document, &StyledTree, &Layout), selected: &str, frame: &str, live: bool, dynamic_css: bool, containers: &sheet_css::ContainerSizes) -> bool {
+        let Some(&root) = layout.by_node.get(frame) else { return false };
+        let [_, _, w, h] = layout.boxes[root].rect;
         if !(w > 0. && h > 0.) {
             return false;
         }
         let blocked = |id: &str| {
-            let Some(node) = self.styled.by_id.get(id).map(|&i| &self.styled.nodes[i]) else { return true };
+            let Some(node) = styled.by_id.get(id).map(|&i| &styled.nodes[i]) else { return true };
             !node.style.visible || node.style.opacity <= 0.001
                 || node.style.display == Display::None
                 || ["disabled", "hidden", "inert"].iter().any(|name| node.attributes.contains_key(*name))
         };
-        let path = parent_chain(&self.doc, Some(selected), frame);
+        let path = parent_chain(doc, Some(selected), frame);
         if path.iter().any(|id| blocked(id)) {
             return false;
         }
@@ -153,13 +213,15 @@ impl Editor {
         let mut stack = vec![selected];
         while let Some(id) = stack.pop() {
             if blocked(id) { continue; }
-            if let Some(&i) = self.layout.by_node.get(id) {
-                let b = &self.layout.boxes[i];
-                let style = &self.styled.nodes[b.styled].style;
+            if let Some(&i) = layout.by_node.get(id) {
+                let b = &layout.boxes[i];
+                let style = &styled.nodes[b.styled].style;
                 let phone = id == frame && self.screen_device(frame) == Some(Device::Phone);
                 if phone || style.overflow_x == Overflow::Scroll || style.overflow_y == Overflow::Scroll {
-                    let [width, height] = content_extent(&self.layout, i);
-                    if (phone && height > h.min(phone_size(&self.doc, frame, w).1)) || (!phone &&
+                    let [width, height] = content_extent(layout, i);
+                    // Live keeps the authored height. Maximized, a tall screen scrolls in the phone.
+                    let screen = if live { h } else { h.min(phone_size(doc, frame, w).1) };
+                    if (phone && height > screen) || (!phone &&
                         ((style.overflow_x == Overflow::Scroll && width > b.rect[2])
                         || (style.overflow_y == Overflow::Scroll && height > b.rect[3]))) {
                         return true;
@@ -169,22 +231,26 @@ impl Editor {
             }
             stack.extend(self.index.children(id).iter().map(String::as_str));
         }
-        scope.extend(path.iter().map(String::as_str).filter(|id| self.layout.by_node.contains_key(*id)));
-        if scope.iter().any(|&id| self.doc.element(id).is_some_and(|e| {
+        scope.extend(path.iter().map(String::as_str).filter(|id| layout.by_node.contains_key(*id)));
+        if scope.iter().any(|&id| doc.element(id).is_some_and(|e| {
             e.attributes.get(sheet_model::three::ATTRIBUTE).is_some_and(|s| sheet_model::three::Scene::parse(s).is_ok())
-                || (text_field(e) && !e.attributes.contains_key("readonly") && focusable(&self.doc, id))
+                || (text_field(e) && !e.attributes.contains_key("readonly") && focusable(doc, id))
                 || sheet_model::controls::Input::of(&e.tag, &e.attributes).is_some()
                 || link(e).is_some() || sheet_model::controls::is_control(e)
-                || !self.doc.interactions(id).is_empty()
+                || !doc.interactions(id).is_empty()
         })) {
             return true;
         }
         if !dynamic_css {
             return false;
         }
-        let play = Prototype::new(self, frame.to_owned());
+        let mut play = Prototype::new(self, frame.to_owned());
+        play.inline = live;
         // Only this frame answers, whatever else the page holds.
-        let doc = &play.runtime_doc(self, &super::stage::project(self, frame), frame);
+        let alone = std::ptr::eq(doc, &*self.doc).then(|| super::stage::project(self, frame));
+        let doc = alone.as_ref().unwrap_or(doc);
+        let runtime = play.phone_viewport(self).map(|_| play.runtime_doc(self, doc, frame));
+        let doc = runtime.as_ref().unwrap_or(doc);
         let env = sheet_css::Env { viewport: play.viewport(self) };
         let roots = doc.visible_roots(&self.page);
         let ids = tree_ids(doc, frame).into_iter().collect();
@@ -249,10 +315,10 @@ impl Editor {
         }
         drop(cache);
         let mut found = Vec::new();
-        for id in &self.page_frames() {
+        for id in self.page_frames() {
             let Some(device) = self.screen_device(id) else { continue };
             if !found.iter().any(|(d, _)| *d == device) && self.can_play(id, id) {
-                found.push((device, id.clone()));
+                found.push((device, id.to_owned()));
             }
         }
         found.sort_by_key(|(device, _)| *device);

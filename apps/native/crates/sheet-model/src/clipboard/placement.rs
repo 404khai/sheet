@@ -19,13 +19,15 @@ pub struct CopyInsets {
     pub bottom: Option<f64>,
 }
 
-pub fn layer_style_operation(instance: Option<&Instance>, id: &str, styles: BTreeMap<String, Option<String>>) -> Option<Operation> {
+pub fn layer_style_operation(instance: Option<&Instance>, id: &str, styles: crate::PropsPatch) -> Option<Operation> {
     let Some(instance) = instance else {
         return Some(Operation::NodePatch { id: id.into(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles } });
     };
     let mut value = instance.overrides.get(id).cloned().unwrap_or_else(|| Override::CustomProperties { properties: BTreeMap::new() });
     match &mut value {
-        Override::Attributes { properties, .. } | Override::CustomProperties { properties } => properties.extend(styles),
+        Override::Attributes { properties, .. } | Override::CustomProperties { properties } => {
+            properties.extend(styles.into_iter().map(|(k, v)| (k.to_string(), v)));
+        }
         Override::Text { .. } => return None,
     }
     Some(Operation::InstanceSetOverride { instance_id: instance.id.clone(), id: id.into(), value })
@@ -141,7 +143,7 @@ impl Layers {
             node.set_place(parent.clone(), order);
             order += 1024.;
             let Some(e) = node.as_element() else { continue };
-            let mut styles = BTreeMap::new();
+            let mut styles = crate::PropsPatch::new();
             if into_slot {
                 for k in ["position", "left", "top", "right", "bottom", "inset"] {
                     if e.styles.contains_key(k) {

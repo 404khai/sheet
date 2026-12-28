@@ -5,6 +5,8 @@ use std::sync::OnceLock;
 use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
+mod balance;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lane {
     Frame,
@@ -17,7 +19,23 @@ thread_local! {
 
 impl Lane {
     fn width(self) -> usize {
+        // Pool sizes are fixed for the lifetime of the app. Avoid repeated
+        // sysctls and creating a pool just to size the local image queue.
+        static FRAMES: OnceLock<usize> = OnceLock::new();
+        static BACKGROUND: OnceLock<usize> = OnceLock::new();
+        let width = match self {
+            Self::Frame => &FRAMES,
+            Self::Background => &BACKGROUND,
+        };
+        *width.get_or_init(|| self.choose_width())
+    }
+
+    fn choose_width(self) -> usize {
         let available = std::thread::available_parallelism().map_or(1, usize::from);
+        #[cfg(test)]
+        if let Some(width) = std::env::var("SHEET_BENCH_FRAME_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
+            return width.clamp(1, available);
+        }
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         if let Some(count) = sheet_appkit::core_count(self == Self::Frame) {
             return count.min(available);
@@ -64,7 +82,16 @@ pub fn interactive_thread() {
 }
 
 pub(crate) fn background_width() -> usize {
-    Lane::Background.pool().map_or(1, ThreadPool::current_num_threads)
+    Lane::Background.width()
+}
+
+pub(crate) fn can_split_frames() -> bool { LANE.get().width() > 1 }
+
+#[cfg(test)]
+pub(crate) fn frame_width() -> usize {
+    let lane = LANE.get();
+    if lane.width() < 2 { return 1; }
+    lane.pool().map_or(1, ThreadPool::current_num_threads)
 }
 
 pub fn background<T: Send>(work: impl FnOnce() -> T + Send) -> T {
@@ -91,16 +118,55 @@ pub fn each<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec
     }
 }
 
+#[cfg(test)]
 pub(crate) fn frames<R: Sync, T: Send>(
     roots: &[R],
     work: impl Fn(&[R]) -> T + Sync,
 ) -> Option<Vec<T>> {
-    let pool = LANE.get().pool().ok()?;
-    let width = pool.current_num_threads();
-    if width < 2 || roots.len() < 2 {
-        return None;
-    }
-    let batch = roots.len().div_ceil(width * 4);
+    distribute(roots, || None, work)
+}
+
+pub(crate) fn layout_frames<T: Send>(
+    doc: &sheet_model::Document, roots: &[String], work: impl Fn(&[String]) -> T + Sync,
+) -> Option<Vec<T>> {
+    distribute(roots, || balance::layers(doc, roots), work)
+}
+
+pub(crate) fn record_frames<T: Send>(
+    layout: &sheet_layout::Layout, roots: &[usize], work: impl Fn(&[usize]) -> T + Sync,
+) -> Option<Vec<T>> {
+    distribute(roots, || balance::boxes(layout, roots), work)
+}
+
+fn distribute<R: Sync, T: Send>(
+    roots: &[R], costs: impl FnOnce() -> Option<Vec<u16>>, work: impl Fn(&[R]) -> T + Sync,
+) -> Option<Vec<T>> {
+    let lane = LANE.get();
+    if roots.len() < 2 || lane.width() < 2 { return None; }
+    let pool = lane.pool().ok()?;
+    let jobs = pool.current_num_threads() * 4;
     let run = &work;
+    let balance = roots.len() > jobs;
+    #[cfg(test)]
+    let balance = balance && std::env::var_os("SHEET_BENCH_EQUAL_BATCHES").is_none();
+    if balance && let Some(costs) = costs() {
+        let batches = balance::batches(&costs, jobs);
+        drop(costs);
+        // Indexed collection keeps source order, even when a faster core
+        // steals a later batch. Merge and paint depend on this order.
+        return Some(pool.install(|| batches.into_par_iter().map(|range| run(&roots[range])).collect()));
+    }
+    let batch = roots.len().div_ceil(jobs);
     Some(pool.install(|| roots.par_chunks(batch).map(run).collect()))
+}
+
+/// Split large readbacks in place across the current lane. Keep thumbnails
+/// and single-core work inline. Every chunk starts at a full NEON block.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn parallel_pixels(pixels: &mut [u8], work: fn(&mut [u8])) -> bool {
+    let lane = LANE.get();
+    if pixels.len() < 4 * 1024 * 1024 || lane.width() < 2 { return false; }
+    let Ok(pool) = lane.pool() else { return false };
+    pool.install(|| pixels.par_chunks_mut(256 * 1024).for_each(work));
+    true
 }

@@ -180,7 +180,7 @@ impl ComputedStyle {
 
 impl StyledTree {
     pub fn inspect(doc: &Document, page: &PageId, env: Env, ids: &HashSet<NodeId>, sizes: &ContainerSizes, state: DynamicState<'_>) -> HashMap<NodeId, Inspection> {
-        Self::inspect_roots(doc, &doc.visible_roots(page), env, ids, sizes, state, None)
+        Self::inspect_roots(doc, &doc.visible_root_ids(page), env, ids, sizes, state, None)
     }
 
     /// Also used by portable component exports, whose template roots live outside the page.

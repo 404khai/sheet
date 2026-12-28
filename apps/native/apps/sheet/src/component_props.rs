@@ -348,7 +348,7 @@ impl Editor {
             root_attrs.insert(MARK.to_owned(), Some(mark.clone()));
         }
         if !root_attrs.is_empty() || !moved.is_empty() {
-            let styles = moved.keys().map(|k| (k.to_string(), None)).collect();
+            let styles = moved.keys().map(|k| (k.clone(), None)).collect();
             ops.push(Operation::NodePatch { id: template_root.id.clone(), patch: NodePatch::Element { tag: None, attributes: root_attrs, styles } });
         }
         let sheet = &self.doc.stylesheets[&sheet_id];
@@ -361,7 +361,7 @@ impl Editor {
                 Some(rule) => ops.push(Operation::RulePatch {
                     stylesheet_id: sheet_id.clone(),
                     id: rule.id.clone(),
-                    patch: RulePatch { declarations: Some(declarations.into_iter().map(|(k, v)| (k.to_string(), Some(v))).collect()), ..Default::default() },
+                    patch: RulePatch { declarations: Some(declarations.into_iter().map(|(k, v)| (k, Some(v))).collect()), ..Default::default() },
                 }),
                 None => {
                     let rule = StyleRule { id: sheet_model::new_id("rule"), selector: selector.to_owned(), declarations, conditions: Vec::new(), order: next_order };

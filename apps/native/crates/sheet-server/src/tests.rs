@@ -2857,7 +2857,13 @@ fn browser_capture_replaces_a_frame_in_place() {
         assert_eq!(kept.parent_id.as_deref(), page.as_str());
         kept.styles.insert("width".into(), "500px".into());
         kept.styles.insert("height".into(), "300px".into());
-        assert_eq!(after.element(&frame), Some(&kept));
+        let replaced = after.element(&frame).expect("frame");
+        let by_name = |props: &sheet_model::Props| props.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(by_name(&replaced.styles), by_name(&kept.styles));
+        assert_eq!(
+            (replaced.id.clone(), replaced.parent_id.clone(), replaced.order, replaced.tag.clone(), replaced.attributes.clone()),
+            (kept.id.clone(), kept.parent_id.clone(), kept.order, kept.tag.clone(), kept.attributes.clone()),
+        );
         let old = before.descendants(&before.index(), &frame);
         let new = after.descendants(&after.index(), &frame);
         assert_eq!((old.len(), new.len()), (4, 4));
@@ -4076,13 +4082,17 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     assert_eq!(alias["complete"], false);
     let wrapped = with_attrs(ns, &format!(r##"{pattern}<defs><g id="x" visibility="hidden"><rect visibility="visible"/></g></defs><g visibility="hidden" fill="url(#p)"><g xmlns="urn:other"><s:use l:href="#x"/></g></g>"##), "pdf");
     assert_eq!(wrapped["complete"], true);
-    // Props are serialized in key order. The prefix puts the alias before or after the plain key.
-    for (prefix, shown) in [("a", true), ("s", false)] {
+    // Attributes keep authored order, so whichever of the alias and the plain key comes last wins.
+    for prefix in ["a", "s"] {
         let attrs = format!(r#"xmlns:{prefix}="http://www.w3.org/2000/svg""#);
         let image = with_attrs(&attrs, &format!(r#"<image {prefix}:display="none" display="inline" href="/api/asset/missing" width="32" height="32"/>"#), "pdf");
-        assert_eq!(image["complete"], !shown);
+        assert_eq!(image["complete"], false);
+        let image = with_attrs(&attrs, &format!(r#"<image display="inline" {prefix}:display="none" href="/api/asset/missing" width="32" height="32"/>"#), "pdf");
+        assert_eq!(image["complete"], true);
         let solid = with_attrs(&attrs, &format!(r#"{pattern}<rect {prefix}:fill="url(#p)" fill="lime" width="30" height="30"/>"#), "pdf");
-        assert_eq!(solid["complete"], shown);
+        assert_eq!(solid["complete"], true);
+        let patterned = with_attrs(&attrs, &format!(r#"{pattern}<rect fill="lime" {prefix}:fill="url(#p)" width="30" height="30"/>"#), "pdf");
+        assert_eq!(patterned["complete"], false);
     }
     let stripped = with_attrs(r#"xmlns:data-svg="http://www.w3.org/2000/svg""#, r##"<defs><rect id="ok"/><image id="r" href="/api/asset/missing"/></defs><use data-svg:href="#ok" href="#r"/>"##, "pdf");
     assert_eq!(stripped["complete"], false);
@@ -4264,4 +4274,89 @@ fn phone_frames_report_scaled_insets_and_validate_overrides_before_writing() {
     let desktop = call("createFrame", json!({"designId":design,"preset":"Desktop"}));
     assert_eq!(desktop["revision"], 3);
     assert!(desktop.get("device").is_none());
+}
+
+#[test]
+fn sparse_cold_inspection_does_not_replace_the_page_or_reuse_a_stale_proof() {
+    use crate::canvas_layout::{Boxes, PageCache};
+    use sheet_model::{Node, Transaction, html::Target};
+    use std::sync::Arc;
+
+    let db = sheet_db::Db::in_memory().expect("db");
+    let cache = PageCache::default();
+    let blank = sheet_model::Document::empty("boards", "Boards", 0.);
+    let html = (0..160).map(|i| format!(
+        "<main style='position:absolute;bottom:15px;left:{}px;width:120px;height:80px;color:#0f5a77'><div style='width:50%;height:4px'></div></main>",
+        i * 150
+    )).collect::<String>();
+    let plan = blank.import_html(&html, Target::Append { parent: None }).expect("html");
+    let mut doc = Arc::new(blank.apply(&Transaction::new("Insert", plan.operations)).expect("insert").document);
+    let other = &plan.roots[1];
+    let target = &plan.roots[140];
+    let child = doc.index().children(target)[0].clone();
+    let ids = [target.clone(), child.clone()].into();
+    for mode in ["absolute", "flow", "flatten"] {
+        if mode != "absolute" {
+            let Some(Node::Element(e)) = Arc::make_mut(&mut doc).nodes.get_mut(other) else { panic!("root") };
+            if mode == "flow" {
+                e.styles.insert("position".into(), "relative".into());
+                e.styles.insert("height".into(), "2048px".into());
+            } else {
+                e.styles.insert("position".into(), "absolute".into());
+                e.styles.insert("display".into(), "contents".into());
+            }
+        }
+        let sparse = Boxes::new(&doc, &db, &cache).style_boxes(&None, &ids);
+        assert_eq!(sparse.rect(&plan.roots[0]).is_none(), mode == "absolute");
+        let full = Boxes::new(&doc, &db, &cache).page(&None).clone();
+        assert!(full.rect(&plan.roots[0]).is_some());
+        let env = sheet_css::Env { viewport: sheet_render::page_box(&doc, &None) };
+        let all = sheet_css::StyledTree::inspect(&doc, &None, env, &ids, &full.sizes, Default::default());
+        let scoped = sparse.inspect(&doc, &None, &ids);
+        for id in &ids {
+            assert_eq!(sparse.rect(id), full.rect(id));
+            assert_eq!(scoped[id].effective, all[id].effective);
+            assert_eq!(scoped[id].declared, all[id].declared);
+        }
+        assert_eq!(scoped[&child].sources["color"].declaration, all[&child].sources["color"].declaration);
+    }
+}
+
+#[test]
+fn scoped_style_reads_preserve_inheritance_sources_and_cross_frame_rules() {
+    use crate::canvas_layout::{Boxes, PageCache};
+    use sheet_model::{Transaction, html::Target};
+
+    for css in [
+        ":root{--ink:#1749ad}main{color:var(--ink)}",
+        ":root{--ink:#1749ad}main+main{color:var(--ink)}main:nth-child(3){color:#9e531f}",
+        ":root{--ink:#1749ad}main{container-type:inline-size}@container(min-width:100px){span{color:var(--ink)}}",
+    ] {
+        let db = sheet_db::Db::in_memory().expect("db");
+        let id = db.create("Inspection").expect("design").id;
+        let blank = db.get(&id).expect("read").document;
+        let body = (0..5).map(|i| format!(
+            "<main style='position:absolute;top:10px;left:{}px;width:120px;height:80px'><span>Label</span></main>", i * 150
+        )).collect::<String>();
+        let plan = blank.import_html(&format!("<style>{css}</style>{body}"), Target::Append { parent: None }).expect("html");
+        db.apply(&id, 0, &Transaction::new("Insert", plan.operations), "test").expect("save");
+        let (_, doc) = db.current_design(&id).expect("load");
+        let cache = PageCache::default();
+        let geometry = Boxes::new(&doc, &db, &cache).page(&None).clone();
+        let index = doc.index();
+        let ids = [plan.roots[1].clone(), index.children(&plan.roots[1])[0].clone(), index.children(&plan.roots[2])[0].clone()].into();
+        let env = sheet_css::Env { viewport: sheet_render::page_box(&doc, &None) };
+        let full = sheet_css::StyledTree::inspect(&doc, &None, env, &ids, &geometry.sizes, Default::default());
+        let scoped = geometry.inspect(&doc, &None, &ids);
+        assert_eq!(scoped.len(), 3);
+        for id in &ids {
+            assert_eq!(scoped[id].effective, full[id].effective, "{css}");
+            assert_eq!(scoped[id].declared, full[id].declared, "{css}");
+            assert_eq!(scoped[id].sources.len(), full[id].sources.len());
+            for (key, source) in &full[id].sources {
+                assert_eq!(scoped[id].sources[key].declaration, source.declaration);
+                assert_eq!(scoped[id].sources[key].variables, source.variables);
+            }
+        }
+    }
 }

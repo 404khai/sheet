@@ -225,7 +225,7 @@ pub(crate) struct Apart {
 impl Apart {
     /// For `run` as its line limit cuts it, in a box of `size`.
     pub fn of(run: &TextRun, styled: &StyledTree, size: [f32; 2]) -> Self {
-        let filled = || run.spans.iter().filter(|s| s.clip_text);
+        let filled = || run.spans.iter().filter(|s| s.clip_text && crate::text_host::span_visible(run, s));
         if run.boxes.is_empty() && filled().next().is_none() {
             return Self::default();
         }
@@ -237,7 +237,7 @@ impl Apart {
             || run.boxes.iter().any(|b| fixed_radii(b).is_none_or(|radii| radii.iter().any(|&[x, y]| (x - y).abs() > 0.01)))
             || run.boxes.iter().filter_map(|b| style_of(&b.node)?.effects.as_deref()).any(EffectsStyle::has_box_image));
         let parts = if boxes { crate::text_host::box_fragments(run, size) } else { Vec::new() };
-        let parts: Vec<_> = parts.iter().filter_map(|part| Some((part, Chip::new(part, style_of(&part.inline.node)?)))).collect();
+        let parts: Vec<_> = parts.iter().filter(|part| part.inline.visible).filter_map(|part| Some((part, Chip::new(part, style_of(&part.inline.node)?)))).collect();
         let fills = filled().flat_map(|s| {
             let letters = |range: std::ops::Range<usize>| {
                 let rects = crate::text_host::review_text_boxes(run, size, range.start, range.end);
@@ -270,45 +270,35 @@ pub(crate) fn apart_from([x, y, w, h]: [f32; 4], inside: [f32; 4]) -> f32 {
 impl Text {
     /// Opaque letters alone, for a shader to color.
     pub fn plain(run: &TextRun) -> Self {
-        let mut spans = spans(run);
-        for span in &mut spans {
-            (span.color, span.underline) = (None, None);
-        }
-        Self {
-            font: style(run), ink: Color::BLACK, spans, styles: crate::text_host::span_styles(run), boxes: span_boxes(run, false),
-            rings: Vec::new(), lines: Vec::new(), apart: Apart::default(), filled: false, cut: None,
-        }
+        Self::part(run, &[0..run.text.len()])
     }
 
-    /// [`Text::plain`] with letters in `ranges` alone.
+    /// Keep shaping the entire paragraph. Rune resolves ink-only spans separately from
+    /// font changes, so selecting part of a word needn't split its shaping run.
     pub fn part(run: &TextRun, ranges: &[std::ops::Range<usize>]) -> Self {
-        let mut text = Self::plain(run);
-        if matches!(ranges, [all] if *all == (0..run.text.len())) {
-            return text;
-        }
-        text.ink = Color::BLACK.alpha(0.0);
-        for range in ranges {
-            // Rune takes one span for each letter, so the gaps between spans get their own.
-            let mut at = range.start;
-            let mut gaps = Vec::new();
-            for span in &mut text.spans {
-                let (start, end) = (span.start as usize, span.end as usize);
-                if start < range.start || end > range.end {
-                    continue;
+        let mut spans = spans(run);
+        spans.retain_mut(|span| {
+            (span.color, span.underline) = (None, None);
+            span.size.is_some() || span.weight.is_some() || span.italic
+        });
+        let mut ink = Color::TRANSPARENT;
+        for visible in crate::text_host::visible_ranges(run) {
+            // Stroke ranges are ordered and disjoint, as are the visible runs.
+            let first = ranges.partition_point(|r| r.end <= visible.start);
+            for range in ranges[first..].iter().take_while(|r| r.start < visible.end) {
+                let start = range.start.max(visible.start);
+                let end = range.end.min(visible.end);
+                if start == 0 && end == run.text.len() {
+                    ink = Color::BLACK;
+                } else if start < end {
+                    spans.push(Span::new(start, end).color(Color::BLACK));
                 }
-                span.color = Some(Color::BLACK);
-                gaps.push(at..start);
-                at = end;
             }
-            gaps.push(at..range.end);
-            text.spans.extend(gaps.into_iter().filter(|gap| gap.start < gap.end).map(|gap| {
-                let mut span = Span::new(gap.start, gap.end);
-                span.color = Some(Color::BLACK);
-                span
-            }));
         }
-        text.spans.sort_by_key(|span| span.start);
-        text
+        Self {
+            font: style(run), ink, spans, styles: crate::text_host::span_styles(run), boxes: span_boxes(run, false),
+            rings: Vec::new(), lines: Vec::new(), apart: Apart::default(), filled: false, cut: None,
+        }
     }
 
     fn new(run: &TextRun, styled: &StyledTree, [w, h]: [f32; 2], tint: Option<Color>) -> Self {
@@ -316,16 +306,8 @@ impl Text {
         let length = if run.is_vertical() { h } else { w };
         let cut = crate::text_host::cut_to_limit(run, w);
         let run = cut.as_ref().unwrap_or(run);
-        let mut spans = spans(run);
         let lines = crate::text_host::decorations(run, length, tint);
-        if run.underline && lines.is_empty() {
-            let mut span = Span::new(0, run.text.len());
-            span.underline = Some(color(run.base.color));
-            spans.push(span);
-        } else if !lines.is_empty() {
-            // Those draw every line there is.
-            spans.iter_mut().for_each(|span| span.underline = None);
-        }
+        let mut spans = crate::text_host::marked_spans(run, &lines);
         if let Some(tint) = tint {
             for span in &mut spans {
                 span.color = span.color.map(|color| tint.alpha(tint.a * color.a));
@@ -333,9 +315,10 @@ impl Text {
             }
         }
         let apart = if tint.is_none() { Apart::of(run, styled, [w, h]) } else { Apart::default() };
+        let base = if run.base.visible { run.base.color } else { sheet_css::Rgba::TRANSPARENT };
         Self {
             font: style(run),
-            ink: tint.map_or_else(|| color(run.base.color), |tint| tint.alpha(tint.a * run.base.color.a)),
+            ink: tint.map_or_else(|| color(base), |tint| tint.alpha(tint.a * base.a)),
             spans,
             styles: crate::text_host::span_styles(run),
             boxes: span_boxes(run, tint.is_none() && !apart.boxes),
@@ -374,11 +357,17 @@ pub(crate) fn strokes(run: &TextRun) -> Vec<Stroke> {
     let whole = run.detail.as_deref();
     let mut at = 0;
     for span in &run.spans {
-        add(at..span.start, whole, run.base.color);
-        add(span.start.max(at)..span.end, span.detail.as_deref().or(whole), span.color.unwrap_or(run.base.color));
+        if run.base.visible {
+            add(at..span.start, whole, run.base.color);
+        }
+        if crate::text_host::span_visible(run, span) {
+            add(span.start.max(at)..span.end, span.detail.as_deref().or(whole), span.color.unwrap_or(run.base.color));
+        }
         at = at.max(span.end);
     }
-    add(at..run.text.len(), whole, run.base.color);
+    if run.base.visible {
+        add(at..run.text.len(), whole, run.base.color);
+    }
     out
 }
 
@@ -406,6 +395,9 @@ pub(super) fn shadows(s: &ComputedStyle, fx: &EffectsStyle) -> Vec<Shadow> {
 
 impl Op {
     pub(super) fn new(doc: &Document, styled: &StyledTree, layout: &Layout, i: usize) -> Self {
+        if !visible_subtree(styled, layout, i) {
+            return Self::Hidden;
+        }
         let b = &layout.boxes[i];
         let node = &styled.nodes[b.styled];
         let s = &node.style;
@@ -416,14 +408,24 @@ impl Op {
                 (shadow.x, shadow.y, shadow.blur, Text::new(run, styled, [w, h], Some(ink)))
             }).collect();
             let mut text = Text::new(run, styled, [w, h], None);
-            text.filled = s.clips_to_text();
+            text.filled = s.clips_to_text() && s.visible;
             return Self::Text(text, shadows);
-        }
-        if !b.anonymous && (!s.visible || s.opacity <= 0.001) {
-            return Self::Hidden;
         }
         let clips = s.overflow_x != sheet_css::style::Overflow::Visible
             || s.overflow_y != sheet_css::style::Overflow::Visible;
+        if !b.anonymous && !s.visible {
+            return Self::Group(Group {
+                radii: corners_elliptical(s, w, h),
+                clips,
+                fill: None,
+                border: None,
+                sides: false,
+                shadows: Vec::new(),
+                layers: Vec::new(),
+                transform: (!s.transforms().is_empty()).then(|| BoxTransform::new(b.rect, s)),
+                leaf: None,
+            });
+        }
         let sides = [s.border.top, s.border.right, s.border.bottom, s.border.left];
         let widths = border_widths(s);
         if let [only] = b.children.as_slice()

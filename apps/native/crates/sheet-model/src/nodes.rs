@@ -30,6 +30,17 @@ impl From<HashMap<NodeId, Arc<Node>>> for Nodes {
     }
 }
 
+fn ordered(mut list: Vec<&Node>) -> Vec<NodeId> {
+    list.sort_unstable_by(|a, b| a.order().total_cmp(&b.order()).then_with(|| a.id().cmp(b.id())));
+    list.into_iter().map(|node| node.id().to_owned()).collect()
+}
+
+impl Index {
+    pub(super) fn ordered_roots(&self, nodes: &Nodes) -> &Vec<NodeId> {
+        self.roots.get_or_init(|| ordered(nodes.values().filter(|n| n.parent_id().is_none()).collect()))
+    }
+}
+
 impl Nodes {
     pub fn shares_storage(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.entries, &other.entries)
@@ -108,7 +119,7 @@ impl Nodes {
     }
 
     pub(super) fn indexed_roots(&self) -> Option<&Vec<NodeId>> {
-        self.index.get().map(|index| &index.roots)
+        self.index.get().map(|index| index.ordered_roots(self))
     }
 
     pub(super) fn index(&self) -> Arc<Index> {
@@ -120,37 +131,31 @@ impl Nodes {
                 let hasher = RandomState::new();
                 let dealt = crate::cores::split(&nodes, threads, |run| {
                     let mut hands: Vec<Vec<&Node>> = vec![Vec::with_capacity(run.len() / threads + 1); threads];
-                    let mut roots = Vec::new();
                     for &node in run {
                         match node.parent_id() {
                             Some(_) if threads == 1 => hands[0].push(node),
                             Some(parent) => hands[hasher.hash_one(parent) as usize % threads].push(node),
-                            None => roots.push(node),
+                            None => {}
                         }
                     }
-                    (hands, roots)
+                    hands
                 });
                 // Sort references while grouping. Only the final index needs
                 // owned IDs, and a temporary pointer is much smaller than a
                 // copy of the order and String for every layer.
-                let ordered = |mut list: Vec<&Node>| -> Vec<NodeId> {
-                    list.sort_unstable_by(|a, b| a.order().total_cmp(&b.order()).then_with(|| a.id().cmp(b.id())));
-                    list.into_iter().map(|node| node.id().to_owned()).collect()
-                };
                 let hands: Vec<usize> = (0..threads).collect();
                 let families = crate::cores::split(&hands, threads, |mine| {
                     let mut raw_children: HashMap<&str, Vec<&Node>> = HashMap::new();
-                    for &node in mine.iter().flat_map(|&hand| dealt.iter().flat_map(move |(hands, _)| &hands[hand])) {
+                    for &node in mine.iter().flat_map(|&hand| dealt.iter().flat_map(move |hands| &hands[hand])) {
                         if let Some(parent) = node.parent_id() {
                             raw_children.entry(parent).or_default().push(node);
                         }
                     }
                     raw_children.into_iter().map(|(parent, list)| (parent.to_owned(), ordered(list))).collect::<Vec<_>>()
                 });
-                let roots = ordered(dealt.iter().flat_map(|(_, roots)| roots.iter().copied()).collect());
                 let mut children = HashMap::with_capacity(families.iter().map(Vec::len).sum());
                 children.extend(families.into_iter().flatten());
-                Arc::new(Index { roots, children, too_deep: OnceLock::new() })
+                Arc::new(Index { roots: OnceLock::new(), children, too_deep: OnceLock::new() })
             })
             .clone()
     }

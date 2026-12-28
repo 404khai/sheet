@@ -61,6 +61,11 @@ pub(super) struct Saves {
 }
 
 impl Saves {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn idle(&self) -> bool {
+        self.writing.is_none() && self.next.is_empty() && self.retry.is_empty()
+    }
+
     fn take_view(&mut self) -> ViewState {
         ViewState {
             folded: self.next.folded.take().or(self.retry.folded.take()),

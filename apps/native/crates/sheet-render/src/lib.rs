@@ -25,7 +25,7 @@ pub mod workers;
 #[path = "workers_web.rs"]
 pub mod workers;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use sheet_css::{Env, StyledTree};
@@ -64,7 +64,7 @@ pub fn lay_out(doc: &Document, page: &PageId, images: &Images) -> (StyledTree, L
 
 /// [`lay_out`] in a viewport of `size`, as a capture at a chosen width lays Page 1 out.
 pub fn lay_out_in(doc: &Document, page: &PageId, size: (f32, f32), images: &Images) -> (StyledTree, Layout) {
-    lay_out_roots(doc, &doc.visible_roots(page), size, images)
+    lay_out_roots(doc, &doc.visible_root_ids(page), size, images)
 }
 
 /// Lay out an independent set of roots at the original viewport. Callers must
@@ -79,7 +79,7 @@ pub fn lay_out_recorded(doc: &Document, page: &PageId, images: &Images) -> (Styl
 }
 
 pub fn lay_out_visible(doc: &Document, page: &PageId, images: &Images, bounds: Option<[f32; 4]>) -> (StyledTree, Layout, DisplayLists) {
-    prepare(doc, &doc.visible_roots(page), page_box(doc, page), images, Recording::Paint(bounds))
+    prepare(doc, &doc.visible_root_ids(page), page_box(doc, page), images, Recording::Paint(bounds))
 }
 
 enum Recording {
@@ -143,11 +143,14 @@ fn merge_parts(parts: Vec<(StyledTree, Option<Layout>)>, shared: usize, size: (f
     let total_boxes: usize = shared + parts.iter().map(|(_, lay)| lay.as_ref().map_or(0, |l| l.boxes.len() - shared)).sum::<usize>();
     let with_layout = parts.first().is_some_and(|(_, l)| l.is_some());
     let last = shared - 1;
+    let shared_index = with_layout && parts.iter().all(|(st, lay)| lay.as_ref().is_some_and(|lay| {
+        st.nodes.len() == lay.boxes.len() && Arc::ptr_eq(&st.by_id, &lay.by_node)
+    }));
     let mut styled_nodes = Vec::with_capacity(total_styled);
     let mut styled_by_id = HashMap::with_capacity(total_styled);
     let mut styled_children = Vec::new();
     let mut lay_boxes = Vec::with_capacity(total_boxes);
-    let mut lay_by_node = HashMap::with_capacity(total_boxes);
+    let mut lay_by_node = HashMap::with_capacity(if shared_index { 0 } else { total_boxes });
     let mut box_children = Vec::new();
     let container_queries = parts.iter().any(|(st, _)| st.container_queries);
     styled_nodes.extend_from_slice(&parts[0].0.nodes[..shared]);
@@ -156,6 +159,25 @@ fn merge_parts(parts: Vec<(StyledTree, Option<Layout>)>, shared: usize, size: (f
     }
     for (mut st, lay) in parts {
         let s_off = styled_nodes.len() - shared;
+        // Consume the layout first so a shared map has a single owner
+        // when we move its keys into the merged style index.
+        if let Some(mut lay) = lay {
+            let b_off = lay_boxes.len() - shared;
+            box_children.extend(lay.boxes[last].children.iter().map(|&c| c + b_off));
+            if !shared_index {
+                lay_by_node.extend(Arc::unwrap_or_clone(lay.by_node).into_iter().map(|(id, i)| (id, if i < shared { i } else { i + b_off })));
+            }
+            for mut item in lay.boxes.drain(shared..) {
+                if s_off != 0 || b_off != 0 {
+                    let b = Arc::make_mut(&mut item);
+                    b.styled += s_off;
+                    for c in &mut b.children {
+                        *c += b_off;
+                    }
+                }
+                lay_boxes.push(item);
+            }
+        }
         styled_children.extend(st.nodes[last].children.iter().map(|&c| c + s_off));
         styled_by_id.extend(Arc::unwrap_or_clone(st.by_id).into_iter().map(|(id, i)| (id, if i < shared { i } else { i + s_off })));
         for mut node in st.nodes.drain(shared..) {
@@ -170,26 +192,13 @@ fn merge_parts(parts: Vec<(StyledTree, Option<Layout>)>, shared: usize, size: (f
             }
             styled_nodes.push(node);
         }
-        let Some(mut lay) = lay else { continue };
-        let b_off = lay_boxes.len() - shared;
-        box_children.extend(lay.boxes[last].children.iter().map(|&c| c + b_off));
-        lay_by_node.extend(Arc::unwrap_or_clone(lay.by_node).into_iter().map(|(id, i)| (id, if i < shared { i } else { i + b_off })));
-        for mut item in lay.boxes.drain(shared..) {
-            if s_off != 0 || b_off != 0 {
-                let b = Arc::make_mut(&mut item);
-                b.styled += s_off;
-                for c in &mut b.children {
-                    *c += b_off;
-                }
-            }
-            lay_boxes.push(item);
-        }
     }
     Arc::make_mut(&mut styled_nodes[last]).children = styled_children;
     let styled = StyledTree { nodes: styled_nodes, by_id: Arc::new(styled_by_id), container_queries, sibling_selectors: false };
     let layout = with_layout.then(|| {
         Arc::make_mut(&mut lay_boxes[last]).children = box_children;
-        let mut layout = Layout { boxes: lay_boxes, by_node: Arc::new(lay_by_node), size, page_size: size };
+        let by_node = if shared_index { styled.by_id.clone() } else { Arc::new(lay_by_node) };
+        let mut layout = Layout { boxes: lay_boxes, by_node, size, page_size: size };
         if last != 0 {
             layout.recompute_box_bounds(last, &styled);
         }
@@ -209,7 +218,7 @@ const PARALLEL_NODES: usize = 400;
 
 /// The page's rules, when none of them reads what stands beside one of `split`'s frames.
 fn independent_sheets(doc: &Document, split: &Split<'_>, viewport: (f32, f32)) -> Option<Arc<sheet_css::cascade::Sheets>> {
-    if doc.nodes.len() < PARALLEL_NODES {
+    if doc.nodes.len() < PARALLEL_NODES || !workers::can_split_frames() {
         return None;
     }
     let sheets = sheet_css::cascade::Sheets::compile_cached(doc, viewport);
@@ -226,7 +235,7 @@ fn lay_out_roots_parallel(
     let split = Split::new(doc, &index, roots)?;
     let sheets = independent_sheets(doc, &split, size)?;
     let shared = split.shared();
-    let parts = workers::frames(split.frames, |chunk| {
+    let parts = workers::layout_frames(doc, split.frames, |chunk| {
         let env = Env { viewport: size };
         let first = split.style(doc, chunk, env, &sheets, &Default::default());
         if !split.alone(&first) {
@@ -278,7 +287,7 @@ pub fn style_page(doc: &Document, roots: &[String], viewport: (f32, f32)) -> Sty
     let index = doc.index();
     if let Some(split) = Split::new(doc, &index, roots)
         && let Some(sheets) = independent_sheets(doc, &split, viewport).filter(|s| !s.uses_containers())
-        && let Some(parts) = workers::frames(split.frames, |chunk| split.style(doc, chunk, env, &sheets, &Default::default()))
+        && let Some(parts) = workers::layout_frames(doc, split.frames, |chunk| split.style(doc, chunk, env, &sheets, &Default::default()))
         && parts.iter().all(|st| split.alone(st))
     {
         return merge_parts(parts.into_iter().map(|st| (st, None)).collect(), split.shared(), viewport).0;
@@ -302,7 +311,7 @@ pub fn container_sizes(styled: &StyledTree, layout: &Layout) -> sheet_css::Conta
 pub fn lay_out_live_in(doc: &Document, page: &PageId, viewport: (f32, f32), images: &Images, state: sheet_css::cascade::DynamicState<'_>) -> (StyledTree, Layout) {
     let natural = |src: &str| images.get(src).map(|(_, s)| s);
     let mut host = RuneHost { images: &natural };
-    style_and_lay_out_in(doc, &doc.visible_roots(page), page_box(doc, page), viewport, &mut host, state)
+    style_and_lay_out_in(doc, &doc.visible_root_ids(page), page_box(doc, page), viewport, &mut host, state)
 }
 
 fn style_and_lay_out(doc: &Document, roots: &[String], size: (f32, f32), host: &mut dyn sheet_layout::Host, state: sheet_css::cascade::DynamicState<'_>) -> (StyledTree, Layout) {
@@ -379,7 +388,7 @@ pub fn relayout_root_mut(
     }
     let Some(&old_box) = layout.by_node.get(root) else { return false };
     let Some(page_root) = layout.boxes.first() else { return false };
-    if !page_root.children.contains(&old_box) {
+    if page_root.children.binary_search(&old_box).is_err() {
         return false;
     }
     let Some(&old_styled) = styled.by_id.get(root) else { return false };
@@ -397,7 +406,7 @@ pub fn relayout_root_mut(
         return false;
     }
     let same_span = |siblings: &[usize], start: usize, len: usize, fresh_len: usize| {
-        siblings.iter().position(|&i| i == start).is_some_and(|pos| {
+        siblings.binary_search(&start).is_ok_and(|pos| {
             let end = siblings.get(pos + 1).copied().unwrap_or(len);
             end - start == fresh_len - 1
         })
@@ -444,7 +453,7 @@ pub fn relayout_root_live(doc: &Document, page: &PageId, images: &Images, styled
     }
     let old_box = *layout.by_node.get(root)?;
     let page_root = layout.boxes.first()?;
-    if !page_root.children.contains(&old_box) {
+    if page_root.children.binary_search(&old_box).is_err() {
         return None;
     }
     let old_styled = *styled.by_id.get(root)?;
@@ -468,7 +477,7 @@ pub fn relayout_root_live(doc: &Document, page: &PageId, images: &Images, styled
     // Replace just that range. Comparing sizes alone would miss a reorder or a
     // formerly hidden box taking another's place.
     let same_span = |siblings: &[usize], start: usize, len: usize, fresh_len: usize| {
-        siblings.iter().position(|&i| i == start).is_some_and(|pos| {
+        siblings.binary_search(&start).is_ok_and(|pos| {
             let end = siblings.get(pos + 1).copied().unwrap_or(len);
             end - start == fresh_len - 1
         })
@@ -577,6 +586,7 @@ pub fn relayout_root_live(doc: &Document, page: &PageId, images: &Images, styled
 pub fn changed_frames(old: &Document, new: &Document, page: &PageId, layout: &Layout) -> Option<Vec<sheet_model::NodeId>> {
     // Of the metadata only the page size lays anything out; `updated_at` moves on every save.
     if old.roots != new.roots
+        || old.metadata.layer_states != new.metadata.layer_states
         || old.stylesheet_order != new.stylesheet_order
         || old.metadata.page != new.metadata.page
         || old.components != new.components
@@ -586,21 +596,30 @@ pub fn changed_frames(old: &Document, new: &Document, page: &PageId, layout: &La
         return None;
     }
     let tops = &layout.boxes.first()?.children;
-    let visible = new.visible_roots(page);
+    // Both trees store children in preorder. Changed layers only need
+    // root membership, not a second sorted, owned copy of the entire page.
+    let roots = std::cell::OnceCell::new();
+    let visible = |id: &str| match page {
+        Some(page) => id == page && new.is_page_node(id),
+        None => new.nodes.contains_key(id) && !new.is_page_node(id) && roots.get_or_init(|| {
+            new.roots.iter().map(String::as_str).collect::<HashSet<_>>()
+        }).contains(id),
+    };
     let top_of = |doc: &Document, id: &str| -> Option<sheet_model::NodeId> {
         let mut at = id;
         loop {
-            if layout.by_node.get(at).is_some_and(|b| tops.contains(b)) {
-                return visible.iter().any(|v| v == at).then(|| at.to_owned());
+            if layout.by_node.get(at).is_some_and(|b| tops.binary_search(b).is_ok()) {
+                return visible(at).then(|| at.to_owned());
             }
             at = doc.nodes.get(at)?.parent_id()?;
         }
     };
     let most = (tops.len() / 2).max(1);
     let mut frames: Vec<sheet_model::NodeId> = Vec::new();
+    let mut seen = HashSet::new();
     let mut note = |top: Option<sheet_model::NodeId>| -> Option<()> {
         let top = top?;
-        if !frames.contains(&top) {
+        if seen.insert(top.clone()) {
             if frames.len() == most {
                 return None;
             }

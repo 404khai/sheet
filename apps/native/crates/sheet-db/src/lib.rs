@@ -9,6 +9,12 @@ pub mod b64;
 mod asset_files;
 mod drafts;
 mod snapshots;
+#[cfg(target_os = "linux")]
+pub mod watch;
+#[cfg(target_os = "linux")]
+use watch::process_start;
+#[cfg(target_os = "macos")]
+use sheet_appkit::process_start;
 pub mod comments;
 pub mod frame_grids;
 pub mod guides;
@@ -509,6 +515,17 @@ impl Db {
         rows.collect::<Result<Vec<_>, _>>().map_err(sql("read design heads"))
     }
 
+    /// The id, name and revision of the active designs among `ids`. The work grows
+    /// with the ids asked for, not with the library.
+    pub fn active_names<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Result<Vec<(String, String, i64)>, DbError> {
+        let ids = serde_json::Value::from_iter(ids).to_string();
+        let mut stmt = self.conn.prepare_cached("SELECT d.id, d.name, d.revision FROM json_each(?1) AS wanted
+            CROSS JOIN design AS d INDEXED BY design_head_idx ON d.user_id = ?2 AND d.id = wanted.value
+            WHERE d.archived_at IS NULL").map_err(sql("look up open designs"))?;
+        let rows = stmt.query_map(params![ids, LOCAL_USER], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql("look up open designs"))?;
+        rows.collect::<Result<_, _>>().map_err(sql("read open designs"))
+    }
+
     /// Resolve the name and load the document in one SQLite snapshot. A rename or
     /// archive can change which design matches without advancing its revision.
     pub fn lookup_design(&self, name: &str) -> Result<DesignLookup, DbError> {
@@ -536,7 +553,7 @@ impl Db {
             .unwrap_or(0)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn try_writer_barrier(&self) -> Result<(), DbError> {
         self.try_write(|| {
             let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
@@ -582,8 +599,14 @@ impl Db {
     }
 
     pub fn design_name(&self, id: &str) -> Result<String, DbError> {
-        self.conn.prepare_cached("SELECT name FROM design WHERE id = ?1 AND user_id = ?2")
-            .and_then(|mut stmt| stmt.query_row(params![id, LOCAL_USER], |r| r.get(0)).optional())
+        self.design_version(id).map(|(_, name)| name)
+    }
+
+    /// Renames do not advance the revision. Check the pair in one SQLite
+    /// snapshot, without reading the canvas or evicting a cached document.
+    pub fn design_version(&self, id: &str) -> Result<(i64, String), DbError> {
+        self.conn.prepare_cached("SELECT revision, name FROM design INDEXED BY design_head_idx WHERE id = ?1 AND user_id = ?2")
+            .and_then(|mut stmt| stmt.query_row(params![id, LOCAL_USER], |r| Ok((r.get(0)?, r.get(1)?))).optional())
             .map_err(sql("read design name"))?.ok_or_else(|| DbError::NotFound { design: id.into() })
     }
 
@@ -856,7 +879,7 @@ impl Db {
              RETURNING updated_at",
             params![LOCAL_USER, focus.design_id, focus.page_id, json, now_ms()], |r| r.get(0),
         ).map_err(sql("save the editor selection"))?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(started) = Self::editor_session_start() {
             tx.execute(
                 "INSERT OR REPLACE INTO editor_session (user_id, stamp, pid, started) VALUES (?1, ?2, ?3, ?4)",
@@ -892,7 +915,7 @@ impl Db {
 
     /// Renew a live editor without reclaiming focus from a different window.
     pub fn refresh_editor_focus(&self) -> Result<(), DbError> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if Self::editor_session_start().is_some() { return Ok(()); }
         self.renew_editor_focus()
     }
@@ -909,7 +932,7 @@ impl Db {
                 "UPDATE editor_focus SET updated_at = ?3 WHERE user_id = ?1 AND updated_at = ?2",
                 params![LOCAL_USER, stamp, now],
             ).map_err(sql("renew the editor selection"))?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             if updated > 0 && Self::editor_session_start().is_some() {
                 tx.execute(
                     "UPDATE editor_session SET stamp = ?3 WHERE user_id = ?1 AND stamp = ?2",
@@ -922,10 +945,10 @@ impl Db {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn editor_session_start() -> Option<i64> {
         static START: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
-        *START.get_or_init(|| sheet_appkit::process_start(std::process::id() as i32))
+        *START.get_or_init(|| process_start(std::process::id() as i32))
     }
 
     fn try_write(&self, write: impl FnOnce() -> Result<(), DbError>) -> Result<(), DbError> {
@@ -945,10 +968,10 @@ impl Db {
                 params![LOCAL_USER], |r| {
                     let at: i64 = r.get(3)?;
                     if at < now_ms() - 30_000 {
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
                         let live = r.get::<_, Option<i32>>(4)?.zip(r.get::<_, Option<i64>>(5)?)
-                            .is_some_and(|(pid, started)| sheet_appkit::process_start(pid) == Some(started));
-                        #[cfg(not(target_os = "macos"))]
+                            .is_some_and(|(pid, started)| process_start(pid) == Some(started));
+                        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                         let live = false;
                         if !live { return Ok(None); }
                     }
@@ -1387,17 +1410,27 @@ impl Db {
     }
 
     pub fn delete_asset(&self, id: &str) -> Result<(), DbError> {
+        self.delete_asset_if(id, |_| Ok(true)).map(|_| ())
+    }
+
+    /// Deletes image `id` if `allowed` says so. Nothing else can write between that check and the delete.
+    pub fn delete_asset_if(&self, id: &str, allowed: impl FnOnce(&Db) -> Result<bool, DbError>) -> Result<bool, DbError> {
+        let write = self.write("begin deleting asset")?;
+        if !allowed(self)? {
+            return Ok(false);
+        }
         let owner = self.asset_owner(id)?.flatten();
         let key: Option<Option<String>> = self.conn.query_row(
             "DELETE FROM asset WHERE id = ?1 AND user_id = ?2 RETURNING storage_key",
             params![id, LOCAL_USER],
             |row| row.get(0),
         ).optional().map_err(sql("delete asset"))?;
+        self.commit(write, "finish deleting asset")?;
         if let Some(Some(key)) = key {
             self.reclaim_asset_files(std::iter::once(key.as_str()))?;
         }
         self.outbox.push(owner.as_deref().unwrap_or_default(), || Outgoing::new(Edit::DeleteAsset { id: id.into() }, Vec::new()));
-        Ok(())
+        Ok(true)
     }
 
     fn reclaim_asset_files<'a>(&self, keys: impl IntoIterator<Item = &'a str>) -> Result<(), DbError> {
@@ -1630,7 +1663,22 @@ mod tests {
         assert_eq!(db.page_cameras(&id).expect("read"), vec![(None, [9., 2.], 1.5)]);
     }
 
-    #[cfg(target_os = "macos")]
+    #[test]
+    fn active_names_only_reads_the_requested_designs() {
+        let db = Db::in_memory().expect("db");
+        let [a, b, archived] = ["A", "B", "Old"].map(|name| db.create(name).expect("design").id);
+        db.set_archived(&archived, true).expect("archive");
+        let read = |ids: &[&str]| db.active_names(ids.iter().copied()).expect("names");
+        assert_eq!(read(&[&b, &archived, "missing"]), [(b.clone(), "B".to_owned(), db.revision(&b).expect("read").expect("revision"))]);
+        assert_eq!(read(&[&a, &b]).len(), 2);
+        assert!(read(&[]).is_empty());
+        let plan: Vec<String> = db.conn.prepare("EXPLAIN QUERY PLAN SELECT d.name FROM json_each('[]') AS wanted
+            CROSS JOIN design AS d INDEXED BY design_head_idx ON d.user_id = 'x' AND d.id = wanted.value WHERE d.archived_at IS NULL")
+            .expect("plan").query_map([], |r| r.get(3)).expect("plan").collect::<Result<_, _>>().expect("plan");
+        assert!(plan.iter().any(|step| step.contains("COVERING INDEX design_head_idx (user_id=? AND id=?")), "{plan:?}");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn focus_only_uses_the_session_for_its_own_stamp() {
         let db = Db::in_memory().expect("db");
@@ -1644,7 +1692,7 @@ mod tests {
         assert_eq!(db.editor_focus().expect("read").map(|(f, _)| f), Some(focus));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn legacy_focus_renewal_keeps_the_session_stamp_and_respects_a_new_owner() {
         let dir = tempfile::tempdir().expect("catalog");
@@ -1672,7 +1720,7 @@ mod tests {
         assert_eq!(other.editor_focus().expect("read").expect("focus").0, newer);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn only_the_same_live_session_can_keep_an_idle_selection() {
         let dir = tempfile::tempdir().expect("catalog");

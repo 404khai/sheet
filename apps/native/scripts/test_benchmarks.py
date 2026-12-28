@@ -26,6 +26,47 @@ bench = load_script("bench-native")
 canvas = load_script("bench-canvas-gpu")
 macos = load_script("bench-macos")
 tokens = load_script("mcp-tokens")
+scale = load_script("bench-scale")
+workers = load_script("bench-workers")
+
+
+class ScaleTests(unittest.TestCase):
+    def test_scale_requires_every_action_and_sample_and_retains_the_slowest(self):
+        with tempfile.TemporaryDirectory() as work:
+            log = Path(work) / "catalog.log"
+            samples = ["test benchmarks::scale::catalog ... scale,refresh,1000,2000",
+                       "scale,palette,1000,3000", "scale,refresh,7000,10000", "scale,palette,2000,11000"]
+            log.write_text("\n".join(samples))
+            metrics = {row["action"]: row for row in scale.rows(log, "catalog", 2)}
+            self.assertEqual(metrics["refresh"]["median_us"], 4)
+            self.assertEqual(metrics["refresh_through_frame"]["p95_us"], 10)
+            self.assertEqual(metrics["palette_through_frame"]["max_us"], 11)
+            for missing in (samples[:-1], samples[::2]):
+                log.write_text("\n".join(missing))
+                with self.assertRaises(ValueError):
+                    list(scale.rows(log, "catalog", 2))
+
+    def test_worker_measurements_isolate_settings_and_require_both_metrics(self):
+        with tempfile.TemporaryDirectory() as work:
+            log = Path(work) / "cores.log"
+
+            def sample(command, *, env, stdout, **options):
+                self.assertEqual(env["SHEET_BENCH_FRAME_THREADS"], "4")
+                self.assertNotIn("SHEET_BENCH_BACKGROUND", env)
+                self.assertNotIn("SHEET_BENCH_EQUAL_BATCHES", env)
+                stdout.write("frame workers: 4, skewed: true\nprepare,10,20,6960\n")
+                if complete:
+                    stdout.write("through_view,50,80,6960\n")
+                stdout.write("1 passed; 0 failed\n")
+
+            with patch.dict(os.environ, SHEET_BENCH_BACKGROUND="1", SHEET_BENCH_EQUAL_BATCHES="1"), \
+                    patch.object(workers.subprocess, "run", side_effect=sample):
+                complete = True
+                rows = list(workers.measure("test", 32, True, "4", False, log))
+                self.assertEqual([row["metric"] for row in rows], ["prepare", "through_view"])
+                complete = False
+                with self.assertRaises(ValueError):
+                    list(workers.measure("test", 32, True, "4", False, log))
 
 
 class TokenSurfaceTests(unittest.TestCase):

@@ -3,9 +3,32 @@ use std::collections::{BTreeMap, HashSet};
 use super::{Import, Plan, compile, compiler::{Blueprint, Call}};
 use crate::{Component, Document, Instance, Node, Operation, Override, PropKind, Transaction, clipboard::Layers, ops::NodePatch};
 
-fn delta<K: Ord + std::fmt::Display, T: Clone + PartialEq>(before: &BTreeMap<K, T>, after: &BTreeMap<K, T>) -> BTreeMap<String, Option<T>> {
-    before.keys().chain(after.keys()).filter(|k| before.get(*k) != after.get(*k))
-        .map(|k| (k.to_string(), after.get(k).cloned())).collect()
+fn delta<T: Clone + PartialEq>(before: &impl crate::key::PropertyMap<T>, after: &impl crate::key::PropertyMap<T>) -> BTreeMap<String, Option<T>> {
+    let mut out = BTreeMap::new();
+    for name in before.names().into_iter().chain(after.names()) {
+        if out.contains_key(&name) {
+            continue;
+        }
+        if before.get_prop(&name) != after.get_prop(&name) {
+            out.insert(name.clone(), after.get_prop(&name).cloned());
+        }
+    }
+    out
+}
+
+fn prop_delta(before: &crate::Props, after: &crate::Props) -> crate::PropsPatch {
+    let mut out = crate::PropsPatch::new();
+    for (key, value) in before.iter() {
+        if after.get(key.as_str()) != Some(value) {
+            out.insert(key.clone(), after.get(key.as_str()).cloned());
+        }
+    }
+    for (key, value) in after.iter() {
+        if !before.contains_key(key.as_str()) {
+            out.insert(key.clone(), Some(value.clone()));
+        }
+    }
+    out
 }
 
 fn patch_node(before: &Node, after: &Node) -> Result<Option<NodePatch>, String> {
@@ -15,7 +38,7 @@ fn patch_node(before: &Node, after: &Node) -> Result<Option<NodePatch>, String> 
             let tag = (a.tag != b.tag).then(|| b.tag.clone());
             let mut attributes = delta(&a.attributes, &b.attributes);
             attributes.retain(|k, _| !k.starts_with("data-sheet") && k != crate::NAME_ATTRIBUTE);
-            let styles = delta(&a.styles, &b.styles);
+            let styles = prop_delta(&a.styles, &b.styles);
             Ok((tag.is_some() || !attributes.is_empty() || !styles.is_empty()).then_some(NodePatch::Element { tag, attributes, styles }))
         }
         _ => Err(format!("Part `{}` changed layer kind. Give the replacement a new key.", before.id())),

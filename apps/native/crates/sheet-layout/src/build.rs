@@ -555,7 +555,6 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
     drop(limits);
 
     let mut boxes = Vec::with_capacity(cap);
-    let mut by_node = HashMap::with_capacity(cap);
     for (i, meta) in b.meta.iter_mut().enumerate() {
         let Content::Text(run) = &mut meta.content else { continue };
         let id = NodeId::from(i);
@@ -568,15 +567,30 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
             }
         }
     }
-    collect(&b.tree, &mut b.meta, styled, root, (0.0, 0.0), (0.0, 0.0), &mut boxes, &mut by_node);
+    collect(&b.tree, &mut b.meta, styled, root, (0.0, 0.0), (0.0, 0.0), &mut boxes);
     // Free Taffy's scratch tree before allocating the shared boxes. On a
     // large page the two trees can overlap by hundreds of megabytes.
     drop(b);
+    // Free-positioned boards often map one-for-one to styles. Share that
+    // index until text runs, hidden boxes, or a reorder break the match.
+    let by_node = if boxes.len() == styled.nodes.len()
+        && boxes.iter().enumerate().all(|(i, b)| b.styled == i && !b.anonymous)
+    {
+        styled.by_id.clone()
+    } else {
+        let mut index = HashMap::with_capacity(boxes.len());
+        for (i, b) in boxes.iter().enumerate() {
+            if !b.anonymous && let Some(id) = styled.nodes[b.styled].node_id() {
+                index.insert(id.to_owned(), i);
+            }
+        }
+        Arc::new(index)
+    };
     let size = boxes.first().map_or(page, |first| (first.rect[2], first.rect[3]));
     compute_bounds(&mut boxes, styled);
     Layout {
         boxes: boxes.into_iter().map(Arc::new).collect(),
-        by_node: Arc::new(by_node),
+        by_node,
         size,
         page_size: page,
     }
@@ -829,7 +843,6 @@ fn collect(
     origin: (f32, f32),
     exact_origin: (f32, f32),
     boxes: &mut Vec<LaidBox>,
-    by_node: &mut HashMap<String, usize>,
 ) -> Option<usize> {
     let m = meta.get_mut(usize::from(id))?;
     // Rounding both edges of a flex item can lose almost a pixel. Reflowing at that
@@ -839,11 +852,6 @@ fn collect(
     let x = origin.0 + l.location.x + dx;
     let y = origin.1 + l.location.y + dy;
     let index = boxes.len();
-    if !m.anonymous
-        && let Some(node) = st.nodes[m.styled].node_id()
-    {
-        by_node.insert(node.to_owned(), index);
-    }
     let content_size = (
         (l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right - l.scrollbar_size.width).max(0.0),
         (l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom - l.scrollbar_size.height).max(0.0),
@@ -862,7 +870,7 @@ fn collect(
     let kids = tree.children(id);
     let mut child_indices = Vec::with_capacity(kids.len());
     for &k in kids {
-        if let Some(c) = collect(tree, meta, st, k, (x, y), (ex, ey), boxes, by_node) {
+        if let Some(c) = collect(tree, meta, st, k, (x, y), (ex, ey), boxes) {
             child_indices.push(c);
         }
     }

@@ -1563,7 +1563,7 @@ impl Paint<'_> {
     fn solid(&self, i: usize) -> bool {
         let b = &self.layout.boxes[i];
         let s = &self.styled.nodes[b.styled].style;
-        !b.anonymous && s.box_color().is_some_and(|ink| ink.a >= 1.0) && color_fills_box(s, b.padding)
+        !b.anonymous && s.visible && s.box_color().is_some_and(|ink| ink.a >= 1.0) && color_fills_box(s, b.padding)
     }
 
     /// Whether what lies behind box `i` shows through it and mixes with its layers: it has no
@@ -1614,6 +1614,7 @@ impl Paint<'_> {
         let mut chain = Vec::new();
         for idx in std::iter::successors(Some(self.layout.boxes[lowest].styled), |&i| self.styled.nodes[i].parent) {
             let node = &self.styled.nodes[idx];
+            if !node.style.visible { continue; }
             let box_idx = node.node_id().and_then(|id| self.layout.by_node.get(id)).copied();
             let full_cover = match box_idx {
                 Some(at) => {
@@ -1672,7 +1673,7 @@ impl Paint<'_> {
             let [bx, by, w, h] = b.rect;
             // The lowest box's own fill is part of `ground` only when no clipped ancestor sits under it.
             let fill = own_fill(s, b.padding).filter(|_| at != lowest || earliest_clipped.is_some());
-            let mut parts = if b.anonymous { Vec::new() } else { self.coat(fill, s, w, h, b.padding) };
+            let mut parts = if b.anonymous || !s.visible { Vec::new() } else { self.coat(fill, s, w, h, b.padding) };
             if at == i {
                 parts.extend(drawn.iter().cloned());
                 behind.append(&mut parts);
@@ -1929,6 +1930,10 @@ impl Shell {
         let inner_radii = inner_radii(radii, border_widths(s));
         // The content cut off along the inside of the border.
         let within = |content: Vec<El>| clipped(el().absolute(x, y).size(pw, ph).child(over().absolute(-x, -y).children(content)), &inner_radii, pw, ph);
+        // A hidden box keeps its padding edge even though no border ink is recorded.
+        if !s.visible {
+            return if clips { e.child(within(content)) } else { e.children(content) };
+        }
         let Some(corners) = plain_corners(&radii, w, h) else {
             // Rune can't round this box, so its parts are cut off together. Cut one by one, each
             // would show a little of the one below along the edge.
@@ -1944,7 +1949,7 @@ impl Shell {
                 beyond = content;
             }
             let mut e = round(e, circular(&radii)).child(clipped(coat, &radii, w, h));
-            if line.is_none() {
+            if line.is_none() && (sides || border.is_some()) {
                 e = e.children(effect::border_layers(&all, &radii, w, h));
             }
             return outlined(e, s, &radii, w, h).children(beyond);
@@ -2019,6 +2024,19 @@ fn media_layer(frame: MediaFrame, w: f32, h: f32, radii: &Radii) -> El {
     }), radii, w, h)
 }
 
+/// Opacity acts on the whole group. Visibility is inherited, but a child can reset it,
+/// including an inline child that layout folded into a paragraph.
+pub(crate) fn visible_subtree(styled: &StyledTree, layout: &Layout, i: usize) -> bool {
+    let b = &layout.boxes[i];
+    let s = &styled.nodes[b.styled].style;
+    if !b.anonymous && s.opacity <= 0.001 { return false; }
+    if s.visible { return true; }
+    if let Content::Text(run) | Content::Field(run) = &b.content {
+        return run.base.visible || run.spans.iter().any(|s| s.visible == Some(true)) || run.boxes.iter().any(|b| b.visible);
+    }
+    b.children.iter().any(|&child| visible_subtree(styled, layout, child))
+}
+
 fn outside(b: &LaidBox, [left, top, right, bottom]: [f32; 4]) -> bool {
     let [x0, y0, x1, y1] = b.paint_bounds;
     !b.unclipped_svg && (x1 < left || y1 < top || x0 > right || y0 > bottom)
@@ -2032,6 +2050,7 @@ enum Children<'a> {
 
 impl Paint<'_> {
     fn media_frame(&self, id: &str, node: &Styled, w: f32, h: f32) -> Option<MediaFrame> {
+        if !node.style.visible { return None; }
         self.media.frame(id).or_else(|| {
             let data = node.attributes.get(sheet_model::three::ATTRIBUTE)?;
             // Supersample silhouettes on a 1x display. The still cache caps large layers.
@@ -2177,13 +2196,13 @@ impl Paint<'_> {
             return None;
         }
         let s = &node.style;
-        if !b.anonymous && (!s.visible || s.opacity <= 0.001) {
+        if !visible_subtree(self.styled, self.layout, i) {
             return None;
         }
         let [x, y, w, h] = b.rect;
         let sw = w * lod;
         let sh = h * lod;
-        if depth > 0 && sw < 2.0 && sh < 2.0 {
+        if s.visible && depth > 0 && sw < 2.0 && sh < 2.0 {
             return None;
         }
         let rect = [x - parent[0], y - parent[1], w, h];
@@ -2191,7 +2210,8 @@ impl Paint<'_> {
             if self.skips_text(i) {
                 return None;
             }
-            if run.base.size * lod < 3.5 {
+            // A single hint would fill the gaps left by hidden spans. Keep shaping mixed runs.
+            if run.base.size * lod < 3.5 && run.base.visible && run.spans.iter().all(|s| s.visible.is_none()) {
                 // Keep the rhythm and ink of small labels without shaping unreadable glyphs.
                 // A block's line box can span the whole card, so estimate the ink width.
                 if run.base.size * lod < MIN_TEXT_HINT || run.is_blank() || !run.base.color.is_visible() {
@@ -2231,7 +2251,7 @@ impl Paint<'_> {
             && child.anonymous && child.styled == b.styled
             && let Content::Text(run) = &child.content
         {
-            if let Some(id) = id && media.is_none() && record::plain_label(self.doc, id, s, clips, widths) {
+            if s.visible && let Some(id) = id && media.is_none() && record::plain_label(self.doc, id, s, clips, widths) {
                 let text = self.draw_lod(*only, parent, lod, depth + 1, live, wrap)?.key(id.to_owned());
                 let text = wrap(id, rect, false, text);
                 return Some(match live(id) {
@@ -2244,17 +2264,18 @@ impl Paint<'_> {
             false
         };
         // Short rows and narrow rails often contain the most distinctive controls.
-        let recurse = depth == 0 || text_wrapper || (sw.max(sh) >= 10.0 && sw.min(sh) >= 4.0);
-        let fill = own_fill(s, b.padding).filter(|_| !b.anonymous).map(color);
-        let border = (!b.anonymous).then(|| {
+        let recurse = !s.visible || depth == 0 || text_wrapper || (sw.max(sh) >= 10.0 && sw.min(sh) >= 4.0);
+        let own = s.visible && !b.anonymous;
+        let fill = own_fill(s, b.padding).filter(|_| own).map(color);
+        let border = own.then(|| {
             sides.iter().find(|side| side.used_width() > 0.0 && side.color.is_visible()).map(|side| (widths, color(side.color)))
         }).flatten();
         // A line that goes all around is drawn solid here, dashed or not, so only seams take it apart.
         let split = border.is_some() && effect::seams(&sides);
-        let has_image = matches!(b.content, Content::Image { .. });
-        let has_svg = matches!(b.content, Content::Svg);
-        let has_bg_layers = !b.anonymous && has_layers(s, b.padding);
-        let control = if matches!(b.content, Content::Field(_)) { crate::form::control(node, w, h) } else { None };
+        let has_image = s.visible && matches!(b.content, Content::Image { .. });
+        let has_svg = s.visible && matches!(b.content, Content::Svg);
+        let has_bg_layers = own && has_layers(s, b.padding);
+        let control = if s.visible && matches!(b.content, Content::Field(_)) { crate::form::control(node, w, h) } else { None };
         let has_visual = fill.is_some() || border.is_some() || media.is_some() || has_image || has_svg || has_bg_layers || control.is_some();
         if depth > 0 && !recurse && !has_visual {
             return None;
@@ -2267,7 +2288,7 @@ impl Paint<'_> {
                 }
             }
         }
-        if depth > 0 && !has_visual && children.is_empty() {
+        if (depth > 0 || !s.visible) && !has_visual && children.is_empty() {
             return None;
         }
         let mut e = el().absolute(rect[0], rect[1]).size(w.max(0.0), h.max(0.0));
@@ -2286,7 +2307,7 @@ impl Paint<'_> {
                 Leaf::Picture(px) => layer.pixels_fit(&px, rune::SurfaceFit::Fill),
                 Leaf::Field(..) => layer,
             });
-        } else if let Content::Image { src } = &b.content {
+        } else if s.visible && let Content::Image { src } = &b.content {
             content.push(self.picture(src, s, w, h, b.padding));
         }
         let holds = !children.is_empty();
@@ -2305,7 +2326,7 @@ impl Paint<'_> {
         if b.anonymous {
             e = e.children(content);
         } else {
-            let fx = s.effects.as_deref();
+            let fx = s.effects.as_deref().filter(|_| s.visible);
             let shell = Shell {
                 radii, fill, border: border.filter(|_| !split).map(|(widths, ink)| (widths, ink, None)), sides: split,
                 shadows: fx.filter(|_| depth == 0 && lod > 0.15).map_or(Vec::new(), |fx| record::shadows(s, fx)),
@@ -2398,20 +2419,22 @@ impl Paint<'_> {
         };
         let mut content = Vec::with_capacity(count + 1);
         content.extend(media.map(|px| media_layer(px, w, h, &radii)));
-        match group.leaf.map(|leaf| *leaf) {
-            Some(Leaf::Svg(shape)) => content.push(el().absolute(0.0, 0.0).size(w, h).shape(shape)),
-            Some(Leaf::Picture(px)) => content.push(el().absolute(0.0, 0.0).size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)),
-            Some(Leaf::Field([left, top, inner, line], text)) => {
-                let Content::Field(run) = &b.content else { return None };
-                if let Some(control) = crate::form::control(node, w, h) {
-                    content.push(control.draw(w, h));
-                } else {
-                    content.push(self.text(text, run, i, inner, line).absolute(left, top));
+        if s.visible {
+            match group.leaf.map(|leaf| *leaf) {
+                Some(Leaf::Svg(shape)) => content.push(el().absolute(0.0, 0.0).size(w, h).shape(shape)),
+                Some(Leaf::Picture(px)) => content.push(el().absolute(0.0, 0.0).size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)),
+                Some(Leaf::Field([left, top, inner, line], text)) => {
+                    let Content::Field(run) = &b.content else { return None };
+                    if let Some(control) = crate::form::control(node, w, h) {
+                        content.push(control.draw(w, h));
+                    } else {
+                        content.push(self.text(text, run, i, inner, line).absolute(left, top));
+                    }
                 }
+                None => if let Content::Image { src } = &b.content {
+                    content.push(self.picture(src, s, w, h, b.padding));
+                },
             }
-            None => if let Content::Image { src } = &b.content {
-                content.push(self.picture(src, s, w, h, b.padding));
-            },
         }
         let mut drawn = Vec::with_capacity(count);
         match children {

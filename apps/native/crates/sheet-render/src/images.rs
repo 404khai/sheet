@@ -714,10 +714,21 @@ impl Images {
     /// Forgets `src` and its previews so the next use loads it again (an asset replaced or deleted).
     pub fn forget(&self, src: &str) {
         let src = src.trim();
+        self.forget_where(|key| key == src);
+    }
+
+    /// Forgets the asset `id` under every source that names it.
+    pub fn forget_asset(&self, id: &str) {
+        self.forget_where(|key| asset_id(key) == Some(id));
+    }
+
+    fn forget_where(&self, matches: impl Fn(&str) -> bool) {
         if let Ok(mut slots) = self.slots.lock() {
             let mut removed = false;
             slots.retain(|_, entries| {
-                removed |= entries.remove(src).is_some();
+                let before = entries.len();
+                entries.retain(|key, _| !matches(key));
+                removed |= entries.len() != before;
                 !entries.is_empty()
             });
             if removed {

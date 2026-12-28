@@ -3,7 +3,6 @@
 //! is shared by the editor's Variables panel and the MCP tools, so both write the same shape:
 //! new variables land in an unconditioned `:root` rule, in a `theme` stylesheet made first.
 
-use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
 use sheet_jsx::{Expr, Value};
@@ -123,19 +122,19 @@ struct Rename<'a> {
 
 impl Rename<'_> {
     /// Whether one place declares both names, so the rename would lose a value.
-    fn clashes<K: Borrow<str> + Ord, V>(&self, declarations: &BTreeMap<K, V>) -> bool {
-        declarations.contains_key(self.old_key.as_str()) && declarations.contains_key(self.new_key.as_str())
+    fn clashes<V>(&self, declarations: &impl crate::key::PropertyMap<V>) -> bool {
+        declarations.get_prop(&self.old_key).is_some() && declarations.get_prop(&self.new_key).is_some()
     }
 
-    fn patch(&self, declarations: &Props) -> BTreeMap<String, Option<String>> {
-        let mut patch = BTreeMap::new();
+    fn patch(&self, declarations: &Props) -> crate::PropsPatch {
+        let mut patch = crate::PropsPatch::new();
         for (k, v) in declarations {
             let next = rename_references(v, self.from, self.to);
             if **k == *self.old_key {
-                patch.insert(self.old_key.clone(), None);
-                patch.insert(self.new_key.clone(), Some(next.unwrap_or_else(|| v.clone())));
+                patch.insert(crate::Key::new(&self.old_key), None);
+                patch.insert(crate::Key::new(&self.new_key), Some(next.unwrap_or_else(|| v.clone())));
             } else if let Some(next) = next {
-                patch.insert(k.to_string(), Some(next));
+                patch.insert(k.clone(), Some(next));
             }
         }
         patch
@@ -228,7 +227,7 @@ impl Document {
     /// one lands in the last unconditioned `:root` rule, or in a new `theme` stylesheet made
     /// first when the design has none. Deleting removes every declaration of it.
     pub fn variable_ops(&self, changes: &BTreeMap<String, Option<String>>) -> Result<Vec<Operation>, VariableError> {
-        let mut patches: BTreeMap<RuleAt, BTreeMap<String, Option<String>>> = BTreeMap::new();
+        let mut patches: BTreeMap<RuleAt, crate::PropsPatch> = BTreeMap::new();
         let mut fresh = crate::Props::new();
         let root = self.root_rule();
         for (name, value) in changes {
@@ -244,7 +243,7 @@ impl Document {
                     let v = v.trim().to_owned();
                     match self.declaring(&key, false).last().cloned().or_else(|| root.clone()) {
                         Some(at) => {
-                            patches.entry(at).or_default().insert(key, Some(v));
+                            patches.entry(at).or_default().insert(key.into(), Some(v));
                         }
                         None => {
                             fresh.insert(key.into(), v);
@@ -257,7 +256,7 @@ impl Document {
                         return Err(VariableError::Missing { name: name.clone() });
                     }
                     for at in all {
-                        patches.entry(at).or_default().insert(key.clone(), None);
+                        patches.entry(at).or_default().insert(key.clone().into(), None);
                     }
                 }
             }
@@ -431,7 +430,7 @@ impl Document {
         }
         let base = self.variables();
         let existing = self.mode_rule(mode);
-        let mut declarations: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let mut declarations: crate::PropsPatch = crate::PropsPatch::new();
         for (name, value) in changes {
             if !valid_name(name) {
                 return Err(VariableError::BadName { name: name.clone() });
@@ -441,7 +440,7 @@ impl Document {
                 Some(_) if !base.contains_key(name) => return Err(VariableError::Missing { name: name.clone() }),
                 None if !self.mode_variables(mode).contains_key(name) => return Err(VariableError::Missing { name: name.clone() }),
                 v => {
-                    declarations.insert(format!("--{name}"), v.as_ref().map(|v| v.trim().to_owned()));
+                    declarations.insert(format!("--{name}").into(), v.as_ref().map(|v| v.trim().to_owned()));
                 }
             }
         }

@@ -25,9 +25,55 @@ impl Geometry {
     pub fn rect(&self, id: &str) -> Option<[f32; 4]> {
         self.rects.get(id).copied()
     }
+
+    /// A geometry hit already knows which Page 1 roots can be styled
+    /// independently. A small read need not sort, copy and walk every
+    /// other frame again. Keep the whole scope if any root is uncertain.
+    pub fn inspect(
+        &self, doc: &Document, page: &PageId, ids: &HashSet<NodeId>,
+    ) -> HashMap<NodeId, sheet_css::cascade::Inspection> {
+        let env = sheet_css::Env { viewport: sheet_render::page_box(doc, page) };
+        if page.is_none() && !self.independent.is_empty() {
+            let roots: Option<HashSet<&str>> = ids.iter()
+                .map(|id| doc.top_of(id).filter(|root| self.independent.contains(*root)))
+                .collect();
+            if let Some(roots) = roots {
+                let roots: Vec<_> = roots.into_iter().map(str::to_owned).collect();
+                return sheet_css::StyledTree::inspect_roots(
+                    doc, &roots, env, ids, &self.sizes, Default::default(), None,
+                );
+            }
+        }
+        sheet_css::StyledTree::inspect(doc, page, env, ids, &self.sizes, Default::default())
+    }
 }
 
-type Slot = Arc<OnceLock<(Arc<Geometry>, bool)>>;
+#[derive(Default)]
+struct PageSlot {
+    full: OnceLock<(Arc<Geometry>, bool)>,
+    floating: OnceLock<bool>,
+}
+
+type Slot = Arc<PageSlot>;
+
+/// A cold, sparse style request need not build every frame just to prove
+/// the page box has no in-flow children. Prove that from inline declarations
+/// only. Rules, templates, flattened display contents and ambiguous roots
+/// all use the full cascade. Never reuse this proof across revisions.
+fn floating_page(doc: &Document) -> bool {
+    if !doc.stylesheets.is_empty() || !doc.components.is_empty() || !doc.instances.is_empty() {
+        return false;
+    }
+    let mut roots: HashSet<_> = doc.nodes.iter().filter(|(_, n)| n.parent_id().is_none()).map(|(id, _)| id).collect();
+    roots.len() == doc.roots.len() && doc.roots.iter().all(|id| {
+        if !roots.remove(id) { return false; }
+        let Some(e) = doc.element(id) else { return false };
+        e.id == *id && e.namespace == sheet_model::Namespace::Html
+            && e.styles.get("position").is_some_and(|p| matches!(p.trim(), "absolute" | "fixed"))
+            && e.styles.get("display").is_none_or(|d| matches!(d.trim(), "block" | "flex" | "grid" | "none"))
+            && e.styles.keys().all(|key| key.as_str() != "all" && !key.bytes().any(|b| b.is_ascii_uppercase()))
+    })
+}
 
 struct Previous {
     root: NodeId,
@@ -76,7 +122,7 @@ impl PageCache {
         else {
             return;
         };
-        let Some((geometry, true)) = recent[i].slot.get() else {
+        let Some((geometry, true)) = recent[i].slot.full.get() else {
             return;
         };
         if geometry.independent.is_empty()
@@ -181,6 +227,38 @@ impl<'d> Boxes<'d> {
         self.page(&sheet_render::page_of(self.doc, id)).rect(id)
     }
 
+    /// Only getComputedStyles uses this short-lived subset. Other tools
+    /// can still populate or reuse a complete page on the same cache entry.
+    pub fn style_boxes(&mut self, page: &PageId, ids: &HashSet<NodeId>) -> Arc<Geometry> {
+        if page.is_none() && self.doc.roots.len() >= 128 && ids.len() * 8 < self.doc.roots.len()
+            && let Some(part) = self.floating_boxes(ids)
+        {
+            return part;
+        }
+        self.page(page).clone()
+    }
+
+    fn floating_boxes(&self, ids: &HashSet<NodeId>) -> Option<Arc<Geometry>> {
+        let slot = self.cache.slot(self.doc, &None, self.db.asset_stamp().ok()?);
+        if slot.full.get().is_some() || !*slot.floating.get_or_init(|| floating_page(self.doc)) { return None; }
+        let independent: HashSet<NodeId> = ids.iter().map(|id| self.doc.top_of(id).map(str::to_owned)).collect::<Option<_>>()?;
+        let roots: Vec<_> = independent.iter().cloned().collect();
+        let images = design_images(self.db, self.doc);
+        let (styled, layout) = sheet_render::lay_out_roots(self.doc, &roots, sheet_render::page_box(self.doc, &None), &images);
+        if !roots.iter().all(|id| styled.by_id.get(id).is_some_and(|&i| sheet_render::anchored_root(&styled.nodes[i].style))) {
+            return None;
+        }
+        let rects = ids.iter().filter_map(|id| {
+            let i = *layout.by_node.get(id)?;
+            Some((id.clone(), layout.boxes[i].rect.map(f32::round)))
+        }).collect();
+        Some(Arc::new(Geometry {
+            #[cfg(test)]
+            patched: false,
+            independent, rects, flows: HashMap::new(), sizes: sheet_render::container_sizes(&styled, &layout),
+        }))
+    }
+
     pub fn page(&mut self, page: &PageId) -> &Arc<Geometry> {
         let Self {
             doc,
@@ -192,7 +270,7 @@ impl<'d> Boxes<'d> {
         pages.entry(page.clone()).or_insert_with(|| {
             let stamp = db.asset_stamp().ok();
             let cell = stamp.map_or_else(Slot::default, |s| cache.slot(doc, page, s));
-            let (geometry, reusable) = cell.get_or_init(|| {
+            let (geometry, reusable) = cell.full.get_or_init(|| {
                 if images.as_ref().is_some_and(|(s, _)| *s != stamp) {
                     *images = None;
                 }
@@ -293,6 +371,9 @@ impl<'d> Boxes<'d> {
                     } else { continue };
                     geometry.flows.insert(id.to_owned(), flow);
                 }
+                // Simple boards can share their box and style indices.
+                // Release the other owner before moving out the keys.
+                drop(styled);
                 let ids = Arc::unwrap_or_clone(layout.by_node);
                 geometry.rects.extend(
                     ids.into_iter()

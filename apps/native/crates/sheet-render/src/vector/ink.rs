@@ -28,11 +28,6 @@ pub(super) fn clips(s: &ComputedStyle) -> bool {
     s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible
 }
 
-/// Whether a box is drawn at all.
-pub(super) fn shows(s: &ComputedStyle) -> bool {
-    s.visible && s.opacity > 0.001
-}
-
 pub(super) fn sides(s: &ComputedStyle) -> [Border; 4] {
     [s.border.top, s.border.right, s.border.bottom, s.border.left]
 }
@@ -249,7 +244,9 @@ impl<'a> Ink<'a> {
     /// past an edge. `None` when nothing of it shows.
     pub fn region(&self, i: usize) -> Option<Bounds> {
         let around: Vec<usize> = self.around(i).collect();
-        if around.iter().chain([&i]).filter_map(|&at| self.style(at)).any(|s| !shows(s)) {
+        if !crate::paint::visible_subtree(&self.scene.styled, &self.scene.layout, i)
+            || around.iter().filter_map(|&at| self.style(at)).any(|s| s.opacity <= 0.001)
+        {
             return None;
         }
         let place = |m: Affine, at: usize| self.style(at).map_or(m, |s| m.after(Affine::of(self.scene.layout.boxes[at].rect, s)));
@@ -278,7 +275,7 @@ impl<'a> Ink<'a> {
     /// Everything box `i` draws, seen through `m`.
     pub fn drawn(&self, i: usize, m: Affine) -> Option<Bounds> {
         let Some(s) = self.style(i) else { return self.inside(i, m) };
-        if !shows(s) {
+        if s.opacity <= 0.001 {
             return None;
         }
         let m = m.after(Affine::of(self.scene.layout.boxes[i].rect, s));
@@ -320,6 +317,10 @@ impl<'a> Ink<'a> {
             return self.text(run, b.rect, &node.style, m);
         }
         let Some(s) = self.style(i) else { return children() };
+        let cut = |ink: Bounds| if clips(s) { ink.within(Bounds::of(padding_box(b.rect, s), m)?) } else { Some(ink) };
+        if !s.visible {
+            return children().and_then(cut);
+        }
         let fx = s.effects.as_deref();
         let painted = own_fill(s, b.padding).is_some() || has_layers(s, b.padding)
             || sides(s).iter().any(|side| side.used_width() > 0.0 && side.color.is_visible())
@@ -346,8 +347,7 @@ impl<'a> Ink<'a> {
             Content::Box | Content::Text(_) => None,
         };
         let content = union(union(own, children()), Bounds::of(b.rect, m).filter(|_| media));
-        let content = if clips(s) { content.and_then(|content| content.within(Bounds::of(padding_box(b.rect, s), m)?)) } else { content };
-        union(all, content)
+        union(all, content.and_then(cut))
     }
 
     fn text(&self, run: &sheet_layout::TextRun, rect: [f32; 4], s: &ComputedStyle, m: Affine) -> Option<Bounds> {

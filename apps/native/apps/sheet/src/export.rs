@@ -127,6 +127,11 @@ pub struct Jobs {
 }
 
 impl Editor {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_pending_export(&self) -> bool {
+        !self.exports.pending.is_empty()
+    }
+
     pub fn export_notice(&mut self, message: Option<Message>, notes: Notes) {
         let svg = notes.svg;
         let lines = notes.messages();

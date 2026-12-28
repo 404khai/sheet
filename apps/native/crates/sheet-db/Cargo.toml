@@ -20,3 +20,7 @@ web-time = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sheet-appkit = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "event"] }
+linux-raw-sys = "0.12"

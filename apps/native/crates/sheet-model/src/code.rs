@@ -124,7 +124,7 @@ pub(crate) fn jsx_attr(name: &str, svg: bool) -> String {
     }
 }
 
-pub(crate) fn style_object<K: AsRef<str>>(styles: &BTreeMap<K, String>) -> String {
+pub(crate) fn style_object(styles: &crate::Props) -> String {
     let pairs: Vec<String> = styles
         .iter()
         .map(|(k, v)| {
@@ -227,7 +227,7 @@ impl<'d> Writer<'d> {
                 parts.push(format!("{}={{{expr}}}", jsx_attr(k, svg)));
             }
         }
-        let styling = if self.patched.contains(&e.id) { Styling::Inline } else { self.styling };
+        let styling = if self.patched.contains(&e.id) || crate::tailwind::ambiguous(&e.styles) { Styling::Inline } else { self.styling };
         let style = match styling {
             Styling::Tailwind if !e.styles.is_empty() => {
                 let tw = crate::tailwind::classes(&e.styles);

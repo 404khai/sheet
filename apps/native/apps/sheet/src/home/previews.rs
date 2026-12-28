@@ -61,12 +61,14 @@ fn read_kept(db: &Db, dir: &Path, jobs: Vec<Job>) -> (Vec<Finished>, Vec<Job>) {
         if !current && job.shown { return None; }
         Some((current, read_thumb(path)?))
     });
-    let (mut finished, mut left) = (Vec::new(), Vec::new());
+    let (mut finished, mut left, mut previous) = (Vec::new(), Vec::new(), None);
     for (mut job, found) in jobs.into_iter().zip(found) {
         let current = matches!(found, Some((true, _)));
         if let Some((_, preview)) = found {
             job.shown = true;
-            finished.push(Finished { id: job.id.clone(), revision: job.revision, awaiting: None, stale: !current, preview: Some(preview) });
+            let mut preview = Some(preview);
+            share_cover(&mut previous, &mut preview);
+            finished.push(Finished { id: job.id.clone(), revision: job.revision, awaiting: None, stale: !current, preview });
         }
         if !current { left.push(job); }
     }
@@ -80,6 +82,24 @@ pub(crate) fn first_screen(db: &Db, dir: &Path) -> Vec<Finished> {
     let jobs = designs.into_iter().take(TILES)
         .map(|d| Job { id: d.id, revision: d.revision, resume: None, shown: false }).collect();
     read_kept(db, dir, jobs).0
+}
+
+/// Static covers from duplicated designs can use the same texture. Keep
+/// the comparison off the UI thread in live windows and retain at most one
+/// previous handle for the duration of a batch. No revision or loading
+/// state is shared. A replacement always arrives in a new Pixels handle.
+fn share_cover(previous: &mut Option<rune::Pixels>, preview: &mut Option<Preview>) {
+    let Some(Preview::Image(pixels)) = preview else { return };
+    if let Some(last) = previous.as_ref()
+        && last.gamut() == pixels.gamut()
+        && last.with_rgba(|w, h, bytes| {
+            pixels.with_rgba(|x, y, other| (x, y) == (w, h) && bytes == other)
+        }) == Some(Some(true))
+    {
+        *pixels = last.clone();
+    } else {
+        *previous = Some(pixels.clone());
+    }
 }
 
 impl Job {
@@ -197,11 +217,13 @@ impl Batch {
                         };
                         sheet_render::workers::background_thread();
                         let batch = images.thumbnail_batch();
+                        let mut previous = None;
                         for job in jobs {
                             if stop.load(Ordering::Acquire) {
                                 break;
                             }
-                            let result = job.draw(&db, &batch, dir.as_deref());
+                            let mut result = job.draw(&db, &batch, dir.as_deref());
+                            share_cover(&mut previous, &mut result.preview);
                             if stop.load(Ordering::Acquire) || send.send(Ok(result)).is_err() {
                                 break;
                             }
@@ -398,12 +420,36 @@ impl Home {
         }
         let start = Instant::now();
         let batch = self.images.thumbnail_batch();
+        let mut previous = None;
         for job in jobs {
-            self.install(job.draw(db, &batch, self.thumbs.as_deref()));
+            let mut result = job.draw(db, &batch, self.thumbs.as_deref());
+            share_cover(&mut previous, &mut result.preview);
+            self.install(result);
             if start.elapsed() >= budget {
                 break;
             }
         }
         true
     }
+}
+
+#[test]
+fn repeated_covers_share_only_matching_static_pixels() {
+    let mut previous = None;
+    let mut draw = |width, height, last| {
+        let mut bytes = vec![255; 8];
+        bytes[7] = last;
+        let mut preview = Some(Preview::Image(rune::Pixels::from_rgba(width, height, bytes)));
+        share_cover(&mut previous, &mut preview);
+        let Some(Preview::Image(pixels)) = preview else { panic!("image") };
+        pixels
+    };
+    let storage = |p: &rune::Pixels| p.with_rgba(|_, _, data| data.as_ptr()).expect("pixels");
+    let first = draw(2, 1, 200);
+    let same = draw(2, 1, 200);
+    let different_shape = draw(1, 2, 200);
+    let different_alpha = draw(1, 2, 201);
+    assert_eq!(storage(&first), storage(&same));
+    assert_ne!(storage(&same), storage(&different_shape));
+    assert_ne!(storage(&different_shape), storage(&different_alpha));
 }

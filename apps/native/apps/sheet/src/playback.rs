@@ -195,12 +195,11 @@ fn keyframes(doc: &Document, name: &str, viewport: (f32, f32)) -> BTreeMap<Strin
             }
             let easing = rule.declarations.get("animation-timing-function").map(|e| Easing::parse(e));
             // An important or invalid declaration doesn't count, so the one before it still does.
-            let mut declarations: Vec<_> = rule.declarations.iter().filter(|(k, _)| *k != "animation-timing-function").filter_map(|(k, v)| {
+            let declarations: Vec<_> = rule.declarations.iter().filter(|(k, _)| *k != "animation-timing-function").filter_map(|(k, v)| {
                 let (value, important) = crate::motion::priority(v);
                 let has_var = value.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"var("));
                 (!important && (has_var || !sheet_css::cascade::drops_declaration(k, value))).then_some((k, value))
             }).collect();
-            declarations.sort_by_key(|(k, _)| sheet_css::shorthand::declaration_order(k.as_str()));
             for offset in rule.selector.split(',').filter_map(offset) {
                 for &(k, value) in &declarations {
                     for (property, value) in sheet_css::shorthand::expand(k, value) {

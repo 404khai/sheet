@@ -716,12 +716,103 @@ fn tile_size(css: &str) -> crate::paint::TileSize {
     crate::paint::TileSize::parse(css, &UNITS).expect(css)
 }
 
+#[test]
+fn a_pseudo_element_in_a_selector_list_leaves_the_other_selectors_working() {
+    let applies = |selector: &str| style_of(&format!("<style>{selector} {{ box-sizing:border-box }}</style><nav class='card'></nav>")).box_sizing_border;
+    for selector in [
+        "*, *::before, *::after", "*, ::before, ::after", "*, :before, :AFTER", "::selection, .card",
+        "nav, input::placeholder, input::-webkit-search-cancel-button", ".card, ::-webkit-slider-thumb:hover",
+        ".card, x-tab::part(label active), ::slotted( img )", ".card, ::part(label):hover::before, ::before::marker",
+        ".card, ::cue, ::cue(b), ::highlight(found)", ".card, ::part(-label --1), ::highlight(-found)",
+        r".card, ::part(\31 ), ::part(a \31 b -\31), ::highlight(\61 bc)", ".card, ::part(a):disabled",
+        ".card, ::file-selector-button:not(:hover)",
+    ] {
+        assert!(applies(selector), "{selector}");
+    }
+    // A pseudo-element's own styles never reach the layer, and an invalid selector drops its list.
+    for selector in [
+        ".card::before", "::after", ".card, .card::sparkle", ".card, ::-moz-focus-inner", ".card, ::before .icon",
+        ".card, ::before.icon", ".card, .card::", ".card, .card:sparkle",
+        ".card, ::before::before", ".card, ::before::after", ".card, ::placeholder::before", ".card, ::part(a)::part(b)",
+        ".card, ::before:hover", ".card, ::part(a):first-child", ".card, ::part(a):not(.b)",
+        ".card, ::part", ".card, ::part()", ".card, ::part(1)", ".card, ::part(-)", ".card, ::part(-1)",
+        r".card, ::part(1\31)", ".card, ::part(a):disabled(x)", ".card, ::part(a):has(.b)", ".card, ::part(a):not(:has(.b))", ".card, .x:disabled(x)", ".card, .x:has",
+        ".card, ::before(x)", ".card, ::before()", ".card, ::slotted(a b)", ".card, ::slotted(a, b)",
+        ".card, ::highlight(-)", ".card, ::highlight(-1)", ".card, ::highlight(a b)", ".card, ::cue()", ".card, ::-webkit-thumb(x)",
+    ] {
+        assert!(!applies(selector), "{selector}");
+    }
+    // Too deep for any real selector, and enough to run out of stack.
+    for open in [":not(", "::slotted("] {
+        let selector = format!(".card, {}a{}", open.repeat(4096), ")".repeat(4096));
+        assert!(!applies(&selector), "{open}");
+    }
+    assert!(applies(&format!(".card{}.b{}", ":not(:not(".repeat(4) + ":not(", ")".repeat(9))));
+    // Exports read "not fully understood" as a reason to keep a rule and its images.
+    assert!(crate::selector::parse_list("*, *::before").is_none());
+    assert!(!crate::cascade::supports_matches("selector(::before)"));
+}
+
 fn style_of(html: &str) -> crate::style::ComputedStyle {
     let mut d = Document::empty("d", "D", 0.0);
     let import = d.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
     d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
     let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
     (*tree.nodes[tree.by_id[d.roots[0].as_str()]].style).clone()
+}
+
+#[test]
+fn placed_boxes_share_computed_values_but_keep_their_own_geometry_and_edits() {
+    use std::sync::Arc;
+    let doc = Document::empty("d", "Frames", 0.);
+    let html = "<style>main{position:absolute;background:var(--ink,red);padding:9px;border-radius:4px}</style>
+        <main style='left:12px;width:200px'><p>First</p></main>
+        <main style='left:48px;width:80px'><p>Second</p></main>
+        <main style='left:72px;width:80px;--ink:blue'></main>";
+    let ops = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("frames");
+    let doc = doc.apply(&sheet_model::Transaction::new("Frames", ops.operations)).expect("insert").document;
+    let tree = StyledTree::build(&doc, &doc.roots, Env { viewport: (800., 600.) });
+    let frames: Vec<_> = tree.nodes.iter().filter(|n| n.tag() == Some("main")).map(|n| &n.style).collect();
+    assert_eq!(frames.len(), 3);
+    assert_ne!(frames[0].inset, frames[1].inset);
+    assert_ne!(frames[0].width, frames[1].width);
+    assert!(Arc::ptr_eq(&frames[0].properties, &frames[1].properties));
+    assert!(!Arc::ptr_eq(&frames[1].properties, &frames[2].properties));
+    assert_eq!(frames[2].background_color.to_hex(), "#0000ff");
+    let mut copy = (**frames[1]).clone();
+    copy.padding.left = Length::px(30.);
+    assert_eq!(frames[0].padding.left, Length::px(9.));
+    assert_eq!(frames[1].padding.left, Length::px(9.));
+    assert_eq!(copy.padding.left, Length::px(30.));
+}
+
+#[test]
+fn escapes_and_spaces_in_a_selector_mean_what_they_do_in_a_browser() {
+    let applies = |selector: &str, html: &str| {
+        let mut d = Document::empty("d", "D", 0.0);
+        let html = format!("<style>{selector} {{ box-sizing:border-box }}</style>{html}");
+        let import = d.import_html(&html, sheet_model::html::Target::Append { parent: None }).unwrap();
+        d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+        let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+        tree.nodes.iter().any(|n| n.tag() == Some("nav") && n.style.box_sizing_border)
+    };
+    for (selector, html) in [
+        (r".\32xl\:flex", "<nav class='2xl:flex'></nav>"), (r".w-1\/2", "<nav class='w-1/2'></nav>"),
+        (r".p-\[calc\(1px\)\]", "<nav class='p-[calc(1px)]'></nav>"), (r".\31 0", "<nav class='10'></nav>"),
+        (r".c\000061rd", "<nav class='card'></nav>"), (r".caf\E9", "<nav class='café'></nav>"), (r"#\31 a", "<nav id='1a'></nav>"),
+        (r"nav:not(.\))", "<nav></nav>"), (r"nav:not(.\()", "<nav></nav>"),
+        (r".\31  nav", "<div class='1'><nav></nav></div>"), (".a \n\t  nav", "<div class='a'><nav></nav></div>"),
+        ("nav[title='a  b']", "<nav title='a  b'></nav>"),
+    ] {
+        assert!(applies(selector, html), "{selector}");
+    }
+    assert!(!applies("nav[title='a b']", "<nav title='a  b'></nav>"));
+    assert!(!applies(r".\31 nav", "<div class='1'><nav></nav></div>"), "one space only ends the escape");
+    // A line ending of two characters is one space, and a no-break space is part of a name.
+    assert!(applies(".c\\61\r\nrd", "<nav class='card'></nav>"));
+    assert!(applies(".a\u{a0}b", "<nav class='a\u{a0}b'></nav>") && applies(".\\31\u{a0}b", "<nav class='1\u{a0}b'></nav>"));
+    assert!(!applies("nav\\ ", "<nav></nav>"), "a name cut short must not match everything");
+    assert!(!applies("nav[title='a\nb']", "<nav title='a\nb'></nav>"), "a line break ends a quoted value early");
 }
 
 #[test]
@@ -1137,16 +1228,16 @@ fn background_shorthand_inherits_its_size_and_drops_invalid_values() {
 #[test]
 fn corners_keep_both_radii_through_shorthands_and_longhands() {
     let px = Length::px;
-    let ellipses = style_of(r#"<div style="border-radius:10px 20% 30px / 5px 15px"></div>"#).radius;
+    let ellipses = style_of(r#"<div style="border-radius:10px 20% 30px / 5px 15px"></div>"#).radius.clone();
     assert_eq!(ellipses, [[px(10.0), px(5.0)], [Length::pct(20.0), px(15.0)], [px(30.0), px(5.0)], [Length::pct(20.0), px(15.0)]]);
-    let four = style_of(r#"<div style="border-radius:1px 2px 3px 4px/5px 6px 7px 8px"></div>"#).radius;
+    let four = style_of(r#"<div style="border-radius:1px 2px 3px 4px/5px 6px 7px 8px"></div>"#).radius.clone();
     assert_eq!(four, [[px(1.0), px(5.0)], [px(2.0), px(6.0)], [px(3.0), px(7.0)], [px(4.0), px(8.0)]]);
 
     // One radius is a round corner, and what CSS can't read leaves the corner as it was.
     let mixed = style_of(
         r#"<div style="border-radius:9px;border-top-left-radius:50% 25%;border-top-right-radius:4px;border-bottom-right-radius:-3px;border-bottom-left-radius:1px 2px 3px"></div>"#,
     )
-    .radius;
+    .radius.clone();
     assert_eq!(mixed, [[Length::pct(50.0), Length::pct(25.0)], [px(4.0), px(4.0)], [px(9.0), px(9.0)], [px(9.0), px(9.0)]]);
 
     for (value, longhands) in [
@@ -1325,7 +1416,7 @@ fn each_background_layer_has_its_own_clip_and_text_is_one() {
 #[test]
 fn pictures_and_backgrounds_know_the_box_they_are_placed_in() {
     use crate::paint::BoxArea::{Border, Content, Padding};
-    let position = |css: &str| style_of(&format!(r#"<div style="{css}"></div>"#)).object_position;
+    let position = |css: &str| style_of(&format!(r#"<div style="{css}"></div>"#)).object_position.clone();
     let (px, pct) = (Length::px, Length::pct);
     for (css, want) in [
         ("", [pct(50.0), pct(50.0)]), ("object-position:left", [pct(0.0), pct(50.0)]), ("object-position:bottom", [pct(50.0), pct(100.0)]),
@@ -1339,7 +1430,7 @@ fn pictures_and_backgrounds_know_the_box_they_are_placed_in() {
 
     let boxes = |css: &str| {
         let style = style_of(&format!(r#"<div style="{css}"></div>"#));
-        let fx = style.effects.unwrap_or_default();
+        let fx = style.effects.clone().unwrap_or_default();
         ([fx.background_origin_for(0), fx.background_origin_for(1)], [fx.background_clip_for(0), fx.background_clip_for(1)].map(ends_at), ends_at(fx.color_clip()))
     };
     let two = "background-image:linear-gradient(red,red),linear-gradient(blue,blue)";
@@ -1413,7 +1504,7 @@ fn prefixed_longhands_and_their_shorthand_reset_each_other() {
 #[test]
 fn a_background_color_is_clipped_like_the_lowest_declared_layer() {
     use crate::paint::BoxArea::{Border, Content, Padding};
-    let clip = |css: &str| style_of(&format!(r#"<div style="background-color:red;{css}"></div>"#)).effects.map(|fx| ends_at(fx.color_clip()));
+    let clip = |css: &str| style_of(&format!(r#"<div style="background-color:red;{css}"></div>"#)).effects.as_deref().map(|fx| ends_at(fx.color_clip()));
     let image = "linear-gradient(red,blue)";
     for (images, clips, want) in [
         // Only as many clips count as there are layers, painted or not.
@@ -1659,7 +1750,7 @@ fn shorthands_and_positions_take_math_like_their_longhands() {
     let layered = fx("background:linear-gradient(red, blue) right min(10%, 20px) top 0 / min(100%, 40px) 20px no-repeat");
     let effects = layered.effects.as_deref().expect("effects");
     assert_eq!(effects.background_size, [tile_size("min(100%, 40px) 20px")]);
-    let object = fx("object-position:right min(10%, 20px) bottom max(10%, 20px)").object_position;
+    let object = fx("object-position:right min(10%, 20px) bottom max(10%, 20px)").object_position.clone();
     // Of the room left over: as far from the far edge as it says.
     assert_eq!(object.each_ref().map(|at| at.resolve(100.0)), [Some(90.0), Some(80.0)]);
     assert_eq!(object.each_ref().map(|at| at.resolve(1000.0)), [Some(980.0), Some(900.0)]);
@@ -1687,7 +1778,7 @@ fn gradients_count_ems_and_the_viewport_of_the_element_they_are_on() {
 #[test]
 fn a_tile_is_as_big_as_its_element_and_window_say() {
     use crate::paint::TileSize;
-    let sizes = |css: &str| style_of(&format!(r#"<div style="font-size:24px;background-image:linear-gradient(red, blue);mask-image:linear-gradient(red, blue);{css}"></div>"#)).effects.map(|fx| (fx.background_size.clone(), fx.mask_size.clone())).expect("effects");
+    let sizes = |css: &str| style_of(&format!(r#"<div style="font-size:24px;background-image:linear-gradient(red, blue);mask-image:linear-gradient(red, blue);{css}"></div>"#)).effects.as_deref().map(|fx| (fx.background_size.clone(), fx.mask_size.clone())).expect("effects");
     let sides = |x: f32, y: f32| TileSize::Sides([Some(Length::px(x)), Some(Length::px(y))]);
     assert_eq!(sizes("background-size:2em 10vw;mask-size:1.5em 10vh").0, [sides(48.0, 80.0)]);
     assert_eq!(sizes("background-size:2em 10vw;mask-size:1.5em 10vh").1, [sides(36.0, 60.0)]);
@@ -1739,4 +1830,39 @@ fn malformed_and_overly_nested_math_expressions_are_rejected() {
     let extreme = style_of("<div style='width:calc(min(0.00000000000000000001px, 1%) * 1e20 * 1e20 / 1e20)'></div>");
     let resolved = extreme.width.resolve(100.0).expect("finite resolved length");
     assert!((resolved - 1.0).abs() < 1e-5, "expected ~1px, got {resolved}");
+}
+
+#[test]
+fn structural_selectors_are_static_and_nested_input_states_reach_play() {
+    let uses_input = |s| crate::selector::parse_element_list(s).expect("selectors")
+        .iter().any(crate::selector::Selector::uses_input);
+    for s in [":root", "article:nth-child(even)", "[title=':hover']", ":not(:empty)", ".row\\:active"] {
+        assert!(!uses_input(s), "{s}");
+    }
+    for s in ["a:hover", "main:active .text", ":where(:focus-within, .box)", "button:not(:is(:focus-visible))",
+        ":nth-child(2 of :hover, :focus)", "a, input:checked"] {
+        assert!(uses_input(s), "{s}");
+    }
+}
+
+#[test]
+fn sparse_inspection_keeps_the_scope_ancestors_siblings_and_empty_state() {
+    use std::collections::HashSet;
+    let doc = Document::empty("d", "Wide", 0.);
+    for sibling in [false, true] {
+        let css = if sibling { "i + section:last-child {width:27px}" } else { "section {width:27px}" };
+        let html = format!("<style>:root{{--accent:#354151}}main{{color:var(--accent)}}{css}section:empty{{width:1px}}</style>\
+            <main>{}<section><b></b></section></main>", "<i></i>".repeat(100));
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("html");
+        let doc = doc.apply(&sheet_model::Transaction::new("Wide", plan.operations)).expect("apply").document;
+        let target = doc.index().children(&plan.roots[0]).last().expect("last child").clone();
+        let inspect = |ids| StyledTree::inspect(&doc, &None, Env { viewport: (1000., 800.) }, &ids, &Default::default(), Default::default());
+        let sparse = inspect(HashSet::from([target.clone()]));
+        let full = inspect(doc.nodes.keys().cloned().collect());
+        assert_eq!(sparse[&target].declared["width"], "27px");
+        assert_eq!(sparse[&target].effective["color"], "#354151");
+        assert_eq!(sparse[&target].declared, full[&target].declared);
+        assert_eq!(sparse[&target].effective, full[&target].effective);
+        assert_eq!(sparse[&target].sources["color"].variables, full[&target].sources["color"].variables);
+    }
 }

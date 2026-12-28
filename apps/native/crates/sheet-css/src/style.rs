@@ -768,6 +768,22 @@ pub struct ComputedStyle {
     pub inset: Edges<Length>,
     pub width: Length,
     pub height: Length,
+    /// Frames often differ only in position and size. Keep those values
+    /// independent and copy the remaining properties on the first write.
+    pub properties: Arc<StyleProperties>,
+}
+
+impl std::ops::Deref for ComputedStyle {
+    type Target = StyleProperties;
+    fn deref(&self) -> &StyleProperties { &self.properties }
+}
+
+impl std::ops::DerefMut for ComputedStyle {
+    fn deref_mut(&mut self) -> &mut StyleProperties { Arc::make_mut(&mut self.properties) }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleProperties {
     pub min_width: Length,
     pub min_height: Length,
     pub max_width: Length,
@@ -855,6 +871,14 @@ impl ComputedStyle {
             inset: Edges { top: Length::Auto, right: Length::Auto, bottom: Length::Auto, left: Length::Auto },
             width: Length::Auto,
             height: Length::Auto,
+            properties: Arc::new(StyleProperties::initial()),
+        }
+    }
+}
+
+impl StyleProperties {
+    fn initial() -> Self {
+        Self {
             min_width: Length::Auto,
             min_height: Length::Auto,
             max_width: Length::Auto,
@@ -913,6 +937,9 @@ impl ComputedStyle {
             cursor_pointer: false,
         }
     }
+}
+
+impl ComputedStyle {
 
     #[inline]
     pub fn grid_mut(&mut self) -> &mut GridStyle {
@@ -1017,30 +1044,31 @@ impl ComputedStyle {
     pub fn inherit(&self) -> ComputedStyle {
         let mut s = ComputedStyle::root();
         s.display = Display::Inline;
-        s.color = self.color;
-        s.accent_color = self.accent_color;
         if let Some(fx) = self.effects.as_deref()
             && !fx.text_shadows.is_empty()
         {
             s.effects_mut().text_shadows = fx.text_shadows.clone();
         }
-        s.font_size = self.font_size;
-        s.font_weight = self.font_weight;
-        s.font_family = self.font_family.clone();
-        s.italic = self.italic;
-        s.line_height = self.line_height;
-        s.letter_spacing = self.letter_spacing;
-        s.numeric = self.numeric;
-        s.font_features = self.font_features.clone();
-        s.text = self.text.clone();
-        s.text_align = self.text_align;
-        s.direction = self.direction;
-        s.text_transform = self.text_transform;
-        s.white_space = self.white_space;
-        s.visible = self.visible;
-        s.cursor_pointer = self.cursor_pointer;
-        s.underline = self.underline;
-        s.line_through = self.line_through;
+        let values = Arc::make_mut(&mut s.properties);
+        values.color = self.color;
+        values.accent_color = self.accent_color;
+        values.font_size = self.font_size;
+        values.font_weight = self.font_weight;
+        values.font_family = self.font_family.clone();
+        values.italic = self.italic;
+        values.line_height = self.line_height;
+        values.letter_spacing = self.letter_spacing;
+        values.numeric = self.numeric;
+        values.font_features = self.font_features.clone();
+        values.text = self.text.clone();
+        values.text_align = self.text_align;
+        values.direction = self.direction;
+        values.text_transform = self.text_transform;
+        values.white_space = self.white_space;
+        values.visible = self.visible;
+        values.cursor_pointer = self.cursor_pointer;
+        values.underline = self.underline;
+        values.line_through = self.line_through;
         s
     }
 
@@ -1290,14 +1318,18 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
     }
     s.color = current;
     // Border colours start as currentColor.
-    for b in [&mut s.border.top, &mut s.border.right, &mut s.border.bottom, &mut s.border.left] {
+    let border = &mut s.border;
+    for b in [&mut border.top, &mut border.right, &mut border.bottom, &mut border.left] {
         b.color = current;
     }
     let color = |v: &str| parse_color(v).map(|c: ColorValue| c.resolve(current));
     // A color of its own, or `None` to follow the text's.
     let ink = |v: &str| parse_color(v).filter(|c| *c != ColorValue::Current).map(|c| c.resolve(current));
     let px = |v: &str| len(v).and_then(|l| l.fixed()).unwrap_or(0.0);
-    let fresh = s.clone();
+    // Only declarations that reset a previous alias need the initial
+    // values. Holding a second Arc during ordinary writes forces a copy.
+    let resets = |v: &str| v.eq_ignore_ascii_case("initial") || v.eq_ignore_ascii_case("unset") || v.eq_ignore_ascii_case("revert");
+    let fresh = declared.iter().any(|(_, v)| resets(v.trim())).then(|| s.clone());
     let mut outline_color = false;
     let mut inherited_outline = None;
     let mut prop_transform: Option<Vec<Transform>> = None;
@@ -1330,10 +1362,10 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             "accent-color" if lower_str == "initial" => s.accent_color = None,
             _ => {}
         }
-        if lower_str == "initial" || lower_str == "unset" || lower_str == "revert" {
+        if resets(lower_str) && let Some(fresh) = &fresh {
             // An earlier alias of the same side (`margin-left` before `margin-inline-start`)
             // may have set it: back to where this element started.
-            copy_box_property(&mut s, &fresh, name);
+            copy_box_property(&mut s, fresh, name);
             // Text decorations aren't inherited in CSS, so `unset` is their initial value too.
             let initial = lower_str == "initial" || name.starts_with("text-decoration-");
             copy_text_property(&mut s, fresh.text.as_deref().filter(|_| !initial), name);
@@ -1365,10 +1397,10 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             }
             "width" => s.width = len(v).unwrap_or(s.width),
             "height" => s.height = len(v).unwrap_or(s.height),
-            "min-width" => s.min_width = len(v).unwrap_or(s.min_width),
-            "min-height" => s.min_height = len(v).unwrap_or(s.min_height),
-            "max-width" => s.max_width = if lower == "none" { Length::Auto } else { len(v).unwrap_or(s.max_width) },
-            "max-height" => s.max_height = if lower == "none" { Length::Auto } else { len(v).unwrap_or(s.max_height) },
+            "min-width" => s.min_width = len(v).unwrap_or_else(|| s.min_width.clone()),
+            "min-height" => s.min_height = len(v).unwrap_or_else(|| s.min_height.clone()),
+            "max-width" => s.max_width = if lower == "none" { Length::Auto } else { len(v).unwrap_or_else(|| s.max_width.clone()) },
+            "max-height" => s.max_height = if lower == "none" { Length::Auto } else { len(v).unwrap_or_else(|| s.max_height.clone()) },
             "aspect-ratio" => {
                 let parts: Vec<&str> = v.split('/').map(str::trim).collect();
                 let num = |x: &str| x.split_whitespace().find_map(|w| w.parse::<f32>().ok());
@@ -1378,14 +1410,14 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     _ => None,
                 };
             }
-            "margin-top" => s.margin.top = len(v).unwrap_or(s.margin.top),
-            "margin-right" => s.margin.right = len(v).unwrap_or(s.margin.right),
-            "margin-bottom" => s.margin.bottom = len(v).unwrap_or(s.margin.bottom),
-            "margin-left" => s.margin.left = len(v).unwrap_or(s.margin.left),
-            "padding-top" => s.padding.top = len(v).unwrap_or(s.padding.top),
-            "padding-right" => s.padding.right = len(v).unwrap_or(s.padding.right),
-            "padding-bottom" => s.padding.bottom = len(v).unwrap_or(s.padding.bottom),
-            "padding-left" => s.padding.left = len(v).unwrap_or(s.padding.left),
+            "margin-top" => s.margin.top = len(v).unwrap_or_else(|| s.margin.top.clone()),
+            "margin-right" => s.margin.right = len(v).unwrap_or_else(|| s.margin.right.clone()),
+            "margin-bottom" => s.margin.bottom = len(v).unwrap_or_else(|| s.margin.bottom.clone()),
+            "margin-left" => s.margin.left = len(v).unwrap_or_else(|| s.margin.left.clone()),
+            "padding-top" => s.padding.top = len(v).unwrap_or_else(|| s.padding.top.clone()),
+            "padding-right" => s.padding.right = len(v).unwrap_or_else(|| s.padding.right.clone()),
+            "padding-bottom" => s.padding.bottom = len(v).unwrap_or_else(|| s.padding.bottom.clone()),
+            "padding-left" => s.padding.left = len(v).unwrap_or_else(|| s.padding.left.clone()),
             n if n.starts_with("border-") && (n.ends_with("-width") || n.ends_with("-style") || n.ends_with("-color")) && n.matches('-').count() == 2 => {
                 let side = &n[7..n.len() - 6];
                 let b = match side {
@@ -1435,15 +1467,15 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             }
             "flex-grow" => s.flex_grow = v.parse().unwrap_or(s.flex_grow),
             "flex-shrink" => s.flex_shrink = v.parse().unwrap_or(s.flex_shrink),
-            "flex-basis" => s.flex_basis = if lower == "content" { Length::Auto } else { len(v).unwrap_or(s.flex_basis) },
+            "flex-basis" => s.flex_basis = if lower == "content" { Length::Auto } else { len(v).unwrap_or_else(|| s.flex_basis.clone()) },
             "align-items" => s.align_items = align(v).unwrap_or(s.align_items),
             "align-self" => s.align_self = align(v).unwrap_or(s.align_self),
             "align-content" => s.align_content = align(v).unwrap_or(s.align_content),
             "justify-content" => s.justify_content = align(v).unwrap_or(s.justify_content),
             "justify-items" => s.justify_items = align(v).unwrap_or(s.justify_items),
             "justify-self" => s.justify_self = align(v).unwrap_or(s.justify_self),
-            "row-gap" => s.row_gap = if lower == "normal" { Length::ZERO } else { len(v).unwrap_or(s.row_gap) },
-            "column-gap" => s.column_gap = if lower == "normal" { Length::ZERO } else { len(v).unwrap_or(s.column_gap) },
+            "row-gap" => s.row_gap = if lower == "normal" { Length::ZERO } else { len(v).unwrap_or_else(|| s.row_gap.clone()) },
+            "column-gap" => s.column_gap = if lower == "normal" { Length::ZERO } else { len(v).unwrap_or_else(|| s.column_gap.clone()) },
             "order" => s.order = v.parse().unwrap_or(0),
             "unicode-bidi" => {
                 s.unicode_bidi = match lower.as_ref() {

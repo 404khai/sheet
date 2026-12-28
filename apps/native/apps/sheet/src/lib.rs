@@ -65,7 +65,7 @@ mod background;
 mod pairing;
 mod shortcuts;
 use shortcuts::Command;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod store_watch;
 #[cfg_attr(target_arch = "wasm32", path = "updates_web.rs")]
 mod updates;
@@ -125,9 +125,9 @@ pub struct App {
     store_poll_at: f64,
     refresh_pending: bool,
     agent_working: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     store_watch: Option<store_watch::StoreWatch>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     existing_readers: store_watch::ExistingReaders,
     last_db_stamp: Option<(u64, i64)>,
     external_edits: editor::ExternalEdits,
@@ -142,8 +142,8 @@ pub struct App {
     /// Rebuilds the menu bar in the current language.
     #[cfg(target_os = "macos")]
     pub refresh_menu_bar: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
-    /// Syncs project folders while the app runs.
-    _projects: Option<sheet_db::repository::projects::SyncWorker>,
+    /// With a reliable WAL watch the worker can sleep until a project opens.
+    project_sync: Option<sheet_db::repository::projects::SyncWorker>,
     last_press_haptic: Option<f64>,
     pan_key: Option<rune::PhysicalKeyCode>,
     zoom_key: Option<rune::PhysicalKeyCode>,
@@ -196,8 +196,13 @@ pub struct App {
     pub last_canvas_size: [f32; 2],
     /// Designs open in tabs but not on screen. `tab_order` holds the strip's order.
     pub background: Vec<Box<Editor>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    inactive: std::collections::HashMap<String, editor::inactive::Tab>,
     /// The open tabs' design ids, in the order the strip shows them.
     pub tab_order: Vec<String>,
+    /// Adding a tab preserves every existing key. Closing one can shift them.
+    #[cfg(not(target_os = "macos"))]
+    tab_prefix: u64,
     /// The ⌘K palette, while it is open.
     pub palette: Option<palette::Palette>,
     /// The welcome, while it is up (`onboarding.rs`).
@@ -227,7 +232,7 @@ struct Startup {
     prefs: settings::Prefs,
     /// Thumbnails for the first frame.
     kept: Vec<home::Kept>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     existing_readers: store_watch::ExistingReaders,
 }
 
@@ -246,7 +251,7 @@ impl Startup {
         let prefs = prefs_file.as_deref().map(settings::Prefs::load_at).unwrap_or_default();
         Self {
             path, prefs_file, prefs, kept: Vec::new(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             existing_readers: Default::default(),
         }
     }
@@ -302,7 +307,7 @@ impl App {
             Err(e) => home.error = Some(e.clone()),
         }
         let presence = sheet_server::Presence::default();
-        let projects = (!headless && db.is_ok()).then(|| sheet_db::repository::projects::SyncWorker::start(&path)).and_then(|started| {
+        let projects = (!headless && db.is_ok() && !home.projects.is_empty()).then(|| sheet_db::repository::projects::SyncWorker::start(&path)).and_then(|started| {
             started.inspect_err(|e| home.error = Some(format!("Project folders are not syncing ({e}). Reopen Sheet to try again."))).ok()
         });
         #[cfg(target_arch = "wasm32")]
@@ -325,9 +330,9 @@ impl App {
             store_poll_at: 0.0,
             refresh_pending: true,
             agent_working: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             store_watch: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             existing_readers: startup.existing_readers,
             last_db_stamp: None,
             external_edits: Default::default(),
@@ -340,7 +345,7 @@ impl App {
             save_dialog_open: false,
             #[cfg(target_os = "macos")]
             refresh_menu_bar: None,
-            _projects: projects,
+            project_sync: projects,
             last_press_haptic: None,
             pan_key: None,
             zoom_key: None,
@@ -374,7 +379,11 @@ impl App {
             view_theme: std::cell::Cell::new(Theme::dark()),
             last_canvas_size: [0.0, 0.0],
             background: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            inactive: Default::default(),
             tab_order: Vec::new(),
+            #[cfg(not(target_os = "macos"))]
+            tab_prefix: 0,
             palette: None,
             onboarding,
             git_tour,
@@ -516,6 +525,11 @@ impl App {
         }
         #[cfg(target_arch = "wasm32")]
         if !web::arrived(self, id) { return; }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(error) = self.restore_tab(id) {
+            self.show_error(format!("That design could not be opened ({error}). This one is unchanged."));
+            return;
+        }
         self.with_editor(|e, db| e.save_cameras(db));
         let App { db, background, images, player, last_db_stamp, .. } = self;
         let Ok(db) = db else { return };
@@ -525,7 +539,11 @@ impl App {
                 ed.reactivated();
                 // It missed agents' writes and its shaders while it was behind.
                 ed.observe_agents(&self.presence, sheet_db::now_ms());
-                ed.reload_external(db);
+                // A long-parked tab may no longer be in the shared cache.
+                // Its own snapshot is valid until either field changes.
+                if !db.design_version(id).is_ok_and(|(revision, name)| revision == ed.revision() && name == ed.doc.name) {
+                    ed.reload_external(db);
+                }
                 ed.load_canvas_guides(db);
                 // The player drew another screen meanwhile: hand it this one's plan again.
                 ed.sync_shaders();
@@ -595,6 +613,8 @@ impl App {
                 Screen::Editor(ed) => ed.status = Some(format!("That design could not be opened ({e}). This one is unchanged.")),
             },
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.trim_tabs();
         self.publish_play();
     }
 
@@ -619,6 +639,8 @@ impl App {
             ed.park();
             self.background.push(ed);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.trim_tabs();
         self.publish_play();
     }
 
@@ -633,9 +655,26 @@ impl App {
     }
 
     /// Closes design `id`'s tab, freeing its document, layout and history.
-    /// Closing the tab shows the next one, or the files.
+    /// Closing the tab shows the next one, or the files. Text still being typed is saved
+    /// first; if it can't be, the tab stays open and says why.
     pub fn close_tab(&mut self, id: &str) {
+        if self.figma_import.is_importing() || !self.save_typed_text(id) { return; }
         self.close_tab_inner(id, None);
+    }
+
+    /// Saves the text being typed in design `id`. False, showing the design with the
+    /// reason, when it could not be saved.
+    fn save_typed_text(&mut self, id: &str) -> bool {
+        let App { db: Ok(db), screen, background, .. } = self else { return true };
+        let shown = match screen { Screen::Editor(ed) => Some(ed), Screen::Home(_) => None };
+        let Some(ed) = shown.into_iter().chain(background).find(|ed| ed.design.id == id && ed.canvas_text.is_some()) else { return true };
+        ed.status = None;
+        ed.commit_canvas_text(db);
+        if ed.canvas_text.is_none() { return true; }
+        ed.status.get_or_insert_with(|| "Finish or discard the unsaved text edit before closing this tab.".into());
+        ed.status_seen = None;
+        if self.editor().is_none_or(|ed| ed.design.id != id) { self.open(id); }
+        false
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -648,11 +687,17 @@ impl App {
         self.menu = None;
         let Some(at) = self.tab_order.iter().position(|t| t == id) else { return };
         self.tab_order.remove(at);
+        #[cfg(not(target_os = "macos"))]
+        { self.tab_prefix = self.tab_prefix.wrapping_add(1); }
         let mut closed = if self.editor().is_some_and(|e| e.design.id == id) {
             let next = self.tab_order.get(at).or_else(|| self.tab_order.last()).cloned();
             let current = match next {
                 Some(n) => {
                     self.open(&n);
+                    if self.editor().is_some_and(|e| e.design.id == id) {
+                        self.tab_order.insert(at, id.to_owned());
+                        return;
+                    }
                     self.background.iter().position(|e| e.design.id == id).map(|k| self.background.remove(k))
                 }
                 None => {
@@ -674,9 +719,11 @@ impl App {
         if self.tab_order.is_empty() && matches!(self.screen, Screen::Home(_)) {
             self.images.release_originals();
         }
-        if let (Some(ed), Ok(db)) = (closed, &self.db)
-            && ed.created_here
-            && ed.design.revision == 0
+        let untouched = closed.is_some_and(|ed| ed.created_here && ed.design.revision == 0);
+        #[cfg(not(target_arch = "wasm32"))]
+        let untouched = self.inactive.remove(id).is_some_and(|tab| tab.created_here && tab.design.revision == 0) || untouched;
+        if let Ok(db) = &self.db
+            && untouched
             // A confirmed delete owns its entire transaction, including for a blank tab.
             && !matches!(&self.screen, Screen::Home(h) if h.confirm_delete.as_ref().is_some_and(|c| c.id == id))
         {
@@ -805,9 +852,9 @@ impl App {
 /// new, renamed and removed designs.
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     use std::time::Duration;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let event = s.store_watch.as_ref().and_then(store_watch::StoreWatch::changed);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let event: Option<bool> = None;
     if event.is_none() && !s.headless && s.db.is_ok() {
         // A gesture can poll once per input frame. Keep one fallback check
@@ -893,6 +940,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     };
     let mut refresh_ok = true;
     if pending_stamp.is_some() {
+        #[cfg(not(target_arch = "wasm32"))]
+        { refresh_ok &= editor::inactive::refresh(&mut s.inactive, db, now, &mut changed); }
         for ed in background.iter_mut() {
             refresh_ok &= ed.refresh_name(db, &mut changed);
             if let Err(error) = ed.refresh_tab_activity(db, now) {
@@ -933,7 +982,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 tx.wake_after(Duration::from_millis(100));
             }
             e.lay_out_pages_ahead(clock, s.save_wake.as_ref(), tx);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             s.existing_readers.poll(db, clock, tx);
             // Agent comments and asset uploads can change without a canvas edit.
             if pending_stamp.is_some() {
@@ -991,6 +1040,30 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     if let Some(stamp) = pending_stamp {
+        // A newly linked folder changes the same database stamp as a design
+        // edit. Keep the periodic worker on platforms without a WAL watch.
+        if !LINKED && !s.headless && let Some(path) = db.database_path() {
+            let needed = if event.is_none() { Ok(true) } else { db.projects().map(|p| !p.is_empty()) };
+            match needed {
+                Ok(false) => s.project_sync = None,
+                Ok(true) if s.project_sync.is_none() => {
+                    match sheet_db::repository::projects::SyncWorker::start(path) {
+                        Ok(worker) => s.project_sync = Some(worker),
+                        Err(error) => {
+                            let message = format!("Project folders are not syncing ({error}). Reopen Sheet to try again.");
+                            match screen {
+                                Screen::Home(h) => h.error = Some(message),
+                                Screen::Editor(ed) => ed.status = Some(message),
+                            }
+                            changed = true;
+                            refresh_ok &= !error.is_busy();
+                        }
+                    }
+                }
+                Ok(true) => {}
+                Err(_) => refresh_ok = false,
+            }
+        }
         if refresh_ok && stamp.1 != 0 {
             *last_db_stamp = Some(stamp);
         } else {
@@ -1001,9 +1074,13 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     // Include writes that finished between two display frames. Schedule the
     // next working mark only while a visible tab can show one.
+    #[cfg(not(target_arch = "wasm32"))]
+    s.trim_tabs();
     let dithering = presence.any_matching(&s.tab_order, now, |a| agent_motion::dither::working(a, now))
         || s.editor().is_some_and(|ed| ed.recent_tab_activity(now))
         || s.background.iter().any(|ed| ed.recent_tab_activity(now));
+    #[cfg(not(target_arch = "wasm32"))]
+    let dithering = dithering || s.inactive.values().any(|tab| tab.active(now));
     changed |= std::mem::replace(&mut s.agent_working, dithering) != dithering;
     if dithering && !navigating {
         tx.wake_after(Duration::from_millis(agent_motion::dither::STEP_MS));
@@ -1127,7 +1204,7 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.new_branch.is_some() || s.kits.dialog_open() || s.figma_import.link_dialog.is_some() || s.figma_import.review.as_ref().is_some_and(relink::Dialog::visible)
-        || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some() || e.svg_draft.is_some() || e.frame_picker.is_some())
+        || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some() || e.asset_deletion.is_some() || e.svg_draft.is_some() || e.frame_picker.is_some())
     {
         return false;
     }
@@ -1207,6 +1284,13 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(ed) = s.editor_mut() && ed.reset_preview.is_some() {
         if ev.key == Key::Escape {
             ed.reset_preview = None;
+            return true;
+        }
+        return false;
+    }
+    if let Some(ed) = s.editor_mut() && ed.asset_deletion.is_some() {
+        if ev.key == Key::Escape {
+            ed.asset_deletion = None;
             return true;
         }
         return false;
@@ -1291,7 +1375,9 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let focused = s.editor().and_then(|e| e.prototype.as_ref()).is_some_and(|p| p.focused.is_some());
         let workspace = matches!(command, Some(Command::Search | Command::Close | Command::Save | Command::New
             | Command::Home | Command::ZoomIn | Command::ZoomOut | Command::Fit | Command::ActualSize
-            | Command::ZoomSelection | Command::ToggleUi | Command::ToggleLayers | Command::ToggleInspector));
+            | Command::ZoomSelection | Command::ToggleUi | Command::ToggleLayers | Command::ToggleInspector
+            | Command::NextFrame | Command::PrevFrame | Command::NextTab | Command::PreviousTab))
+            || command.is_some_and(|c| Command::TABS.contains(&c));
         let tool = !focused && matches!(command, Some(Command::Select | Command::Hand | Command::Rectangle
             | Command::Text | Command::Pen | Command::Comment | Command::Frame | Command::Pan | Command::Zoom));
         if !tool && !(workspace && (!focused || shortcuts::field_chord(ev))) {
@@ -1764,9 +1850,9 @@ pub fn main() {
         let mut state = App::from_startup(opened, rune::is_headless(), images);
         if !state.headless {
             state.updates = updates::Updates::start(state.prefs.automatic_updates, handle.clone());
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
-                if let Ok(db) = &state.db && Db::editor_session_start().is_some() {
+                if let Ok(db) = &state.db && store_watch::supported(db) {
                     let store = handle.clone();
                     match store_watch::StoreWatch::start(db, move || store.wake()) {
                         Ok(watch) => state.store_watch = Some(watch),
@@ -1837,6 +1923,15 @@ fn save_cameras_on_quit(app: &mut App, _: &mut Tx) {
 fn save_on_quit(app: &mut App) {
     let App { db, screen, background, .. } = app;
     let Ok(db) = db else { return };
+    let shown = match screen { Screen::Editor(ed) => Some(ed), Screen::Home(_) => None };
+    for ed in shown.into_iter().chain(background.iter_mut()) {
+        // An input method may still be composing. Keep what it shows, as a field losing its window does.
+        if let Some(ct) = &mut ed.canvas_text && ct.edit.finish_composition() { ct.update_runs(); }
+        ed.commit_canvas_text(db);
+        if ed.canvas_text.is_some() {
+            eprintln!("sheet: could not save the text being typed in “{}” on quit ({}).", ed.design.name, ed.status.as_deref().unwrap_or("the design did not accept it"));
+        }
+    }
     if let Err(e) = db.clear_editor_focus() {
         eprintln!("sheet: could not clear editor selection on quit ({e}). It will expire automatically.");
     }

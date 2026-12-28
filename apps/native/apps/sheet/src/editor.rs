@@ -8,6 +8,8 @@ mod saves;
 mod media;
 mod moves;
 mod navigation;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod inactive;
 mod selection_styles;
 mod text_range;
 #[cfg(test)]
@@ -37,8 +39,8 @@ use sheet_model::{ApplyError, Document, Node, NodeId, Operation, PageId, Transac
 
 use sheet_render::lay_out;
 
-fn style_operation(doc: &Document, id: &str, styles: BTreeMap<String, Option<String>>) -> Option<Operation> {
-    layer_style_operation(bound_instance(doc, id), id, styles)
+fn style_operation(doc: &Document, id: &str, styles: impl Into<sheet_model::PropsPatch>) -> Option<Operation> {
+    layer_style_operation(bound_instance(doc, id), id, styles.into())
 }
 
 fn bound_instance<'a>(doc: &'a Document, id: &str) -> Option<&'a sheet_model::Instance> {
@@ -153,7 +155,7 @@ const PAGE_CACHE_BYTES: usize = 256 * 1024 * 1024;
 const PAGES_CACHED: usize = 64;
 
 fn layout_bytes(styled: &StyledTree, layout: &Layout) -> usize {
-    let node = size_of::<sheet_css::Styled>() + size_of::<sheet_css::ComputedStyle>();
+    let node = size_of::<sheet_css::Styled>() + size_of::<sheet_css::ComputedStyle>() + size_of::<sheet_css::style::StyleProperties>();
     let entry = size_of::<usize>() + size_of::<(NodeId, usize)>();
     styled.nodes.len() * (node + entry) + layout.boxes.len() * (size_of::<sheet_layout::LaidBox>() + entry)
 }
@@ -380,6 +382,8 @@ pub struct Editor {
     /// A prop value or a new variant being typed in the instance inspector.
     pub prop_edit: Option<crate::component_props::PropEdit>,
     pub reset_preview: Option<crate::component_props::ResetPreview>,
+    /// The image the delete confirmation is about.
+    pub asset_deletion: Option<AssetDeletion>,
     pub editing_shared_props: bool,
     pub component_drag: Option<(String, [f32; 2])>,
     /// A library component being dragged from the panel: its name and the page point under it.
@@ -472,7 +476,7 @@ struct Drawn<'a> {
 impl<'a> Drawn<'a> {
     /// A sized HTML `div` with no children.
     fn html(rect: [f32; 4], name: &'a str, extra: &'a [(&'a str, String)], label: &'a str) -> Drawn<'a> {
-        Drawn { rect, size: true, name, namespace: sheet_model::Namespace::Html, tag: "div", extra, attributes: BTreeMap::new(), children: Vec::new(), label }
+        Drawn { rect, size: true, name, namespace: sheet_model::Namespace::Html, tag: "div", extra, attributes: Default::default(), children: Vec::new(), label }
     }
 }
 
@@ -696,6 +700,20 @@ pub struct AssetItem {
     pub media_type: String,
 }
 
+/// An image to delete once confirmed, with the ID and name of each design that uses it.
+pub struct AssetDeletion {
+    pub id: String,
+    pub name: String,
+    pub designs: Vec<(String, String)>,
+    digest: Option<String>,
+}
+
+impl AssetDeletion {
+    fn read(db: &Db, id: &str, name: &str) -> Result<AssetDeletion, sheet_db::DbError> {
+        Ok(AssetDeletion { id: id.into(), name: name.into(), designs: db.asset_users(id)?, digest: db.asset_digest(id)? })
+    }
+}
+
 /// Where files were dropped, kept while a browser reads them.
 pub struct Landing {
     page: PageId,
@@ -785,8 +803,13 @@ impl Editor {
     }
 
     pub fn open_with_collapsed(design: DesignSummary, doc: impl Into<Arc<Document>>, player: sheet_shaders::Player, images: sheet_render::Images, collapsed: HashSet<NodeId>) -> Editor {
-        let doc = doc.into();
-        let page = None;
+        let mut ed = Self::open_page(design, doc.into(), player, images, collapsed, None);
+        ed.sync_shaders();
+        ed.live_canvas = ed.opens_live();
+        ed
+    }
+
+    fn open_page(design: DesignSummary, doc: Arc<Document>, player: sheet_shaders::Player, images: sheet_render::Images, collapsed: HashSet<NodeId>, page: PageId) -> Editor {
         // Read before laying out: an image finishing during layout still counts as news.
         let images_seen = images.generation();
         let external::PageLayout { styled, layout, lists, awaits: layout_awaits, .. } =
@@ -918,6 +941,7 @@ impl Editor {
             component_edit: None,
             prop_edit: None,
             reset_preview: None,
+            asset_deletion: None,
             editing_shared_props: false,
             component_drag: None,
             kit_drag: None,
@@ -959,10 +983,8 @@ impl Editor {
             rules: Vec::new(),
             created_here: false,
         };
-        ed.sync_shaders();
         ed.refresh_rows();
         ed.sync_stage_fields();
-        ed.live_canvas = ed.opens_live();
         ed
     }
 
@@ -1287,7 +1309,7 @@ impl Editor {
             return;
         }
         let attributes = BTreeMap::from([(export_presets::ATTRIBUTE.to_owned(), export_presets::serialize(presets))]);
-        let op = Operation::NodePatch { id, patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } };
+        let op = Operation::NodePatch { id, patch: NodePatch::Element { tag: None, attributes, styles: Default::default() } };
         self.transact(db, Transaction::new(label, vec![op]));
     }
 
@@ -1443,11 +1465,40 @@ impl Editor {
         self.refresh_assets(db);
     }
 
-    pub fn delete_asset(&mut self, db: &Db, id: &str) {
-        if let Err(e) = db.delete_asset(id) {
+    /// Asks before deleting an image for good, naming the designs that would lose it.
+    pub fn ask_delete_asset(&mut self, db: &Db, asset: &AssetItem) {
+        match AssetDeletion::read(db, &asset.id, &asset.name) {
+            Ok(deletion) => self.asset_deletion = Some(deletion),
+            Err(e) => self.status = Some(say(&e)),
+        }
+    }
+
+    /// Deletes the image the confirmation names, unless it or the designs using it changed since.
+    pub fn delete_asset(&mut self, db: &Db) {
+        let Some(asked) = self.asset_deletion.take() else { return };
+        let (mut replaced, mut changed) = (false, None);
+        let deleted = db.delete_asset_if(&asked.id, |db| {
+            let now = AssetDeletion::read(db, &asked.id, &asked.name)?;
+            replaced = now.digest.is_some() && now.digest != asked.digest;
+            changed = (now.designs != asked.designs).then_some(now);
+            Ok(!replaced && changed.is_none())
+        });
+        if replaced {
+            self.status = Some("This image was replaced while you were deciding, so it was not deleted.".into());
+            self.refresh_assets(db);
+            return;
+        }
+        if changed.is_some() {
+            self.asset_deletion = changed;
+            return;
+        }
+        if let Err(e) = deleted {
             self.status = Some(say(&e));
         }
-        self.images.forget(&format!("/api/asset/{id}"));
+        self.images.forget_asset(&asked.id);
+        // The canvas keeps what it has drawn, so draw every page again without the image.
+        self.page_layouts.clear();
+        self.keep_drafts(Self::relayout);
         self.refresh_assets(db);
     }
 
@@ -1514,7 +1565,7 @@ impl Editor {
     }
 
     fn asset_layer(&self, asset: &AssetItem, width: f32, height: f32, (parent, x, y): (PageId, f64, f64)) -> Node {
-        let attributes = BTreeMap::from([("src".into(), asset.src()), ("alt".into(), asset.name.clone())]);
+        let attributes = sheet_model::Props::from([("src".into(), asset.src()), ("alt".into(), asset.name.clone())]);
         let mut styles = sheet_model::Props::new();
         for (k, v) in [("position", "absolute".to_owned()), ("left", fmt_px(x as f32)), ("top", fmt_px(y as f32)), ("width", fmt_px(width)), ("height", fmt_px(height)), ("object-fit", "cover".to_owned())] {
             styles.insert(k.into(), v);
@@ -1589,14 +1640,23 @@ impl Editor {
         }
         self.images_seen = g;
         if self.layout_awaits || self.motion_frame.is_some() || self.prototype.is_some() {
-            self.clear_motion_frame();
-            self.layout_document();
+            self.keep_drafts(|ed| {
+                ed.clear_motion_frame();
+                ed.layout_document();
+            });
         } else if self.paint_awaits.replace(false) {
             self.canvas_gen += 1;
             self.frame_gens.clear();
         }
         self.sync_shaders();
         true
+    }
+
+    /// Runs a layout that only an image caused, keeping what is typed in the fields that save on Enter.
+    fn keep_drafts(&mut self, lay_out: impl FnOnce(&mut Self)) {
+        let (text, stage, alpha) = (self.text_edit.clone(), self.stage_edit.clone(), self.stage_alpha_edit.clone());
+        lay_out(self);
+        (self.text_edit, self.stage_edit, self.stage_alpha_edit) = (text, stage, alpha);
     }
 
     pub(crate) fn relayout(&mut self) {
@@ -2011,6 +2071,10 @@ impl Editor {
     /// Page-space edges with a quarter screen of overscan on each side.
     pub fn padded_view(&self) -> Option<[f32; 4]> {
         let [_, _, w, h] = self.viewport;
+        self.padded_view_in((w, h))
+    }
+
+    pub(crate) fn padded_view_in(&self, (w, h): (f32, f32)) -> Option<[f32; 4]> {
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
@@ -2190,7 +2254,8 @@ impl Editor {
 
     /// Every layer drawn at page point `p`, deepest first.
     pub fn hits_at(&self, p: [f32; 2]) -> Vec<NodeId> {
-        fn walk(l: &Layout, st: &StyledTree, i: usize, p: [f32; 2], out: &mut Vec<usize>) {
+        fn walk(ed: &Editor, i: usize, p: [f32; 2], out: &mut Vec<usize>) {
+            let (l, st) = (&ed.layout, &ed.styled);
             let b = &l.boxes[i];
             let [bx0, by0, bx1, by1] = b.hit_bounds;
             if p[0] < bx0 - 0.5 || p[0] > bx1 + 0.5 || p[1] < by0 - 0.5 || p[1] > by1 + 0.5 {
@@ -2208,19 +2273,24 @@ impl Editor {
             if inside && !b.anonymous && i != 0 {
                 out.push(i);
             }
-            for &c in &b.children {
-                walk(l, st, c, p, out);
+            // Use the same conservative bounds as a normal click, in the
+            // parent's local coordinates. Preserve the menu's sibling order.
+            let [x, y] = p;
+            let near = ed.frame_candidates(i, [x - 0.5, y - 0.5, x + 0.5, y + 0.5]);
+            for &c in near.as_deref().unwrap_or(&b.children) {
+                walk(ed, c, p, out);
             }
         }
         let mut boxes = Vec::new();
-        walk(&self.layout, &self.styled, 0, p, &mut boxes);
+        walk(self, 0, p, &mut boxes);
         let mut out: Vec<NodeId> = Vec::new();
+        let mut seen = HashSet::new();
         for &i in boxes.iter().rev() {
             let Some(id) = self.styled.nodes[self.layout.boxes[i].styled].node_id() else { continue };
             if self.page.as_deref() == Some(id) || self.doc.locked_by(id).is_some() {
                 continue;
             }
-            if !out.iter().any(|item| item == id) {
+            if seen.insert(id) {
                 out.push(id.to_owned());
             }
         }
@@ -2390,6 +2460,7 @@ impl Editor {
         self.agent_motion.clear();
         self.agent_motion.land();
         self.parked = true;
+        self.asset_deletion = None;
         self.confirm_restore = None;
         self.shader_plan = None;
         if !self.shader_frames.is_empty() {
@@ -2455,7 +2526,6 @@ impl Editor {
             }
         }
         self.refresh_common_styles();
-        self.rows_gen += 1;
     }
 
     fn focus_selection(&mut self) {
@@ -2736,13 +2806,30 @@ impl Editor {
     /// Reads what styles `target`: its matching rules, and the declarations that win at rest.
     fn sync_declared(&mut self, target: &str) {
         let viewport = sheet_render::page_box(&self.doc, &self.page);
-        let mut rules = sheet_css::rules::rules_for(&self.doc, viewport, target);
+        let sizes = sheet_render::container_sizes(&self.styled, &self.layout);
+        let targets = HashSet::from([target.to_owned()]);
+        let env = sheet_css::Env { viewport };
+        // The committed tree proves that this target is on the page. A
+        // sibling-independent inspection needs its path to the scope, even
+        // for inherited styles, variables and container queries.
+        let root = self.laid.as_ref()
+            .filter(|(doc, layout)| Arc::ptr_eq(doc, &self.doc) && Arc::ptr_eq(layout, &self.layout))
+            .filter(|_| self.page.is_none() && !self.styled.sibling_selectors && self.styled.by_id.contains_key(target))
+            .and_then(|_| self.doc.top_of(target));
+        let (mut rules, mut matched) = if let Some(root) = root {
+            let roots = [root.to_owned()];
+            (
+                sheet_css::rules::rules_for_roots(&self.doc, viewport, target, &roots),
+                StyledTree::inspect_roots(&self.doc, &roots, env, &targets, &sizes, Default::default(), None),
+            )
+        } else {
+            (
+                sheet_css::rules::rules_for(&self.doc, viewport, target),
+                StyledTree::inspect(&self.doc, &self.page, env, &targets, &sizes, Default::default()),
+            )
+        };
         // Tailwind's preflight resets every element it covers; listing it would bury the rest.
         rules.retain(|r| r.sheet != sheet_model::tailwind::BASE_STYLESHEET);
-        let sizes = sheet_render::container_sizes(&self.styled, &self.layout);
-        let mut matched = StyledTree::inspect(
-            &self.doc, &self.page, sheet_css::Env { viewport }, &HashSet::from([target.to_owned()]), &sizes, Default::default(),
-        );
         self.inspection = matched.remove(target).unwrap_or_default();
         self.rendered_fonts = sheet_render::fonts::for_element(&self.doc, target, &self.inspection);
         // The keyframes the animation plays sit with the rules, so the CSS list shows them.
@@ -3618,7 +3705,7 @@ impl Editor {
             id: id.to_owned(), parent_id: Some(slot.to_owned()), order: self.doc.next_order(Some(slot)),
         }];
         if self.movable(id).is_some() {
-            let styles = ["position", "left", "top", "right", "bottom", "inset"].into_iter().map(|k| (k.to_owned(), None)).collect();
+            let styles: sheet_model::PropsPatch = ["position", "left", "top", "right", "bottom", "inset"].into_iter().map(|k| (k.into(), None)).collect();
             let Some(op) = style_operation(&self.doc, id, styles) else { return };
             ops.push(op);
         }
@@ -4121,7 +4208,7 @@ impl Editor {
             ops.push(Operation::InstanceSetOverride { instance_id, id, value: Override::Attributes { attributes, properties } });
         } else {
             let attributes = BTreeMap::from([(key.to_owned(), Some(value.to_owned()))]);
-            let patch = NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() };
+            let patch = NodePatch::Element { tag: None, attributes, styles: Default::default() };
             ops.push(Operation::NodePatch { id, patch });
         }
         self.transact(db, Transaction::new("Edit status bar", ops));
@@ -4423,7 +4510,7 @@ impl Editor {
         let Some(node) = self.doc.nodes.get(first) else { return };
         let parent_id = node.parent_id().map(str::to_owned);
         let gid = sheet_model::new_id("element");
-        let mut styles = BTreeMap::new();
+        let mut styles = sheet_model::Props::new();
         let mut ops = Vec::new();
         let position = |id: &NodeId| self.styled.by_id.get(id).map(|&i| self.styled.nodes[i].style.position);
         let positioned = |id: &NodeId| matches!(position(id), Some(Position::Absolute | Position::Fixed));
@@ -4463,7 +4550,7 @@ impl Editor {
                     ("right", "auto".into()), ("bottom", "auto".into()), ("margin", "0px".into()),
                     ("box-sizing", "border-box".into()), ("width", fmt_px(w)), ("height", fmt_px(h)),
                 ];
-                let styles = child.into_iter().map(|(key, value)| (key.to_owned(), Some(value))).collect();
+                let styles: sheet_model::PropsPatch = child.into_iter().map(|(key, value)| (key.into(), Some(value))).collect();
                 let Some(op) = style_operation(&self.doc, id, styles) else { return };
                 ops.push(op);
             }
@@ -4471,7 +4558,7 @@ impl Editor {
         for (k, v) in extra {
             styles.insert((*k).into(), (*v).to_owned());
         }
-        let attributes = BTreeMap::from([(sheet_model::NAME_ATTRIBUTE.into(), name.to_owned())]);
+        let attributes = sheet_model::Props::from([(sheet_model::NAME_ATTRIBUTE.into(), name.to_owned())]);
         let group = Node::Element(sheet_model::ElementNode { id: gid.clone(), parent_id, order: node.order(), namespace: sheet_model::Namespace::Html, tag: "div".into(), attributes, styles });
         ops.insert(0, Operation::NodeInsert { node: group });
         for (i, id) in ids.into_iter().enumerate() {
@@ -4788,8 +4875,12 @@ impl Editor {
         } else {
             LayerTree::Flat
         };
-        self.rows = Rc::new(out);
-        self.rows_gen += 1;
+        if self.rows.as_ref() != &out {
+            self.rows = Rc::new(out);
+            // Unique across tabs, including a reopen at the same revision.
+            static NEXT_ROWS: AtomicU64 = AtomicU64::new(1);
+            self.rows_gen = NEXT_ROWS.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Moves layer `id` where a drop on the layers panel puts it, keeping a free-positioned
@@ -4895,7 +4986,7 @@ impl Editor {
             Some(id) => {
                 let mut attributes = BTreeMap::new();
                 attributes.insert(sheet_model::PAGE_ATTRIBUTE.to_owned(), Some(name));
-                Operation::NodePatch { id: id.clone(), patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } }
+                Operation::NodePatch { id: id.clone(), patch: NodePatch::Element { tag: None, attributes, styles: Default::default() } }
             }
         };
         self.transact(db, Transaction::new("Rename page", vec![op]));
@@ -5039,9 +5130,9 @@ impl Editor {
         let (parent, origin) = self.draw_parent([rect[0], rect[1]]);
         let id = sheet_model::new_id("element");
         let mut styles = if parent.as_ref().is_some_and(|id| self.slots.contains(id)) {
-            BTreeMap::new()
+            sheet_model::Props::new()
         } else {
-            BTreeMap::from([
+            sheet_model::Props::from([
                 ("position".into(), "absolute".to_owned()),
                 ("left".into(), fmt_px((rect[0] - origin[0]).round())),
                 ("top".into(), fmt_px((rect[1] - origin[1]).round())),
@@ -5162,14 +5253,14 @@ impl Editor {
         let [x, y, w, h] = crate::props::pen_bounds(points);
         let (x, y, w, h) = (x - STROKE, y - STROKE, w + 2.0 * STROKE, h + 2.0 * STROKE);
         let d = crate::props::pen_d(points, [x, y], closed);
-        let attributes = BTreeMap::from([("viewBox".into(), format!("0 0 {} {}", w.round(), h.round())), ("fill".into(), "none".to_owned())]);
+        let attributes = sheet_model::Props::from([("viewBox".into(), format!("0 0 {} {}", w.round(), h.round())), ("fill".into(), "none".to_owned())]);
         let path = Node::Element(sheet_model::ElementNode {
             id: sheet_model::new_id("element"),
             parent_id: None,
             order: 0.0,
             namespace: sheet_model::Namespace::Svg,
             tag: "path".into(),
-            attributes: BTreeMap::from([
+            attributes: sheet_model::Props::from([
                 ("d".into(), d),
                 ("fill".into(), if closed { "#d9d9d9".to_owned() } else { "none".to_owned() }),
                 ("stroke".into(), "#1c1c1c".to_owned()),
@@ -5177,7 +5268,7 @@ impl Editor {
                 ("stroke-linecap".into(), "round".to_owned()),
                 ("stroke-linejoin".into(), "round".to_owned()),
             ]),
-            styles: BTreeMap::new(),
+            styles: Default::default(),
         });
         let extra = [("overflow", "visible".to_owned())];
         let drawn = Drawn {
@@ -5335,7 +5426,7 @@ pub(super) mod tests {
                     order,
                     namespace: sheet_model::Namespace::Html,
                     tag: "div".into(),
-                    attributes: BTreeMap::new(),
+                    attributes: Default::default(),
                     styles: [("height".into(), "50px".to_owned()), ("width".into(), "100px".to_owned())].into_iter().collect(),
                 }),
             }
@@ -5438,7 +5529,7 @@ pub(super) mod tests {
             if !ed.doc.nodes.contains_key("pinned") {
                 let kid = sheet_model::ElementNode {
                     id: "pinned".into(), parent_id: Some(card.clone()), order: 1.0, namespace: sheet_model::Namespace::Html, tag: "div".into(),
-                    attributes: BTreeMap::new(), styles: Default::default(),
+                    attributes: Default::default(), styles: Default::default(),
                 };
                 ed.transact(&db, Transaction::new("Kid", vec![Operation::NodeInsert { node: Node::Element(kid) }]));
             }
@@ -5681,7 +5772,7 @@ pub(super) mod tests {
         let b = ed.selected.clone().expect("B");
         ed.add_frame(&db, 120.0, 80.0, "C");
         let c = ed.selected.clone().expect("C");
-        assert_eq!(ed.page_frames(), [a.clone(), b.clone(), c.clone()]);
+        assert_eq!(ed.page_frames().collect::<Vec<_>>(), [a.clone(), b.clone(), c.clone()]);
 
         ed.select(Some(a.clone()));
         ed.cycle_frame(false);
@@ -5704,7 +5795,7 @@ pub(super) mod tests {
         assert_eq!(ed.selected.as_deref(), Some(c.as_str()), "prev with no selection starts at the last frame");
 
         ed.toggle_layer_state(&db, &b, false);
-        assert_eq!(ed.page_frames(), [a.clone(), c.clone()], "hidden frames are skipped");
+        assert_eq!(ed.page_frames().collect::<Vec<_>>(), [a.clone(), c.clone()], "hidden frames are skipped");
         ed.select(Some(a.clone()));
         ed.cycle_frame(false);
         assert_eq!(ed.selected.as_deref(), Some(c.as_str()));

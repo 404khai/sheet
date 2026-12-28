@@ -54,16 +54,23 @@ fn frame_pipeline() {
     use std::time::Instant;
 
     let mut doc = Document::empty("catalog", "Catalog", 0.);
-    for row in 0..6 {
+    let skewed = std::env::var_os("SHEET_BENCH_SKEWED").is_some();
+    // Four frames at a time stays within the normal HTML import limit
+    // even when nearly all cards are in the first row.
+    for section in 0..12 {
+        let row = section / 2;
+        let start = section % 2 * 4;
         let mut html = String::new();
-        if row == 0 {
+        if section == 0 {
             html.push_str("<style>main{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;overflow:hidden}
                 article{padding:8px;border-radius:8px;background:linear-gradient(80deg,#fff,#e8eef8)}
                 h2{font-size:17px}p{font-size:13px}strong{color:#245ac3;padding:1px 2px}</style>");
         }
-        for col in 0..8 {
+        for col in start..start + 4 {
             write!(html, "<main style='position:absolute;left:{}px;top:{}px;width:790px;height:640px'>", col * 820, row * 670).expect("frame");
-            for i in 0..18 {
+            // Same number of cards, concentrated in eight adjacent frames.
+            let cards = if !skewed { 18 } else if row == 0 { 103 } else { 1 };
+            for i in 0..cards {
                 write!(html, "<article><h2>Project {row}-{col} · {i}</h2><p>Inventory <strong>{i} units</strong> remaining · आर्ट</p></article>").expect("card");
             }
             html.push_str("</main>");
@@ -76,6 +83,7 @@ fn frame_pipeline() {
     if std::env::var_os("SHEET_BENCH_BACKGROUND").is_some() {
         workers::background_thread();
     }
+    eprintln!("frame workers: {}, skewed: {skewed}", workers::frame_width());
     let images = no_images();
     let mut prepare = Vec::new();
     let mut through_view = Vec::new();
@@ -139,6 +147,32 @@ fn recorded_frames_match_one_cascade_layout_and_paint_in_z_order() {
         assert_eq!(expected, sequence.take());
     }
     assert_eq!(commands.len(), 0);
+}
+
+#[test]
+fn uneven_batches_merge_in_the_same_order_as_the_serial_page() {
+    let doc = Document::empty("boards", "Boards", 0.);
+    let mut html = String::new();
+    for i in 0..192 {
+        let content = if (32..40).contains(&i) { "<div></div>".repeat(48) } else { String::new() };
+        html.push_str(&format!("<main style='position:absolute;left:{i}px;top:0;width:180px;height:120px'><div>{content}</div></main>"));
+    }
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("frames");
+    let doc = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("insert").document;
+    let roots = doc.visible_roots(&None);
+    let (styled, layout, _) = lay_out_recorded(&doc, &None, no_images());
+    let (reference, single) = style_and_lay_out(&doc, &roots, page_box(&doc, &None),
+        &mut RuneHost { images: &|_| None }, Default::default());
+    assert_eq!(styled.by_id, reference.by_id);
+    assert_eq!(layout.by_node, single.by_node);
+    assert_eq!(layout.boxes.len(), single.boxes.len());
+    for (a, b) in layout.boxes.iter().zip(&single.boxes) {
+        assert_eq!((a.styled, a.rect, &a.children), (b.styled, b.rect, &b.children));
+    }
+    let order = &layout.boxes[0].children;
+    if let Some(chunks) = workers::record_frames(&layout, order, |indices| indices.to_vec()) {
+        assert!(chunks.iter().flatten().eq(order));
+    }
 }
 
 #[test]
@@ -3590,6 +3624,18 @@ fn a_later_supplied_thumbnail_reuses_the_best_ready_pixels() {
 }
 
 #[test]
+fn forgetting_an_asset_drops_every_source_that_names_it() {
+    let images = Images::supplied(|_| {});
+    let sources = ["/api/asset/one", "asset:one", "asset:one?v=1", "asset:one-more"];
+    for src in sources {
+        assert!(images.get(src).is_none());
+        images.supply(src, Some((rune::Pixels::from_rgba(1, 1, vec![255; 4]), (40., 20.))));
+    }
+    images.forget_asset("one");
+    assert_eq!(sources.map(|src| images.get(src).is_some()), [false, false, false, true]);
+}
+
+#[test]
 fn a_supplied_store_asks_once_and_lays_out_with_the_size_it_is_given() {
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = asked.clone();
@@ -5175,4 +5221,319 @@ fn a_line_is_as_long_as_the_inline_padding_painted_on_it() {
     }
     let [hug, plain] = ["0 calc(10px + 5%)", "0"].map(|padding| lay("", &badge(padding))[0]);
     assert_eq!(hug[2], plain[2] + 20.0, "as wide as the text and the points");
+}
+
+fn import_markup(html: &str) -> Document {
+    let doc = Document::empty("moni98", "MONI-98", 0.);
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    doc.apply(&sheet_model::Transaction::new("MONI-98", plan.operations)).expect("insert").document
+}
+
+fn shot_of(doc: &Document, width: f32) -> image::RgbaImage {
+    let o = CaptureOptions { root: Some(&doc.roots[0]), width, pixel_ratio: 1.0, format: ImageFormat::Png, images: no_images() };
+    decode(&capture(Arc::new(doc.clone()), &o).expect("capture"))
+}
+
+/// Declarations keep source order, so a later shorthand (`margin:0`) overrides an earlier
+/// longhand (`margin-left:10px`). CSS Cascade 4 §6.4.2: later declarations win.
+#[test]
+fn moni98_declaration_order_shorthand_overrides_earlier_longhand() {
+    let doc = import_markup(
+        "<style>.m{margin-left:10px;margin:0}</style>\
+         <div style='width:200px;height:80px;background:#fff'>\
+         <div class='m' style='width:80px;height:40px;background:#f00'></div></div>",
+    );
+    let img = shot_of(&doc, 200.);
+    let left = img.get_pixel(4, 20).0;
+    assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "box starts at x=0 (got {left:?})");
+}
+
+/// Inline `style=""` declarations keep source order too.
+#[test]
+fn moni98_inline_declaration_order_shorthand_overrides_earlier_longhand() {
+    let doc = import_markup(
+        "<div style='width:200px;height:80px;background:#fff'>\
+         <div style='width:80px;height:40px;background:#f00;margin-left:10px;margin:0'></div></div>",
+    );
+    let img = shot_of(&doc, 200.);
+    let left = img.get_pixel(4, 20).0;
+    assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "box starts at x=0 (got {left:?})");
+}
+
+#[test]
+fn visibility_hidden_ancestor_keeps_visible_descendant() {
+    let doc = import_markup(
+        "<div style='width:200px;height:100px;background:#fff'>\
+         <div style='visibility:hidden'>\
+         <div style='width:80px;height:40px;background:#f00;visibility:visible'></div></div></div>",
+    );
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
+    let img = decode(&shot);
+    let p = img.get_pixel(20, 20).0;
+    assert!(p[0] > 200 && p[1] < 60 && p[2] < 60, "visible descendant paints red (got {p:?})");
+}
+
+#[test]
+fn visibility_hidden_text_paints_nothing() {
+    let doc = import_markup(
+        "<div style='width:200px;height:60px;background:#fff'>\
+         <span style='visibility:hidden;font:bold 24px sans-serif'>SECRET</span></div>",
+    );
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
+    let img = decode(&shot);
+    let dark = img.pixels().filter(|p| p.0[..3].iter().all(|c| *c < 128)).count();
+    assert_eq!(dark, 0, "hidden text paints nothing");
+}
+
+#[test]
+fn visibility_hidden_container_paints_visible_inline_text() {
+    let doc = import_markup(
+        "<div style='width:200px;height:60px;background:#fff;visibility:hidden;font:bold 24px sans-serif'>\
+         HIDDEN<span style='visibility:visible'>SHOWN</span></div>",
+    );
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
+    let img = decode(&shot);
+    let dark = img.pixels().filter(|p| p.0[..3].iter().all(|c| *c < 128)).count();
+    assert!(dark > 100, "visible inline text paints (got {dark} dark pixels)");
+}
+
+#[test]
+fn visibility_hidden_container_keeps_visible_inline_box() {
+    let doc = import_markup(
+        "<div style='width:200px;height:60px;background:#fff;font:bold 24px sans-serif'>\
+         <span style='visibility:hidden'>\
+         <span style='visibility:visible;background:#f00;padding:0 20px'><span style='visibility:hidden'>X</span></span>\
+         </span></div>",
+    );
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
+    let img = decode(&shot);
+    let p = img.get_pixel(10, 10).0;
+    assert!(p[0] > 200 && p[1] < 60 && p[2] < 60, "visible inline box paints red (got {p:?})");
+}
+
+#[test]
+fn visibility_hidden_ancestor_suppresses_own_outline_and_border() {
+    let doc = import_markup(
+        "<div style='width:200px;height:120px;background:#fff'>\
+         <div style='position:absolute;left:20px;top:20px;width:100px;height:60px;visibility:hidden;\
+          outline:7px solid #00f;border:6px solid #f00;border-radius:50%'>\
+         <div style='position:absolute;inset:10px;background:#0f0;visibility:visible'></div></div></div>",
+    );
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
+    let img = decode(&shot);
+    let white = |p: [u8; 4]| p[..3].iter().all(|c| *c > 240);
+    assert!(white(img.get_pixel(16, 50).0), "outline suppressed (got {:?})", img.get_pixel(16, 50).0);
+    assert!(white(img.get_pixel(23, 50).0), "border suppressed (got {:?})", img.get_pixel(23, 50).0);
+    let green = img.get_pixel(70, 50).0;
+    assert!(green[1] > 200 && green[0] < 60 && green[2] < 60, "visible child paints green (got {green:?})");
+}
+
+#[test]
+fn visibility_hidden_ancestor_does_not_render_its_three_scene() {
+    let data = include_str!("../../sheet-model/tests/fixtures/three.json");
+    let html = format!(
+        "<div data-sheet-three='{data}' style='width:120px;height:90px;visibility:hidden'>\
+         <div style='width:40px;height:40px;background:#f00;visibility:visible'></div></div>"
+    );
+    let base = Document::empty("hidden-three", "Hidden three", 0.);
+    let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = base.apply(&sheet_model::Transaction::new("Hidden three", plan.operations)).expect("insert").document;
+    let images = Images::default();
+    let shot = capture_or_skip(doc, &CaptureOptions { width: 120., pixel_ratio: 1., format: ImageFormat::Png, images: &images, root: None });
+    if shot.is_none() { return; }
+    assert!(images.three.get().is_none(), "hidden scene is not rendered");
+}
+
+#[test]
+fn visibility_hidden_paragraph_underline_covers_visible_span() {
+    let doc = import_markup(
+        "<div style='visibility:hidden;text-decoration:underline;font:16px/20px Inter'>\
+         <span style='visibility:visible'>shown</span></div>",
+    );
+    let (_, layout) = lay_out(&doc, &None, no_images());
+    let run = layout.boxes.iter().find_map(|b| match &b.content { sheet_layout::Content::Text(run) => Some(run), _ => None }).expect("text");
+    let spans = crate::text_host::spans(run);
+    assert!(spans.iter().any(|s| s.underline.is_some()), "visible span inherits the paragraph underline: {spans:?}");
+}
+
+#[test]
+fn visibility_hidden_text_is_not_filled_by_background_clip() {
+    let doc = import_markup(
+        "<div style='width:200px;height:60px;background:#fff'>\
+         <div style='width:200px;height:60px;color:transparent;background:#f00;background-clip:text;font:bold 24px sans-serif'>\
+         <span style='visibility:hidden'>SECRET</span></div></div>",
+    );
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
+    let img = decode(&shot);
+    let red = img.pixels().filter(|p| p.0[0] > 200 && p.0[1] < 60 && p.0[2] < 60).count();
+    assert_eq!(red, 0, "hidden glyphs get no background fill");
+}
+
+#[test]
+fn visibility_flattened_inline_box_keeps_background_owner_visibility() {
+    let doc = import_markup(
+        "<div style='width:200px;height:60px;background:#fff;font:bold 24px sans-serif'>\
+         <span style='background:#f00;padding:4px'><span style='visibility:hidden;padding:4px'>X</span></span></div>",
+    );
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
+    let img = decode(&shot);
+    let red = img.pixels().filter(|p| p.0[0] > 200 && p.0[1] < 60 && p.0[2] < 60).count();
+    assert!(red > 10, "visible background paints around the hidden inner box");
+}
+
+fn visibility_run(html: &str) -> sheet_layout::TextRun {
+    let (_, layout) = lay_out(&import_markup(html), &None, no_images());
+    layout.boxes.iter().find_map(|b| match &b.content {
+        sheet_layout::Content::Text(run) => Some((**run).clone()),
+        _ => None,
+    }).expect("text")
+}
+
+#[test]
+fn visibility_masks_keep_font_metrics_and_intersect_selected_bytes() {
+    let capture = |body: &str| {
+        let doc = import_markup(&format!("<div style='width:320px;height:80px;background:white'>{body}</div>"));
+        let shot = capture_or_skip(doc, &CaptureOptions { width: 320., ..opts(None, 1.) })?;
+        Some(decode(&shot))
+    };
+    let big = "<span style='font-size:48px;font-weight:700;font-style:italic'>BIG</span>";
+    let Some(plain) = capture(&format!("<div style='font:16px/64px Inter;color:red'>{big}</div>")) else { return };
+    let Some(mask) = capture(&format!(
+        "<div style='font:16px/64px Inter;color:transparent;background:red;background-clip:text'>{big}<span style='visibility:hidden'>SECRET</span></div>",
+    )) else { return };
+    let red = |img: &image::RgbaImage| img.pixels().filter(|p| p[0] > 200 && p[1] < 100 && p[2] < 100).count();
+    let (a, b) = (red(&plain), red(&mask));
+    assert!(a > 100 && a.abs_diff(b) < a / 5, "glyph geometry changed from {a} to {b} red pixels");
+
+    let Some(stroke) = capture(
+        "<div style='visibility:hidden;font:40px/60px monospace;color:transparent'>\
+         <span style='visibility:visible;-webkit-text-stroke:3px red'>A</span>xxxxxx<span style='visibility:visible'>B</span></div>",
+    ) else { return };
+    assert!(red(&stroke) > 10, "the selected A must have an outline");
+    assert_eq!(red(&image::imageops::crop_imm(&stroke, 100, 0, 220, 80).to_image()), 0, "B must have no outline");
+}
+
+#[test]
+fn visibility_paragraph_decorations_follow_visible_text_only() {
+    use rune::text::DecorationLine;
+    for (base, span, expected) in [
+        ("hidden", "visible", vec![2..5]),
+        ("visible", "hidden", vec![0..2, 5..7]),
+    ] {
+        let run = visibility_run(&format!(
+            "<div style='visibility:{base};text-decoration:underline line-through'>aa<span style='visibility:{span}'>bbb</span>cc</div>",
+        ));
+        let lines = crate::text_host::decorations(&run, 400., None);
+        for kind in [DecorationLine::Underline, DecorationLine::Strikethrough] {
+            let ranges: Vec<_> = lines.iter().filter(|line| line.decoration_line() == kind).map(|line| line.range()).collect();
+            assert_eq!(ranges, expected, "{base} paragraph, {kind:?}");
+        }
+    }
+}
+
+#[test]
+fn visibility_lod_keeps_only_the_visible_descendants() {
+    let doc = import_markup(
+        "<main style='width:400px;height:300px;visibility:hidden;background:red;outline:6px solid red;box-shadow:0 0 3px red'>\
+         <div style='width:200px;height:100px;visibility:visible;background:#00ff00'></div>\
+         <div style='width:200px;height:100px;opacity:0'><div style='width:200px;height:100px;visibility:visible;background:red'></div></div>\
+         <div style='font-size:16px;color:red'>secret</div></main>",
+    );
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1. };
+    let root = paint.roots()[0];
+    let lod = |i| paint.boxed_lod(i, [0.; 2], 0.2, &|_| None, &|_, _, _, e| e);
+    assert!(lod(layout.boxes[root].children[1]).is_none(), "opacity zero prunes the subtree");
+    assert!(lod(layout.boxes[root].children[2]).is_none(), "no hint for hidden text");
+    let mut rt = rune::Runtime::new(lod(root).expect("visible descendant"), |el, _| el.clone(), (400., 300.), rune::Env::default());
+    rt.frame(0.);
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.fill == rune::Color::srgb(0x00ff00)));
+    assert!(!elements.iter().any(|e| e.fill.r > 0.9 && e.fill.a > 0.));
+}
+
+#[test]
+fn visibility_hidden_groups_clip_at_the_padding_edge_and_do_not_supply_backdrops() {
+    let Some(at) = tiles_or_skip(&[
+        "<div style='position:absolute;inset:0;visibility:hidden;overflow:hidden;border:6px double red'>\
+         <div style='position:absolute;inset:-6px;background:blue;visibility:visible'></div></div>",
+        "<div style='width:40px;height:40px;visibility:hidden;background:red'>\
+         <div style='width:40px;height:40px;background:white;visibility:visible;mix-blend-mode:difference'></div></div>",
+        "<div style='width:40px;height:40px;visibility:hidden;background:linear-gradient(red, red)'>\
+         <div style='width:40px;height:40px;background:white;visibility:visible;mix-blend-mode:difference'></div></div>",
+    ]) else { return };
+    assert!(near(&at(0, 3, 20), [255; 3]), "no child or border ink outside the padding edge: {:?}", at(0, 3, 20));
+    assert!(near(&at(0, 9, 20), [0, 0, 255]), "child inside the padding edge: {:?}", at(0, 9, 20));
+    for tile in [1, 2] {
+        assert!(near(&at(tile, 20, 20), [0; 3]), "white over white with difference: {:?}", at(tile, 20, 20));
+    }
+}
+
+#[test]
+fn visibility_svg_keeps_visible_letters_in_place_and_omits_hidden_ink() {
+    use crate::vector::{SvgOptions, svg_with};
+    let doc = Arc::new(import_markup(
+        "<main style='width:400px;height:120px;color:#1144aa'>first<span style='visibility:hidden;color:red'>SECRET</span>last\
+         <div style='visibility:hidden;background:red;transform:translateX(10px)'>HIDDEN<span style='visibility:visible;color:#008800'>SHOWN</span></div></main>",
+    ));
+    let root = &doc.roots[0];
+    let group = doc.index().children(root).last().expect("group").clone();
+    for outline_text in [false, true] {
+        let export = |id: &str| svg_with(doc.clone(), &opts(Some(id), 1.), &SvgOptions { outline_text, ..Default::default() }).expect("export").svg;
+        let svg = export(root);
+        assert!(svg.contains("#1144aa") && svg.contains("#008800") && !svg.contains("#ff0000"), "unexpected paint in {svg}");
+        assert!(!svg.contains("SECRET") && !svg.contains("HIDDEN"));
+        if !outline_text {
+            assert!(svg.contains("first") && svg.contains("last") && svg.contains("SHOWN"), "{svg}");
+            assert!(svg.contains("<tspan x="), "text following the gap must be positioned: {svg}");
+        }
+        let one = export(&group);
+        assert!(one.contains("#008800") && !one.contains("#ff0000"), "selecting the hidden group: {one}");
+    }
+}
+
+#[test]
+fn visibility_three_capture_respects_the_layer_and_ancestor_clip_and_opacity() {
+    let data = include_str!("../../sheet-model/tests/fixtures/three.json");
+    for (extra, shown) in [("", true), ("opacity:0", false), ("height:1px;overflow:hidden;padding:0", false)] {
+        let html = format!(
+            "<div style='visibility:hidden;position:relative;width:120px;height:90px;{extra}'>\
+             <div data-sheet-three='{data}' style='position:absolute;top:10px;width:80px;height:60px;visibility:visible'></div></div>",
+        );
+        let images = Images::default();
+        let Some(_) = capture_or_skip(import_markup(&html), &CaptureOptions { images: &images, ..opts(None, 1.) }) else { return };
+        assert_eq!(images.three.get().is_some(), shown, "raster, {extra}");
+        assert_eq!(svg_of(&html).contains("data:image/png;base64,"), shown, "SVG, {extra}");
+    }
+}
+
+#[test]
+fn parallel_boards_share_identity_maps_and_changes_keep_the_right_root() {
+    use sheet_model::frames::{FrameSpec, frame_node};
+    let mut doc = Document::empty("boards", "Boards", 0.);
+    for i in 0..512 {
+        let board = frame_node(FrameSpec {
+            name: "Card", parent: None, order: i as f64, width: 120., height: 75.,
+            left: (i % 40 * 150) as f64, top: (i / 40 * 95) as f64,
+        });
+        doc.roots.push(board.id().to_owned());
+        doc.nodes.insert(board.id().to_owned(), board);
+    }
+    let images = Images::default();
+    let (styled, layout) = lay_out(&doc, &None, &images);
+    assert!(Arc::ptr_eq(&styled.by_id, &layout.by_node));
+    for (i, id) in doc.roots.iter().enumerate() {
+        assert_eq!(styled.by_id[id], i + 1);
+        assert_eq!(layout.boxes[layout.by_node[id]].rect[0], (i % 40 * 150) as f32);
+    }
+    let last = doc.roots.last().expect("last board").clone();
+    let mut after = doc.clone();
+    let Some(Node::Element(node)) = after.nodes.get_mut(&last) else { panic!("last frame") };
+    node.styles.insert("width".into(), "143px".into());
+    assert_eq!(changed_frames(&doc, &after, &None, &layout), Some(vec![last.clone()]));
+    let (next, moved) = relayout_root(&after, &None, &images, &styled, &layout, &last).expect("splice");
+    assert_eq!(moved.boxes[next.by_id[&last]].rect[2], 143.);
+    assert_eq!(layout.boxes[layout.by_node[&last]].rect[2], 120.);
+    after.metadata.layer_states.entry(doc.roots[1].clone()).or_default().hidden = true;
+    assert!(changed_frames(&doc, &after, &None, &layout).is_none(), "a hidden sibling needs the full page");
 }

@@ -25,7 +25,7 @@ struct Outline<'a> {
     nodes: RawNodes<'a>,
     roots: Vec<NodeId>,
     #[serde(default)]
-    stylesheets: Shared<HashMap<String, StyleSheet>>,
+    stylesheets: Shared<std::collections::BTreeMap<String, StyleSheet>>,
     #[serde(default)]
     stylesheet_order: Vec<String>,
     #[serde(default)]

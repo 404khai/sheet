@@ -320,7 +320,8 @@ impl Mapper<'_> {
 
         let mut styles = self.layout(node, parent_layer, offset, order);
         let vector = !node.fill_geometry.is_empty() || !node.stroke_geometry.is_empty();
-        let attributes = BTreeMap::from([(NAME_ATTRIBUTE.into(), node.name.clone())]);
+        let mut attributes = sheet_model::Props::new();
+        attributes.insert(NAME_ATTRIBUTE.into(), node.name.clone());
         self.appearance(node, &mut styles, vector);
         let id = self.push(element(
             parent,
@@ -991,12 +992,12 @@ impl Mapper<'_> {
             trim_float((max_x - min_x).max(1.0)),
             trim_float((max_y - min_y).max(1.0))
         );
-        let attributes = BTreeMap::from([("viewBox".into(), view_box)]);
-        let styles = BTreeMap::from([
-            ("width".into(), "100%".into()),
-            ("height".into(), "100%".into()),
-            ("display".into(), "block".into()),
-        ]);
+        let mut attributes = sheet_model::Props::new();
+        attributes.insert("viewBox".into(), view_box);
+        let mut styles = Styles::new();
+        put(&mut styles, "width", "100%");
+        put(&mut styles, "height", "100%");
+        put(&mut styles, "display", "block");
         let svg = self.push(element(
             Some(id),
             1.0,
@@ -1023,23 +1024,21 @@ impl Mapper<'_> {
             .enumerate()
         {
             let variable = color.starts_with("var(");
-            let attributes = BTreeMap::from([
-                ("d".into(), path.d.clone()),
-                ("fill-rule".into(), path.fill_rule.clone()),
-                (
-                    "fill".into(),
-                    if variable {
-                        "currentColor".into()
-                    } else {
-                        color.clone()
-                    },
-                ),
-            ]);
-            let style = if variable {
-                BTreeMap::from([("color".into(), color.clone())])
-            } else {
-                BTreeMap::new()
-            };
+            let mut attributes = sheet_model::Props::new();
+            attributes.insert("d".into(), path.d.clone());
+            attributes.insert("fill-rule".into(), path.fill_rule.clone());
+            attributes.insert(
+                "fill".into(),
+                if variable {
+                    "currentColor".into()
+                } else {
+                    color.clone()
+                },
+            );
+            let mut style = Styles::new();
+            if variable {
+                style.insert("color".into(), color.clone());
+            }
             self.push(element(
                 Some(&svg),
                 index as f64,
@@ -1086,9 +1085,11 @@ impl Mapper<'_> {
                         styles
                             .entry("text-decoration".into())
                             .or_insert_with(|| "inherit".into());
-                        ("a", BTreeMap::from([("href".into(), url.into())]))
+                        let mut attributes = sheet_model::Props::new();
+                        attributes.insert("href".into(), url.into());
+                        ("a", attributes)
                     }
-                    None => ("span", BTreeMap::new()),
+                    None => ("span", sheet_model::Props::new()),
                 };
                 let span = self.push(element(
                     Some(id),
@@ -1370,7 +1371,7 @@ fn tokens(doc: &Document, graph: &SceneGraph) -> (HashMap<Guid, String>, Option<
             .ordered_stylesheets()
             .last()
             .map_or(0.0, |sheet| sheet.order + 1024.0),
-        rules: HashMap::new(),
+        rules: Default::default(),
         rule_order: Vec::new(),
     };
     for (index, (selector, declarations)) in declarations.into_iter().enumerate() {

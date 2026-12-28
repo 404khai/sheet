@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use sheet_model::{Condition, Document, Index};
 
 use crate::cascade::media_matches;
-use crate::selector::{Element, MAX_MATCH_STEPS, Selector, matches, matches_with_budget, parse_list};
+use crate::selector::{Element, MAX_MATCH_STEPS, Selector, matches, matches_with_budget, parse_element_list};
 
 /// When a rule applies to the element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,14 +164,20 @@ impl Element for DocEl<'_, '_> {
 /// those that apply only under the pointer. `@keyframes` blocks style no element and are left
 /// out; `@container` rules are listed whatever the container's size.
 pub fn rules_for(doc: &Document, viewport: (f32, f32), id: &str) -> Vec<Matched> {
-    let index = doc.index();
+    if doc.stylesheets.is_empty() { return Vec::new(); }
     let mut top = id;
     while let Some(parent) = doc.nodes.get(top).and_then(|node| node.parent_id()) {
         top = parent;
     }
     let page = doc.is_page_node(top).then(|| top.to_owned());
-    let roots = doc.visible_roots(&page);
-    let rest = DocEl { doc, index: &index, id: Some(id), roots: &roots, hovered: None, probe: None };
+    rules_for_roots(doc, viewport, id, &doc.visible_roots(&page))
+}
+
+/// Reuse the roots supplied to the inspector. A subset is valid only when
+/// the active stylesheets have no sibling-dependent selectors.
+pub fn rules_for_roots(doc: &Document, viewport: (f32, f32), id: &str, roots: &[String]) -> Vec<Matched> {
+    let index = doc.index();
+    let rest = DocEl { doc, index: &index, id: Some(id), roots, hovered: None, probe: None };
     let hover = DocEl { hovered: Some(id), ..rest };
     let mut out = Vec::new();
     for sheet in doc.ordered_stylesheets() {
@@ -185,7 +191,7 @@ pub fn rules_for(doc: &Document, viewport: (f32, f32), id: &str) -> Vec<Matched>
             if !applies {
                 continue;
             }
-            let Some(selectors) = parse_list(&rule.selector) else { continue };
+            let Some(selectors) = parse_element_list(&rule.selector) else { continue };
             let state = if selectors.iter().any(|s| matches(s, rest)) {
                 State::Rest
             } else if selectors.iter().any(|s| matches(s, hover)) {
@@ -208,7 +214,7 @@ pub fn rules_for(doc: &Document, viewport: (f32, f32), id: &str) -> Vec<Matched>
 
 /// Tests selectors against the reachable preview tree, including interaction states.
 pub fn preview_selector_matches(doc: &Document, index: &Index, selector: &str) -> bool {
-    let Some(list) = parse_list(selector) else { return false };
+    let Some(list) = parse_element_list(selector) else { return false };
     preview_matches_scope(doc, index, &list) || doc.nodes.values().filter_map(|node| node.as_element())
         .any(|element| preview_matches_element(doc, index, &list, &element.id))
 }

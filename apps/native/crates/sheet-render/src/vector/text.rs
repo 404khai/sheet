@@ -88,7 +88,7 @@ impl Placed {
         let m = m.after(self.turn);
         let run = &self.text.run;
         let thick = strokes(run).iter().filter(|s| s.ink.is_visible()).map(|s| s.width / 2.0).fold(0.0, f32::max);
-        let letters = self.text.ink(self.origin, |_| true).and_then(|ink| Bounds::of(inset(ink, [-thick; 4]), m));
+        let letters = self.text.ink(self.origin, |at| visible(run, span_at(run, at))).and_then(|ink| Bounds::of(inset(ink, [-thick; 4]), m));
         let marks = self.boxes().into_iter().chain(self.text.rules(self.origin));
         marks.filter(|mark| mark.ink.is_visible()).map(|mark| Bounds::of(mark.rect, m)).fold(union(chips, letters), union)
     }
@@ -98,7 +98,10 @@ impl Placed {
     pub fn casts(&self, m: Affine) -> Option<Bounds> {
         let run = &self.text.run;
         let m = m.after(self.turn);
-        let letters = self.text.ink(self.origin, |at| color_of(run, span_at(run, at)).is_visible()).and_then(|ink| Bounds::of(ink, m));
+        let letters = self.text.ink(self.origin, |at| {
+            let span = span_at(run, at);
+            visible(run, span) && color_of(run, span).is_visible()
+        }).and_then(|ink| Bounds::of(ink, m));
         self.text.rules(self.origin).iter().filter(|rule| rule.ink.is_visible()).map(|rule| Bounds::of(rule.rect, m)).fold(letters, union)
     }
 
@@ -253,7 +256,11 @@ impl Coat {
 
 /// The span a byte is in. Every byte is in one at most.
 fn span_at(run: &TextRun, at: usize) -> Option<&TextSpan> {
-    run.spans.iter().find(|span| span.start <= at && at < span.end)
+    run.spans.get(run.spans.partition_point(|s| s.end <= at)).filter(|s| s.start <= at)
+}
+
+fn visible(run: &TextRun, span: Option<&TextSpan>) -> bool {
+    span.map_or(run.base.visible, |s| text_host::span_visible(run, s))
 }
 
 /// The color of the letters in a span, or of those outside of any.
@@ -283,14 +290,15 @@ fn pieces(run: &TextRun, line: &Line, only: &Range<usize>) -> Vec<Piece> {
     cuts.push(end);
     cuts.sort_unstable();
     cuts.dedup();
-    // Only the padding of a box and tabs leave a gap that text doesn't fill on its own.
-    let gaps = !run.boxes.is_empty() || !tabs.is_empty();
+    // Missing letters leave a gap too. Place the next visible piece at its shaped position.
+    let gaps = !run.boxes.is_empty() || !tabs.is_empty() || run.spans.iter().any(|s| s.visible.is_some());
     let whole = line.clusters.iter().filter(|c| (start..end).contains(&c.bytes.start)).map(|c| c.left).fold(f32::INFINITY, f32::min);
     let (mut out, mut at, mut after): (Vec<Piece>, usize, Option<f32>) = (Vec::new(), start, None);
     for cut in cuts {
         let bytes = at..cut;
         at = cut;
-        if tabs.contains(&bytes.start) {
+        if tabs.contains(&bytes.start) || !visible(run, span_at(run, bytes.start)) {
+            after = None;
             continue;
         }
         let clusters = || line.clusters.iter().filter(|c| bytes.contains(&c.bytes.start));
@@ -328,7 +336,7 @@ impl Writer<'_> {
         if outlines.iter().any(|s| s.under) {
             out.extend(self.letters(&placed, &whole, false, &|span| Coat { fill: None, stroke: outlined(span, true), over: false }));
         }
-        if s.clips_to_text() {
+        if s.clips_to_text() && s.visible {
             out.extend(self.filled(&placed, &whole, s, owner.0, owner.1));
         }
         out.extend(self.chips(&placed));
@@ -373,7 +381,7 @@ impl Writer<'_> {
         let plain = |detail: Option<&TextDetail>| detail.is_none_or(|d| d.line == DecorationLine::default());
         let own = run.spans.iter().any(|s| {
             let ink = s.color.unwrap_or(run.base.color);
-            !plain(s.detail.as_deref()) || s.underline.is_some_and(|line| line != ink)
+            s.visible.is_some() || !plain(s.detail.as_deref()) || s.underline.is_some_and(|line| line != ink)
         });
         (always || own || !plain(run.detail.as_deref())).then(|| placed.text.rules(placed.origin))
     }
@@ -465,6 +473,7 @@ impl Writer<'_> {
         let mut out: Vec<(Option<(Coat, f32)>, String, Option<Element>)> = Vec::new();
         for cluster in line.clusters.iter().filter(|c| only.contains(&c.bytes.start)) {
             let span = span_at(run, cluster.bytes.start);
+            if !visible(run, span) { continue; }
             let own = coat(span);
             if !own.shows() {
                 continue;
@@ -561,7 +570,8 @@ fn set(placed: &Placed, line: &Line, only: &Range<usize>, lines: bool, coat: &dy
     if pieces.iter().all(|piece| ink(&piece.bytes).trim().is_empty() || !coat(span_at(run, piece.bytes.start)).shows()) {
         return None;
     }
-    let (look, around) = (Look::of(run, None), coat(None));
+    let look = Look::of(run, None);
+    let around = if run.base.visible { coat(None) } else { Coat::default() };
     let left = |piece: &Piece| piece.left.map(|left| placed.origin[0] + left);
     let mut e = Element::new("text").with("x", left(first).unwrap_or(placed.origin[0])).with("y", placed.origin[1] + line.baseline);
     if run.direction.is_rtl() {
