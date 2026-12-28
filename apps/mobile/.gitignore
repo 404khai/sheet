@@ -1,9 +1,0 @@
-node_modules/
-.expo/
-.blood/
-.blood-native/
-workspace.blood
-workspace.lock
-dist/
-android/
-ios/
