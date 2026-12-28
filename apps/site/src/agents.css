@@ -38,7 +38,7 @@
   width: 4px;
   height: 4px;
   border-radius: var(--radius-sm);
-  background: var(--blue);
+  background: var(--secondary);
   opacity: 0;
   transform: scale(.7);
   transition: opacity 140ms ease, transform 180ms var(--ease-out);

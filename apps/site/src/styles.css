@@ -368,6 +368,11 @@ img, svg {
   white-space: nowrap;
 }
 
+.small-download, .secondary, .theme {
+  color: var(--hero-ink);
+  backdrop-filter: blur(14px);
+}
+
 .small-download {
   height: 38px;
   padding: 0 16px 0 18px;
@@ -500,9 +505,15 @@ img, svg {
 }
 
 .brew-install .install-command .copy-button {
-  width: 34px;
-  min-height: 34px;
-  margin: 2px;
+  width: 38px;
+  min-height: 38px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.brew-install .install-command .copy-button:is(:hover, :focus-visible, :active) {
+  background: var(--well);
+  box-shadow: none;
 }
 
 .showcase figure {
@@ -563,6 +574,7 @@ img, svg {
   border-radius: inherit;
 }
 
+.chapters button[aria-pressed=true] { color: var(--ink); }
 .chapters .glyph { font-size: 17px; }
 .chapters .replay { width: 44px; padding: 0; }
 .chapters + p { color: var(--secondary); margin: 15px auto 0; text-wrap: balance; }
@@ -642,9 +654,9 @@ img, svg {
 
 .closing .intro { margin: 14px auto 26px; }
 #platforms button {
-  margin: 16px auto 0;
+  margin: 5px auto 0;
   font-size: 0.875rem;
-  gap: 5px;
+  gap: 3px;
 }
 
 html:has(dialog[open]) { overflow: hidden; }
@@ -757,11 +769,11 @@ html:has(dialog[open]) { overflow: hidden; }
 
 @media (hover: hover) and (pointer: fine) {
   .brand:hover img { transform: rotate(-8deg) scale(1.05); }
-  .mast nav > a:not(.github):hover, .more summary:hover { opacity: 0.67; }
+  .mast nav > a:not(.github):hover, .more summary:hover, #platforms button:hover { opacity: 0.67; }
   .section-links a:hover { background: var(--well); }
   .github:hover .star-count svg { transform: rotate(18deg) scale(1.12); }
   .small-download:hover .mark { transform: translateY(1.5px); }
-  .chapters button[aria-pressed=false]:hover, .platforms button:not([aria-pressed=true]):hover { background: var(--well); color: var(--ink); }
+  .chapters button:not([aria-pressed=true]):hover, .platforms button:not([aria-pressed=true]):hover { background: var(--well); color: var(--ink); }
   .install a:hover, .build-note a:hover { text-decoration: underline; }
 }
 

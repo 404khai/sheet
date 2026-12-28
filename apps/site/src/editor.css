@@ -110,7 +110,7 @@
 .lights i:last-child { background-color: #28c840; }
 
 .window-controls button { display: grid; place-items: center; width: 2.35em; }
-.editor button.raised[aria-expanded=false] { filter: saturate(.6); }
+.editor button[aria-expanded=true]:not(.picker) { color: var(--selection); }
 .canvas-header { top: 0; right: .75em; }
 .window-controls + .canvas .canvas-header { left: 9.9em; }
 .file-tab { padding: 0 .9em; }
@@ -515,7 +515,7 @@
 .color-control:has(:focus-visible) { outline: 2px solid var(--blue); }
 .style-source { padding: .58em .3em 0; }
 .style-source + .control-pair { margin-top: .64em; }
-.properties .family { width: 100%; }
+.properties .family { width: 100%; background: var(--field); box-shadow: none; }
 .text-align, .export-tabs {
   display: flex;
   position: relative;
@@ -650,9 +650,15 @@
 
 @media (hover:hover) and (pointer:fine) {
   .color-control:hover, .text-align button:hover { background: var(--well); }
+  .editor button.raised:hover { filter: brightness(.96); }
+  .dark .editor button.raised:hover { filter: brightness(1.18); }
   .inspector-tabs button[aria-pressed=false]:hover,
   .versions button:not([aria-pressed=true]):hover, .export-tabs button:not([aria-pressed=true]):hover {
     background: var(--well);
+  }
+  .season button:hover {
+    color: #151823;
+    background-color: white;
   }
 }
 

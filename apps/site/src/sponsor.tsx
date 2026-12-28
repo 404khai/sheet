@@ -285,7 +285,7 @@ function SponsorDialog({ onClose, receipt, feed }: { onClose: () => void; receip
               </label>
             </div>
             <p className="sponsor-note">{t('Your name, avatar and handles will be public on Sheet.')}</p>
-            <button type="submit" className="button checkout-continue" disabled={!enabled || busy || tooLow}>
+            <button type="submit" className="button primary checkout-continue" disabled={!enabled || busy || tooLow}>
               {busy ? t('Opening checkout…') : t('Continue')}
               <span aria-hidden="true"><Icon name="arrow" /></span>
             </button>

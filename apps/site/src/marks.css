@@ -50,10 +50,6 @@
 .app-tile[data-app="Antigravity"] img { height: 72%; }
 .app-tile[data-app="Figma"] img { height: 80%; }
 .app-tile[data-app="Website"] svg { height: 81%; }
-:is(.clients, .source-options) .tile-face { background: none; box-shadow: none; }
-:is(.clients, .source-options) .app-tile:not([data-app="Website"]) .tile-face > * {
-  filter: brightness(0) invert(1) drop-shadow(0 1px 1px #0030804d);
-}
 @media (prefers-reduced-motion: no-preference) {
   :is(.clients, .source-options) .app-tile { transition: transform 220ms var(--ease-out); }
   :is(.clients, .source-options) button:active .app-tile { transform: scale(.96) translateY(1px); }

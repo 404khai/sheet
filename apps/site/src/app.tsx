@@ -197,7 +197,7 @@ function Closing({ onDownload }: { onDownload: () => void }) {
       <DownloadButton onClick={onDownload} />
       <HomebrewInstall />
       <div id="platforms">
-        <button className="platform-link" onClick={onDownload} aria-haspopup="dialog">{t('macOS, Windows & Linux')} <Icon name="next" /></button>
+        <button onClick={onDownload} aria-haspopup="dialog">{t('macOS, Windows & Linux')} <Icon name="next" /></button>
       </div>
     </section>
   )
