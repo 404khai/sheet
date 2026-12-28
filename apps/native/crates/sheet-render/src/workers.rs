@@ -83,6 +83,14 @@ pub fn spawn_background(work: impl FnOnce() + Send + 'static) -> io::Result<()> 
     Ok(())
 }
 
+/// Runs `work` on each of `items` across this thread's cores, keeping their order.
+pub fn each<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    match LANE.get().pool() {
+        Ok(pool) if items.len() > 1 => pool.install(|| items.par_iter().map(&work).collect()),
+        _ => items.iter().map(work).collect(),
+    }
+}
+
 pub(crate) fn frames<R: Sync, T: Send>(
     roots: &[R],
     work: impl Fn(&[R]) -> T + Sync,

@@ -17,13 +17,14 @@ use crate::{App, editor::Editor, icons::solid, playback::Playback};
 mod focus;
 mod inline;
 mod restyle;
+mod stage;
 mod targets;
 mod three;
 mod touch;
 pub(crate) use focus::FocusMotion;
 pub(crate) use targets::Targets;
 
-type Frame = (
+pub(crate) type Frame = (
     Arc<Document>,
     Arc<sheet_css::StyledTree>,
     Arc<sheet_layout::Layout>,
@@ -34,8 +35,16 @@ pub(crate) struct Prototype {
     pub current: NodeId,
     /// An inline session keeps the authored frame geometry, neighbours and camera.
     inline: bool,
-    /// A frame-local repaint must leave the other mounted frames reusable.
-    pub(crate) paint_gen: u64,
+    /// The frame last clicked. Pointing at a frame starts it, but only a click
+    /// lets it take the wheel from the canvas.
+    entered: Option<NodeId>,
+    /// Names the picture in `render`. The canvas repaints this frame when it moves.
+    paint_gen: u64,
+    stage: stage::Stage,
+    /// `render` holds only the current frame and its page box, not the page.
+    isolated: bool,
+    /// The page has to paint again, because it stopped or started running whole.
+    repaint: bool,
     pub hovered: Option<NodeId>,
     pub(crate) scenes: three::Scenes,
     scene_ids: Vec<NodeId>,
@@ -45,7 +54,6 @@ pub(crate) struct Prototype {
     hotspots_until: Option<f64>,
     pub render: Option<Frame>,
     basis: Option<Frame>,
-    local: bool,
     inputs: LiveInputs,
     sampled_at: f64,
     declarations: Declarations,
@@ -185,12 +193,47 @@ fn parent_chain(doc: &Document, from: Option<&str>, frame: &str) -> Vec<NodeId> 
     Vec::new()
 }
 
+/// Moves what is inside each scrolled container.
+fn scroll_boxes(render: &mut Frame, scroll: &HashMap<NodeId, [f32; 2]>) {
+    fn offset(
+        layout: &mut sheet_layout::Layout,
+        styled: &sheet_css::StyledTree,
+        scroll: &HashMap<NodeId, [f32; 2]>,
+        i: usize,
+        delta: [f32; 2],
+    ) {
+        if delta != [0.0; 2] {
+            let b = Arc::make_mut(&mut layout.boxes[i]);
+            b.rect[0] += delta[0];
+            b.rect[1] += delta[1];
+        }
+        let b = &layout.boxes[i];
+        let own = (!b.anonymous)
+            .then(|| styled.nodes[b.styled].node_id())
+            .flatten()
+            .and_then(|id| scroll.get(id))
+            .copied()
+            .unwrap_or([0.0; 2]);
+        for child in b.children.clone() {
+            offset(layout, styled, scroll, child, [delta[0] - own[0], delta[1] - own[1]]);
+        }
+    }
+    if !scroll.keys().any(|id| render.2.by_node.contains_key(id)) { return; }
+    let layout = Arc::make_mut(&mut render.2);
+    offset(layout, &render.1, scroll, 0, [0.0; 2]);
+    layout.recompute_bounds(&render.1);
+}
+
 impl Prototype {
     fn new(ed: &Editor, frame: NodeId) -> Self {
         Self {
             current: frame,
             inline: false,
+            entered: None,
             paint_gen: 0,
+            stage: Default::default(),
+            isolated: false,
+            repaint: false,
             hovered: None,
             scenes: Default::default(),
             scene_ids: Vec::new(),
@@ -200,7 +243,6 @@ impl Prototype {
             hotspots_until: None,
             render: None,
             basis: None,
-            local: false,
             inputs: LiveInputs::new(),
             sampled_at: 0.,
             declarations: HashMap::new(),
@@ -269,11 +311,12 @@ impl Prototype {
         (ed.screen_device(&self.current) == Some(Device::Phone)).then(|| phone_size(&ed.doc, &self.current, w))
     }
 
-    fn runtime_doc(&self, ed: &Editor) -> Document {
+    fn runtime_doc(&self, ed: &Editor, base: &Document, frame: &str) -> Document {
         let doc: &Document = &ed.doc;
-        let mut live = doc.clone();
+        let mut live = base.clone();
+        let current = frame == self.current;
         // A phone screen plays inside the phone mockup, at the phone's shape, scrolling.
-        if let Some(size) = self.phone_viewport(ed)
+        if let Some(size) = self.phone_viewport(ed).filter(|_| current)
             && let Some(device) = IPHONE_18_PRO.device()
             && let Some(Node::Element(root)) = live.nodes.get_mut(&self.current)
         {
@@ -281,8 +324,8 @@ impl Prototype {
                 .entry(sheet_model::frames::DEVICE_ATTRIBUTE.into())
                 .or_insert_with(|| device.id.into());
             PreviewDevice::Phone.apply_viewport(root, size);
-        } else if self.inline && ed.screen_device(&self.current) == Some(Device::Phone)
-            && let Some(Node::Element(root)) = live.nodes.get_mut(&self.current)
+        } else if (self.inline || !current) && ed.screen_device(frame) == Some(Device::Phone)
+            && let Some(Node::Element(root)) = live.nodes.get_mut(frame)
         {
             // Enable the same phone scrolling without adding a casing or changing its size.
             root.styles.insert("overflow-y".into(), "scroll !important".into());
@@ -309,7 +352,7 @@ impl Prototype {
             node.styles.extend(styles.iter().map(|(key, value)| ((*key).into(), value.clone())));
             if node.attributes.contains_key("hidden") { continue; }
             // `z-index` orders siblings only, so what holds an open popup goes over the rest too.
-            for id in parent_chain(doc, Some(id), &self.current).iter().skip(1).filter(|id| **id != self.current) {
+            for id in parent_chain(doc, Some(id), frame).iter().skip(1).filter(|id| *id != frame) {
                 if let Some(Node::Element(node)) = live.nodes.get_mut(id) {
                     node.styles.insert("z-index".into(), "50".into());
                     if node.styles.get("position").is_none_or(|p| p == "static") {
@@ -323,7 +366,7 @@ impl Prototype {
                 node.styles.insert("animation-name".into(), name.clone());
             }
         }
-        if let Some(mode) = &self.mode {
+        if let Some(mode) = self.mode.as_ref().filter(|_| current) {
             for id in [
                 Some(self.current.as_str()),
                 doc.nodes.get(&self.current).and_then(Node::parent_id),
@@ -352,41 +395,13 @@ impl Prototype {
         .unwrap_or_else(|| sheet_render::page_box(&ed.doc, &ed.page))
     }
 
-    fn relayout(&self, ed: &Editor, doc: &Document) -> Option<(sheet_css::StyledTree, sheet_layout::Layout)> {
-        // A live page can contain state from several frames. Splice into the last
-        // unscrolled layout, never into a sample with scroll or animation applied.
-        let live_page = self.inline || self.original.inline_frame.is_some();
-        let (styled, layout) = if live_page && self.canvas_version == ed.version
-            && let Some((_, styled, layout)) = &self.basis
-        {
-            (styled, layout)
-        } else if live_page && (!self.attrs.is_empty() || !self.texts.is_empty()) {
-            return None;
-        } else {
-            (&ed.styled, &ed.layout)
-        };
-        sheet_render::relayout_root_live(
-            doc,
-            &ed.page,
-            &ed.images,
-            styled,
-            layout,
-            &self.current,
-            self.viewport(ed),
-            self.state(),
-        )
-    }
-
     /// Refresh the authored cascade and layout after input or a saved design update.
     fn refresh(&mut self, ed: &Editor, clock: f64) {
-        let doc = self.runtime_doc(ed);
+        let base = self.set_stage(ed);
+        let doc = self.runtime_doc(ed, &base, &self.current);
         let state = self.state();
         let viewport = self.viewport(ed);
-        let partial = self.relayout(ed, &doc);
-        let local = partial.is_some();
-        let (styled, layout) = partial.unwrap_or_else(|| {
-            sheet_render::lay_out_live_in(&doc, &ed.page, viewport, &ed.images, state)
-        });
+        let (styled, layout) = sheet_render::lay_out_live_in(&doc, &ed.page, viewport, &ed.images, state);
         let env = sheet_css::Env { viewport };
         let sizes = sheet_render::container_sizes(&styled, &layout);
         let elements = tree_ids(&doc, &self.current);
@@ -404,13 +419,8 @@ impl Prototype {
             if e.attributes.contains_key(sheet_model::three::ATTRIBUTE) { scene_ids.push(id.clone()); }
             true
         }).collect();
-        let roots = if local {
-            vec![self.current.clone()]
-        } else {
-            doc.visible_roots(&ed.page)
-        };
+        let roots = doc.visible_roots(&ed.page);
         let live = sheet_css::StyledTree::live_styles(&doc, &roots, env, &sizes, state, &ids);
-        self.local = local;
         self.scene_ids = scene_ids;
         self.scroll_triggers = scroll_triggers;
         self.hovers = hovers;
@@ -536,49 +546,15 @@ impl Prototype {
             } else if changed {
                 let viewport = self.viewport(ed);
                 let state = self.state();
-                let (styled, layout) = self.relayout(ed, &next).unwrap_or_else(|| {
-                    sheet_render::lay_out_live_in(&next, &ed.page, viewport, &ed.images, state)
-                });
+                let (styled, layout) = sheet_render::lay_out_live_in(&next, &ed.page, viewport, &ed.images, state);
                 render = (Arc::new(next), Arc::new(styled), Arc::new(layout));
             }
             self.transitions.retain(|_, track| track.running(clock));
         }
-        if !self.scroll.is_empty() {
-            fn offset(
-                layout: &mut sheet_layout::Layout,
-                styled: &sheet_css::StyledTree,
-                scroll: &HashMap<NodeId, [f32; 2]>,
-                i: usize,
-                delta: [f32; 2],
-            ) {
-                if delta != [0.0; 2] {
-                    let b = Arc::make_mut(&mut layout.boxes[i]);
-                    b.rect[0] += delta[0];
-                    b.rect[1] += delta[1];
-                }
-                let b = &layout.boxes[i];
-                let own = (!b.anonymous)
-                    .then(|| styled.nodes[b.styled].node_id())
-                    .flatten()
-                    .and_then(|id| scroll.get(id))
-                    .copied()
-                    .unwrap_or([0.0; 2]);
-                for child in b.children.clone() {
-                    offset(
-                        layout,
-                        styled,
-                        scroll,
-                        child,
-                        [delta[0] - own[0], delta[1] - own[1]],
-                    );
-                }
-            }
-            let lay = Arc::make_mut(&mut render.2);
-            offset(lay, &render.1, &self.scroll, 0, [0.0, 0.0]);
-            lay.recompute_bounds(&render.1);
-        }
+        scroll_boxes(&mut render, &self.scroll);
         self.scenes.sync(&render, &self.current, &self.scene_ids, clock, &ed.images);
         self.render = Some(render);
+        self.paint_gen = crate::editor::next_frame_gen();
     }
 
     fn actions(
@@ -635,6 +611,7 @@ impl Prototype {
     }
 
     fn set(&mut self, id: NodeId, key: impl Into<String>, value: Option<String>) {
+        self.stage.note(&id);
         self.attrs.entry(id).or_default().insert(key.into(), value);
     }
 
@@ -653,8 +630,8 @@ impl Prototype {
                     if name == "hidden" { self.leaving.remove(&id); }
                     self.set(id, name, value);
                 }
-                Change::Text { id, text } => { self.texts.insert(id, text); }
-                Change::Place { trigger, target } => if let Some(styles) = self.beside(&trigger, &target) { self.placed.insert(target, styles); },
+                Change::Text { id, text } => { self.stage.note(&id); self.texts.insert(id, text); }
+                Change::Place { trigger, target } => if let Some(styles) = self.beside(&trigger, &target) { self.stage.note(&target); self.placed.insert(target, styles); },
             }
         }
     }
@@ -803,11 +780,7 @@ impl Editor {
     }
 
     fn invalidate_play(&mut self, play: &mut Prototype) {
-        if play.inline && play.local {
-            play.paint_gen = play.paint_gen.wrapping_add(1);
-        } else {
-            self.canvas_gen += 1;
-        }
+        if std::mem::take(&mut play.repaint) || !play.isolated { self.canvas_gen += 1; }
     }
 
     pub(crate) fn editing_camera(&self) -> Option<(PageId, [f32; 2], f32)> {
@@ -833,13 +806,13 @@ impl Editor {
         play.reset_frame(&self.doc, clock);
         play.refresh(self, clock);
         let current = play.current.clone();
+        self.invalidate_play(&mut play);
         self.prototype = Some(Box::new(play));
         if self.displayed_rect(&current).is_none() {
             self.stop_prototype();
             return;
         }
         self.fit_prototype();
-        self.canvas_gen += 1;
     }
 
     fn restore_canvas(&mut self, origin: &CanvasOrigin) {
@@ -854,8 +827,8 @@ impl Editor {
 
     pub(crate) fn stop_prototype(&mut self) {
         self.finish_focus();
-        if let Some(play) = self.prototype.take() {
-            self.canvas_gen += 1;
+        if let Some(mut play) = self.prototype.take() {
+            self.invalidate_play(&mut play);
             if play.inline { return; }
             self.restore_canvas(&play.original);
         }
@@ -870,9 +843,9 @@ impl Editor {
         play.active = None;
         play.refresh(self, clock);
         self.hovered = None;
+        self.invalidate_play(&mut play);
         self.show_prototype(play);
         self.fit_prototype();
-        self.canvas_gen += 1;
     }
 
     /// The frame can navigate, change devices or open a menu while maximized.
@@ -899,9 +872,11 @@ impl Editor {
                 play.reset_frame(&self.doc, clock);
             }
             play.refresh(self, clock);
+            self.invalidate_play(&mut play);
             self.show_prototype(play);
+        } else {
+            self.invalidate_play(&mut play);
         }
-        self.canvas_gen += 1;
     }
 
     /// Plays `frame` in place of the current one, keeping where Play returns to on exit.
@@ -914,7 +889,7 @@ impl Editor {
             play.trail.clear();
             play.reset_frame(&self.doc, clock);
             play.refresh(self, clock);
-            self.canvas_gen += 1;
+            self.invalidate_play(&mut play);
         }
         self.show_prototype(play);
         self.fit_prototype();

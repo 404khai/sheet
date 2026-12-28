@@ -241,13 +241,13 @@ fn figure_styles_reach_layout_spans_and_vector_exports() {
 #[test]
 fn coupled_frames_fall_back_and_captures_keep_the_same_pixels() {
     let parallel = multi_frame("", "");
-    let serial = multi_frame("main + main.never {color:red}", "");
+    let coupled = "main + main {--beside:1}";
+    let serial = multi_frame(coupled, "");
     let (_, _, commands) = lay_out_recorded(&serial, &None, no_images());
     assert_eq!(commands.len(), 0);
     for css in [
         "main {position:static !important}",
         "main {top:auto !important;bottom:auto !important}",
-        "@container (width > 100px) {p {color:blue}}",
     ] {
         let (_, _, lists) = lay_out_recorded(&multi_frame(css, ""), &None, no_images());
         assert_eq!(lists.len(), 0, "{css}");
@@ -256,6 +256,52 @@ fn coupled_frames_fall_back_and_captures_keep_the_same_pixels() {
     let reference = capture_or_skip(serial, &opts(None, 1.0)).expect("serial");
     assert_eq!((whole.width, whole.height), (reference.width, reference.height));
     assert!(whole.bytes == reference.bytes);
+
+    // Rules that stay inside a frame don't couple it to the others.
+    if workers::frames(&["a", "b"], |_| ()).is_none() { return; }
+    for css in [
+        "main {container-type:inline-size} @container (width > 10px) {p {color:blue;font-size:9px}}",
+        "p + p, main.never + main.never {color:blue} p:first-child {color:green}",
+    ] {
+        let doc = multi_frame(css, "<p>one</p><p>two</p>");
+        let (_, _, lists) = lay_out_recorded(&doc, &None, no_images());
+        assert_eq!(lists.len(), 12, "{css}");
+        let serial = multi_frame(&format!("{css}{coupled}"), "<p>one</p><p>two</p>");
+        let whole = capture_or_skip(doc, &opts(None, 1.0)).expect("parallel");
+        let reference = capture_or_skip(serial, &opts(None, 1.0)).expect("serial");
+        assert!(whole.bytes == reference.bytes, "{css}");
+    }
+}
+
+/// An added page is laid out frame by frame, and must match laying out its node whole.
+#[test]
+fn an_added_page_laid_out_in_parts_matches_the_whole_page() {
+    use sheet_model::frames::{PageSpec, page_node};
+    for open in [true, false] {
+        for css in ["", "p + p {margin-top:7px}", "main {container-type:inline-size} @container (width > 10px) {p {font-size:9px}}"] {
+            let mut doc = multi_frame(css, "<p>one</p><p>two</p>");
+            let page = page_node(PageSpec { name: "Two", order: 9000., width: 900., height: 700., background: None, open });
+            let id = page.id().to_owned();
+            let frames = doc.visible_roots(&None);
+            let mut ops = vec![sheet_model::Operation::NodeInsert { node: page }];
+            ops.extend(frames.iter().enumerate().map(|(i, f)| sheet_model::Operation::NodeMove { id: f.clone(), parent_id: Some(id.clone()), order: i as f64 }));
+            doc = doc.apply(&sheet_model::Transaction::new("Page", ops)).expect("page").document;
+            let page = Some(id);
+            let size = page_box(&doc, &page);
+            let roots = doc.visible_roots(&page);
+            let (styled, layout) = lay_out(&doc, &page, no_images());
+            let (whole_styled, whole) = lay_out_live_in(&doc, &page, size, no_images(), Default::default());
+            assert!(roots.len() == 1 && layout.boxes.len() > 12);
+            assert_eq!((&styled.by_id, &layout.by_node), (&whole_styled.by_id, &whole.by_node), "{css}");
+            assert_eq!(layout.size, whole.size);
+            for (a, b) in layout.boxes.iter().zip(&whole.boxes) {
+                assert_eq!((a.rect, a.styled, &a.children, a.hit_bounds, a.paint_bounds), (b.rect, b.styled, &b.children, b.hit_bounds, b.paint_bounds), "{css}");
+            }
+            for (a, b) in styled.nodes.iter().zip(&whole_styled.nodes) {
+                assert_eq!((a.parent, &a.children, &a.style), (b.parent, &b.children, &b.style), "{css}");
+            }
+        }
+    }
 }
 
 #[test]

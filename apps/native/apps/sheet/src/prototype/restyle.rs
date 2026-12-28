@@ -70,7 +70,7 @@ impl Prototype {
             ids.extend(doc.descendants(&index, &id));
             ids.insert(id);
         }
-        let roots = if self.local { vec![self.current.clone()] } else { doc.visible_roots(&ed.page) };
+        let roots = doc.visible_roots(&ed.page);
         let env = sheet_css::Env { viewport: self.viewport(ed) };
         let sizes = sheet_render::container_sizes(styled, layout);
         let fresh = StyledTree::live_styles(doc, &roots, env, &sizes, self.state(), &ids);

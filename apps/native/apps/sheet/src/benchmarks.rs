@@ -1072,3 +1072,138 @@ fn flat_page_navigation() {
     }
     report_navigation("overview", overview);
 }
+
+/// A mobile-first file: every page holds a row of phone screens sharing one
+/// stylesheet. `extra` adds rules that match differently in context.
+fn screens(db: &Db, pages: usize, frames: usize, extra: &str) -> (String, Vec<String>) {
+    use sheet_model::frames::{PageSpec, page_node};
+    let design = db.create("Screens").expect("create design");
+    let mut doc = db.get(&design.id).expect("read design").document;
+    let mut ids = Vec::new();
+    for page in 0..pages {
+        let node = page_node(PageSpec { name: &format!("Flow {page}"), order: 4096. * (page + 1) as f64, width: 1440., height: 1024., background: None, open: true });
+        let id = node.id().to_owned();
+        doc = doc.apply(&Transaction::new("Page", vec![Operation::NodeInsert { node }])).expect("page").document;
+        for start in (0..frames).step_by(40) {
+            // One import is capped at 5,000 nodes.
+            let mut html = String::new();
+            if page == 0 && start == 0 {
+                write!(html, "<style>.row{{display:flex;gap:8px;padding:8px;margin:4px;border-radius:12px;background:#f0f4f8;transition:background-color 120ms linear}}
+                 .row:hover{{background-color:#126fe3}}.row p{{margin:0;font-size:12px}}.go:active{{opacity:.6}}{extra}</style>").unwrap();
+            }
+            for frame in start..frames.min(start + 40) {
+                let (x, y) = ((frame % 20) * 440, (frame / 20) * 940);
+                write!(html, "<main class='screen' style='position:absolute;left:{x}px;top:{y}px;width:393px;height:852px;overflow:hidden;background:#fff'>").unwrap();
+                for row in 0..14 {
+                    write!(html, "<div class='row'><div class='avatar'></div><p>Person {page}-{frame}-{row}</p><p>Tap to open</p><button class='go'>Open</button></div>").unwrap();
+                }
+                html.push_str("</main>");
+            }
+            let plan = doc.import_html(&html, Target::Append { parent: Some(&id) }).expect("import");
+            doc = doc.apply(&Transaction::new("Screens", plan.operations)).expect("screens").document;
+        }
+        ids.push(id);
+    }
+    db.save(&design.id, &doc, 0).expect("save");
+    (design.id, ids)
+}
+
+/// What a person waits for in a large file: opening it, changing page, and each
+/// event on the live canvas, through the frame that shows the result.
+#[test]
+#[ignore = "release benchmark, see docs/performance.md"]
+fn live_screens() {
+    let number = |name: &str, or: usize| std::env::var(name).map_or(or, |s| s.parse().expect(name));
+    let (pages, frames) = (number("SHEET_BENCH_PAGES", 4), number("SHEET_BENCH_FRAMES", 100));
+    let median = |mut v: Vec<u128>| { v.sort_unstable(); (v[v.len() / 2], v[v.len() - 1]) };
+    println!("case,action,median_us,max_us");
+    for (case, extra) in [
+        ("plain", ""),
+        ("siblings", ".row + .row{border-top:1px solid #ddd}"),
+        ("containers", ".screen{container-type:inline-size}@container (min-width:300px){.row{gap:10px}}"),
+    ] {
+        let dir = tempfile::tempdir().expect("library");
+        let path = dir.path().join("sheet.db");
+        let (id, ids) = {
+            let app = App::init_at(path.clone(), true);
+            screens(app.db.as_ref().expect("database"), pages, frames, extra)
+        };
+        let started = Instant::now();
+        // Not headless: thumbnails would otherwise be drawn before the first frame.
+        let images = App::images(&path);
+        let app = App::from_startup(super::Startup::new(path.clone()).open(), true, images);
+        println!("{case},startup,{0},{0}", started.elapsed().as_micros());
+        let mut rt = rune::Runtime::new(app, crate::view, (1440.0, 900.0), rune::Env::default());
+        rt.poll = Some(crate::poll);
+        rt.frame(1.0 / 60.0);
+        let timed = |rt: &mut rune::Runtime<App>, name: &str, f: &mut dyn FnMut(&mut rune::Runtime<App>)| {
+            let start = Instant::now();
+            f(rt);
+            let action = start.elapsed().as_micros();
+            rt.frame(1.0 / 60.0);
+            println!("{case},{name},{action},{}", start.elapsed().as_micros());
+        };
+        timed(&mut rt, "open", &mut |rt| rt.update(|a, _| a.open(&id)));
+        for (n, page) in ids.iter().enumerate() {
+            timed(&mut rt, &format!("page {n}"), &mut |rt| rt.update(|a, _| a.with_editor(|e, _| e.switch_page(Some(page.clone())))));
+        }
+        let ed = rt.state.editor_mut().expect("editor");
+        ed.forget_page_layouts();
+        let start = Instant::now();
+        while start.elapsed().as_secs() < 5 && !rt.state.editor().is_some_and(|e| e.pages_ready()) {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        println!("{case},all pages ready,{0},{0}", start.elapsed().as_micros());
+        for (n, page) in ids.iter().enumerate().take(2) {
+            timed(&mut rt, &format!("ready page {n}"), &mut |rt| rt.update(|a, _| a.with_editor(|e, _| e.switch_page(Some(page.clone())))));
+        }
+        timed(&mut rt, "page again", &mut |rt| rt.update(|a, _| a.with_editor(|e, _| e.switch_page(Some(ids[0].clone())))));
+        rt.update(|a, tx| a.with_editor(|e, db| {
+            e.live_canvas = false;
+            e.set_camera([40., 40.], 0.8);
+            e.enter_live_canvas(db, tx);
+        }));
+        rt.frame(1.0 / 60.0);
+        let ed = rt.state.editor().expect("editor");
+        assert!(ed.live_canvas);
+        let screens = ed.index.children(&ids[0]).to_vec();
+        let point = |ed: &crate::editor::Editor, id: &str| {
+            let [x, y, w, h] = ed.displayed_rect(id).expect("row");
+            (ed.viewport[0] + ed.pan[0] + (x + w * 0.3) * ed.zoom, ed.viewport[1] + ed.pan[1] + (y + h / 2.) * ed.zoom)
+        };
+        let rows: Vec<Vec<(f32, f32)>> = screens[..2].iter().map(|s| ed.index.children(s).iter().map(|r| point(ed, r)).collect()).collect();
+        let mut log: std::collections::BTreeMap<&str, Vec<u128>> = Default::default();
+        let mut time = |rt: &mut rune::Runtime<App>, name, f: &mut dyn FnMut(&mut rune::Runtime<App>)| {
+            let start = Instant::now();
+            f(rt);
+            rt.frame(1.0 / 60.0);
+            log.entry(name).or_default().push(start.elapsed().as_micros());
+        };
+        for i in 0..12 {
+            let (x, y) = rows[i % 2][3];
+            time(&mut rt, "press another screen", &mut |rt| { rt.pointer_move(x, y); rt.pointer_down(x, y); });
+            time(&mut rt, "release", &mut |rt| rt.pointer_up(x, y));
+            for (n, &(x, y)) in rows[i % 2][4..].iter().enumerate() {
+                time(&mut rt, "hover", &mut |rt| rt.pointer_move(x, y));
+                time(&mut rt, "transition frame", &mut |_| ());
+                if n % 4 == 0 {
+                    time(&mut rt, "press", &mut |rt| rt.pointer_down(x, y));
+                    time(&mut rt, "release", &mut |rt| rt.pointer_up(x, y));
+                }
+            }
+        }
+        for (name, values) in log {
+            let (mid, max) = median(values);
+            println!("{case},{name},{mid},{max}");
+        }
+        // Resting on a tile reads its design before the click.
+        drop(rt);
+        let app = App::init_at(path.clone(), true);
+        let ahead = Db::open_worker(&path).expect("worker").current_design(&id).expect("read");
+        let mut rt = rune::Runtime::new(app, crate::view, (1440.0, 900.0), rune::Env::default());
+        rt.frame(1.0 / 60.0);
+        timed(&mut rt, "open after resting on its tile", &mut |rt| rt.update(|a, _| a.open(&id)));
+        drop(ahead);
+    }
+}

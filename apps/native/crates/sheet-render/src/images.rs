@@ -211,6 +211,8 @@ pub struct Images {
     /// Fetches web images in place of this process's own client.
     download: Option<AssetSource>,
     untrusted: Option<Untrusted>,
+    /// Reads how large an image is without decoding it. See [`Images::measuring`].
+    measures: bool,
 }
 
 impl Default for Images {
@@ -222,7 +224,7 @@ impl Default for Images {
 impl Images {
     /// `background`: load remote images on a thread instead of inline.
     pub fn new(assets: AssetSource, background: bool) -> Images {
-        Images { three: Arc::default(), slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, decode_side: MAX_SIDE, sources: Sources::All, remote_via: None, ask: None, download: None, untrusted: None }
+        Images { three: Arc::default(), slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, decode_side: MAX_SIDE, sources: Sources::All, remote_via: None, ask: None, download: None, untrusted: None, measures: false }
     }
 
     /// A store that decodes nothing itself: `ask` is told each source once, and the owner
@@ -390,6 +392,13 @@ impl Images {
         Images { remote_via: Some(Box::new(self.clone())), ..self.synchronous() }
     }
 
+    /// For laying out a page nobody looks at yet: stored images give their size from the file's
+    /// header, with no pixels, and remote ones not here yet are reported by [`Images::awaiting`]
+    /// instead of fetched.
+    pub fn measuring(&self) -> Images {
+        Images { measures: true, ..self.synchronous() }
+    }
+
     pub fn inline_local(&self) -> Images {
         Images { background: false, remote_via: Some(Box::new(self.clone())), ..self.clone() }
     }
@@ -451,7 +460,7 @@ impl Images {
 
     pub(crate) fn fetches_inline(&self, src: &str) -> bool {
         let src = src.trim();
-        if self.background || matches!(self.sources, Sources::Embedded) || !(src.starts_with("https://") || src.starts_with("http://")) {
+        if self.background || self.measures || matches!(self.sources, Sources::Embedded) || !(src.starts_with("https://") || src.starts_with("http://")) {
             return false;
         }
         if let Some(via) = &self.remote_via {
@@ -566,6 +575,10 @@ impl Images {
             drop(slots);
             return via.fetch(src, side);
         }
+        if remote && self.measures {
+            AWAITED.set(true);
+            return None;
+        }
         if let Some(ask) = &self.ask {
             let ready = slots.iter().filter(|(limit, _)| **limit > side).filter_map(|(&limit, entries)| {
                 let Slot::Ready { pixels, size, .. } = &entries.get(src)?.slot else { return None };
@@ -626,7 +639,8 @@ impl Images {
         let key: Arc<str> = Arc::from(src);
         entries.insert(key.clone(), Entry { slot: Slot::Loading(token), used });
         drop(slots);
-        let slot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(src, &self.assets, self.download.as_ref(), self.untrusted.as_ref(), side)))
+        let read = if self.measures { measure } else { load };
+        let slot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(src, &self.assets, self.download.as_ref(), self.untrusted.as_ref(), side)))
             .unwrap_or_else(|_| Slot::Failed(Failure { reason: "decoding", detail: format!("decoding {} stopped unexpectedly", short(src)) }));
         let out = match &slot {
             Slot::Ready { pixels, size, .. } => Some((pixels.clone(), *size)),
@@ -944,6 +958,22 @@ fn load(src: &str, assets: &AssetSource, download: Option<&AssetSource>, untrust
     };
     Slot::Ready { pixels, size: (w as f32, h as f32), svg: None }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+/// The size [`load`] gives `src`, behind a single blank pixel.
+fn measure(src: &str, assets: &AssetSource, download: Option<&AssetSource>, untrusted: Option<&Untrusted>, _: u32) -> Slot {
+    let bytes = match bytes_of(src, assets, download, untrusted) {
+        Ok(b) => b,
+        Err(e) => return Slot::Failed(e),
+    };
+    match intrinsic_size(&bytes) {
+        Ok(size) => Slot::Ready { pixels: Pixels::from_rgba(1, 1, vec![0; 4]), size, svg: None },
+        Err(e) => Slot::Failed(Failure { reason: "decoding", detail: format!("could not read {}: {e}", short(src)) }),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+use load as measure;
 
 #[cfg(target_arch = "wasm32")]
 fn load(src: &str, _: &AssetSource, _: Option<&AssetSource>, _: Option<&Untrusted>, _: u32) -> Slot {

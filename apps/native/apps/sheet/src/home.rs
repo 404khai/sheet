@@ -4,6 +4,8 @@
 mod header;
 mod previews;
 
+pub(crate) use previews::{Finished as Kept, first_screen};
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -34,13 +36,15 @@ pub struct Thumb {
     /// `None` once it shows every image it asks for (or they failed): images that arrive
     /// for other designs then leave it alone, and it is kept on disk between launches.
     awaiting: Option<(u64, sheet_render::Images)>,
+    /// An older drawing, shown until the current one is ready.
+    stale: bool,
     /// `None` for a file that could not be read or drawn.
     pub preview: Option<Rc<Preview>>,
 }
 
 impl Thumb {
     fn needs_redraw(&self) -> bool {
-        self.awaiting.as_ref().is_some_and(|(seen, batch)| *seen != batch.generation())
+        self.stale || self.awaiting.as_ref().is_some_and(|(seen, batch)| *seen != batch.generation())
     }
 }
 
@@ -138,7 +142,7 @@ impl Home {
         }
     }
 
-    /// Lists active files again and drops previews that are out of date.
+    /// Lists active files again and forgets previews of designs that are gone.
     pub fn refresh(&mut self, db: &sheet_db::Db) {
         match db.projects().and_then(|projects| Ok((projects, db.project_heads()?))) {
             Ok((projects, list)) => {
@@ -169,10 +173,10 @@ impl Home {
         self.by_name_order.take();
         self.redraw_rows();
         self.error = None;
-        // Drop stale thumbnails, including designs deleted by another client.
+        // Forget designs deleted by another client. An edited one keeps showing its last
+        // thumbnail while the next is drawn.
         if !self.previews.is_empty() && let Ok(revisions) = db.design_revisions() {
-            // A page keeps showing the last one while its desktop draws the next.
-            self.previews.retain(|id, thumb| revisions.get(id).is_some_and(|r| crate::LINKED || *r == thumb.revision));
+            self.previews.retain(|id, _| revisions.contains_key(id));
         }
     }
 
@@ -209,13 +213,28 @@ fn thumb_path(dir: &Path, id: &str, revision: i64, stamp: i64) -> Option<PathBuf
     id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-').then(|| dir.join(format!("{id}@v3-{revision}-{stamp}.png")))
 }
 
-/// The thumbnail kept for `id` at `revision` and `stamp`; an empty file is a page that draws nothing.
-fn read_thumb(dir: &Path, id: &str, revision: i64, stamp: i64) -> Option<Preview> {
-    let bytes = std::fs::read(thumb_path(dir, id, revision, stamp)?).ok()?;
+/// A kept thumbnail; an empty file is a page that draws nothing.
+fn read_thumb(path: &Path) -> Option<Preview> {
+    let bytes = std::fs::read(path).ok()?;
     if bytes.is_empty() {
         return Some(Preview::Empty);
     }
     sheet_render::capture::decode_png(&bytes).ok().map(Preview::Image)
+}
+
+/// The newest thumbnail kept for each design, with the revision and asset stamp it shows.
+fn kept_thumbs(dir: &Path) -> HashMap<String, (i64, i64, PathBuf)> {
+    let mut kept: HashMap<String, (i64, i64, PathBuf)> = HashMap::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some((id, version)) = name.to_str().and_then(|n| n.strip_suffix(".png")?.split_once("@v3-")) else { continue };
+        let Some((revision, stamp)) = version.split_once('-') else { continue };
+        let (Ok(revision), Ok(stamp)) = (revision.parse(), stamp.parse()) else { continue };
+        if kept.get(id).is_none_or(|(r, s, _)| (*r, *s) < (revision, stamp)) {
+            kept.insert(id.to_owned(), (revision, stamp, entry.path()));
+        }
+    }
+    kept
 }
 
 /// Keeps `preview` for the next launch and drops the design's older ones. A cache: when it
@@ -378,6 +397,7 @@ impl App {
         if let crate::Screen::Home(h) = &mut self.screen {
             if on {
                 h.hovered = Some(key.to_owned());
+                if let (Ok(db), Some(id)) = (&self.db, key.strip_prefix("tile/")) { h.read_ahead(db, id); }
             } else if h.hovered.as_deref() == Some(key) {
                 h.hovered = None;
             }
@@ -934,5 +954,93 @@ mod tests {
         assert!(matches!(db.get(&a.id), Err(sheet_db::DbError::NotFound { .. })));
         assert!(db.get(&b.id).is_ok());
         assert!(db.get(&prior.id).expect("prior archive is untouched").summary.archived_at.is_some());
+    }
+
+    /// A library on disk with `n` drawn designs, their thumbnails kept.
+    fn kept_library(n: usize) -> (tempfile::TempDir, sheet_db::Db, Vec<String>) {
+        let dir = tempfile::tempdir().expect("directory");
+        let db = sheet_db::Db::open(&dir.path().join("sheet.db")).expect("open");
+        let ids: Vec<_> = (0..n).map(|i| db.create(&format!("Design {i}")).expect("create").id).collect();
+        let picture = Preview::Image(rune::Pixels::from_rgba(2, 1, vec![9; 8]));
+        for id in &ids {
+            write_thumb(&dir.path().join("thumbnails"), id, 0, db.asset_stamp().expect("stamp"), &picture);
+        }
+        (dir, db, ids)
+    }
+
+    fn live_home(db: &sheet_db::Db, dir: &Path) -> (Home, std::sync::mpsc::Receiver<()>) {
+        let mut home = Home::new(sheet_render::Images::default(), sheet_shaders::Player::spawn(), Some(dir.join("thumbnails")));
+        let (wake, ready) = std::sync::mpsc::channel();
+        home.on_previews_ready(move || { let _ = wake.send(()); });
+        home.refresh(db);
+        (home, ready)
+    }
+
+    #[test]
+    fn the_first_frame_has_every_kept_thumbnail_and_draws_none_again() {
+        let (dir, db, ids) = kept_library(12);
+        let (mut home, _) = live_home(&db, dir.path());
+        home.show_kept(first_screen(&db, &dir.path().join("thumbnails")));
+        assert!(ids.iter().all(|id| matches!(home.previews[id].preview.as_deref(), Some(Preview::Image(_)))));
+        assert!(!home.previews_pending());
+    }
+
+    #[test]
+    fn an_edited_design_shows_its_last_thumbnail_until_the_new_one_is_drawn() {
+        let (dir, db, ids) = kept_library(3);
+        let record = db.get(&ids[1]).expect("record");
+        db.save(&ids[1], &record.document, 0).expect("edit");
+        let (mut home, ready) = live_home(&db, dir.path());
+        let mut shown = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while home.previews_pending() {
+            home.build_previews(&db, Duration::ZERO);
+            shown.extend(home.previews.get(&ids[1]).map(|t| (t.stale, matches!(t.preview.as_deref(), Some(Preview::Image(_))))));
+            let _ = ready.recv_timeout(Duration::from_millis(20));
+            assert!(Instant::now() < deadline);
+        }
+        assert_eq!(home.previews.len(), 3);
+        assert!(!home.previews[&ids[1]].stale && matches!(home.previews[&ids[1]].preview.as_deref(), Some(Preview::Empty)));
+        assert!(shown.iter().filter(|(stale, _)| *stale).all(|(_, picture)| *picture));
+        // Editing it again while Home is open leaves the picture up too.
+        db.save(&ids[1], &record.document, 1).expect("edit");
+        home.refresh(&db);
+        assert!(home.previews.contains_key(&ids[1]) && home.previews_pending());
+    }
+
+    #[test]
+    fn a_new_asset_leaves_designs_without_one_alone() {
+        let (dir, db, ids) = kept_library(2);
+        db.create_asset(None, "dot.png", "image/png", &sheet_render::capture::encode_png(&rune::Pixels::from_rgba(1, 1, vec![1; 4])).expect("png")).expect("asset");
+        let thumbs = dir.path().join("thumbnails");
+        assert!(!db.mentions_assets(&ids[0]).expect("read"));
+        let kept = first_screen(&db, &thumbs);
+        assert_eq!(kept.len(), 2, "the old pictures show at once");
+        let (mut home, _) = live_home(&db, dir.path());
+        home.loader = Default::default();
+        while home.previews_pending() { home.build_previews(&db, Duration::MAX); }
+        for id in &ids {
+            assert!(matches!(home.previews[id].preview.as_deref(), Some(Preview::Image(_))), "a blank page would draw as empty");
+            assert_eq!(kept_thumbs(&thumbs)[id].1, db.asset_stamp().expect("stamp"));
+        }
+    }
+
+    #[test]
+    #[ignore = "release benchmark, see docs/performance.md"]
+    fn kept_thumbnails() {
+        let (dir, db, ids) = kept_library(24);
+        let thumbs = dir.path().join("thumbnails");
+        let (w, h) = (THUMB.0 as u32 * 2, THUMB.1 as u32 * 2);
+        let pixels = (0..w * h).flat_map(|i| { let v = (i / 7 % 251) as u8 ^ (i / w) as u8; [v, v / 2, 255 - v, 255] }).collect();
+        let picture = Preview::Image(rune::Pixels::from_rgba(w, h, pixels));
+        for id in &ids { write_thumb(&thumbs, id, 0, db.asset_stamp().expect("stamp"), &picture); }
+        for _ in 0..3 {
+            let start = Instant::now();
+            assert_eq!(first_screen(&db, &thumbs).len(), ids.len());
+            let together = start.elapsed();
+            let start = Instant::now();
+            for (_, _, path) in kept_thumbs(&thumbs).values() { assert!(read_thumb(path).is_some()); }
+            println!("kept thumbnails, together {}us, one at a time {}us", together.as_micros(), start.elapsed().as_micros());
+        }
     }
 }

@@ -225,8 +225,19 @@ struct Startup {
     path: std::path::PathBuf,
     prefs_file: Option<std::path::PathBuf>,
     prefs: settings::Prefs,
+    /// Thumbnails for the first frame.
+    kept: Vec<home::Kept>,
     #[cfg(target_os = "macos")]
     existing_readers: store_watch::ExistingReaders,
+}
+
+/// One folder per database file, so a copy (`SHEET_DATA_DIR`, a test db) beside the
+/// real one never reads or replaces its thumbnails.
+fn thumbs_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    (path.as_os_str() != ":memory:").then(|| match path.file_stem().and_then(|s| s.to_str()) {
+        Some(stem) if path.file_name().is_some_and(|n| n != "sheet.db") => path.with_file_name(format!("thumbnails-{stem}")),
+        _ => path.with_file_name("thumbnails"),
+    })
 }
 
 impl Startup {
@@ -234,17 +245,24 @@ impl Startup {
         let prefs_file = (path.as_os_str() != ":memory:").then(|| path.with_file_name("settings.json"));
         let prefs = prefs_file.as_deref().map(settings::Prefs::load_at).unwrap_or_default();
         Self {
-            path, prefs_file, prefs,
+            path, prefs_file, prefs, kept: Vec::new(),
             #[cfg(target_os = "macos")]
             existing_readers: Default::default(),
         }
     }
 
     fn open(self) -> (Self, Result<Db, String>) {
-        let startup = self;
         #[cfg(target_os = "macos")]
-        let startup = Self { existing_readers: store_watch::ExistingReaders::detect(&startup.path), ..startup };
+        let existing_readers = store_watch::ExistingReaders::detect(&self.path);
+        let mut startup = Self {
+            #[cfg(target_os = "macos")]
+            existing_readers,
+            ..self
+        };
         let db = Db::open(&startup.path).map_err(|e| e.to_string());
+        if let (Ok(db), Some(dir)) = (&db, thumbs_dir(&startup.path)) {
+            startup.kept = home::first_screen(db, &dir);
+        }
         (startup, db)
     }
 }
@@ -265,18 +283,14 @@ impl App {
     }
 
     fn from_startup((startup, db): (Startup, Result<Db, String>), headless: bool, images: sheet_render::Images) -> App {
-        let Startup { path, prefs_file, prefs, .. } = startup;
+        let Startup { path, prefs_file, prefs, kept, .. } = startup;
         let player = sheet_shaders::Player::spawn();
         let kits_file = (path.as_os_str() != ":memory:").then(|| path.clone());
-        // One folder per database file, so a copy (`SHEET_DATA_DIR`, a test db) beside the
-        // real one never reads or replaces its thumbnails.
-        let thumbs = (path.as_os_str() != ":memory:").then(|| match path.file_stem().and_then(|s| s.to_str()) {
-            Some(stem) if path.file_name().is_some_and(|n| n != "sheet.db") => path.with_file_name(format!("thumbnails-{stem}")),
-            _ => path.with_file_name("thumbnails"),
-        });
+        let thumbs = thumbs_dir(&path);
         let mut home = Home::new(images.clone(), player.clone(), thumbs.clone());
         match &db {
             Ok(db) => {
+                home.show_kept(kept);
                 home.refresh(db);
                 // The window shows first. A live window schedules thumbnails from poll.
                 // A snapshot has no frames after the first, so it lays them all out now and
@@ -918,6 +932,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             if !e.publish_focus(db) {
                 tx.wake_after(Duration::from_millis(100));
             }
+            e.lay_out_pages_ahead(clock, s.save_wake.as_ref(), tx);
             #[cfg(target_os = "macos")]
             s.existing_readers.poll(db, clock, tx);
             // Agent comments and asset uploads can change without a canvas edit.

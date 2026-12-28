@@ -790,6 +790,17 @@ impl Layout {
         }
     }
 
+    /// Updates box `i` after its children changed.
+    pub fn recompute_box_bounds(&mut self, i: usize, st: &StyledTree) {
+        let (hit, paint, unclipped_svg) = box_bounds(i, &self.boxes[i], st, |c| {
+            (self.boxes[c].hit_bounds, self.boxes[c].paint_bounds, self.boxes[c].unclipped_svg)
+        });
+        let b = Arc::make_mut(&mut self.boxes[i]);
+        b.hit_bounds = hit;
+        b.paint_bounds = paint;
+        b.unclipped_svg = unclipped_svg;
+    }
+
     /// Updates root box 0's conservative subtree bounds after a single top-level root is spliced.
     pub fn recompute_root_bounds(&mut self) {
         let Some(root) = self.boxes.first() else { return };

@@ -4,8 +4,18 @@
 use rune::{Cursor, Drag, Phase, Tx};
 use sheet_model::NodeId;
 
-use super::{Editor, Prototype, frame_for, parent_chain, targets};
+use super::{Editor, Prototype, parent_chain, targets};
 use crate::editor::{Gesture, Tool};
+
+impl Prototype {
+    /// Whether pointing at another frame may start it. A clicked frame keeps the
+    /// session while it has a focused field, an open menu or something running.
+    fn yields(&self) -> bool {
+        self.active.is_none() && (self.entered.as_ref() != Some(&self.current)
+            || self.focused.is_none() && self.placed.is_empty() && self.leaving.is_empty() && self.hovers.is_empty()
+                && self.timers.is_empty() && self.momentum.is_none() && self.touch.is_none() && !self.animating)
+    }
+}
 
 impl Editor {
     pub(crate) fn playable_root(&self, frame: &str) -> bool {
@@ -44,19 +54,17 @@ impl Editor {
     }
 
     fn inline_frame_at(&self, point: [f32; 2]) -> Option<NodeId> {
-        // Test the live tree, including open menus and scrolled content. Testing
-        // just the active root would also let clicks pass through its neighbours.
-        let hit = match self.prototype.as_ref().and_then(|play| play.render.as_ref()) {
-            Some((_, styled, layout)) => self.hit_layout(styled, layout, 0, point, true),
-            None => self.hit_layout(&self.styled, &self.layout, 0, point, true),
-        }?;
-        let frame = frame_for(&self.doc, &hit)?;
+        let frame = self.frame_at(point)?;
         (self.prototype.as_ref().is_some_and(|p| p.current == frame)
             || self.can_play(&frame, &frame)).then_some(frame)
     }
 
     pub(crate) fn activate_inline(&mut self, frame: NodeId, tx: &mut Tx) {
-        if self.prototype.as_ref().is_some_and(|p| p.current == frame) { return; }
+        if let Some(play) = self.prototype.as_mut().filter(|p| p.current == frame) {
+            play.entered = Some(frame);
+            return;
+        }
+        let entered = Some(frame.clone());
         let mut play = if let Some(mut play) = self.prototype.take() {
             // Carry input values, toggles and scroll positions, but no pressed,
             // focused or hovered state, into the next frame.
@@ -71,16 +79,22 @@ impl Editor {
             Box::new(Prototype::new(self, frame))
         };
         play.inline = true;
+        play.entered = entered;
         play.reset_frame(&self.doc, tx.clock());
         play.refresh(self, tx.clock());
+        self.invalidate_play(&mut play);
         self.show_prototype(play);
-        self.canvas_gen += 1;
     }
 
     pub(crate) fn inline_hover(&mut self, point: Option<[f32; 2]>, tx: &mut Tx) {
         let over = point.and_then(|p| self.inline_frame_at(p));
         let changed = self.hovered != over;
         self.hovered = over;
+        if let Some(frame) = &self.hovered && self.prototype.as_ref().is_none_or(|p| p.current != *frame && p.yields()) {
+            let entered = self.prototype.as_ref().and_then(|p| p.entered.clone());
+            self.activate_inline(frame.clone(), tx);
+            if let Some(play) = &mut self.prototype { play.entered = entered; }
+        }
         if let Some(play) = &self.prototype {
             let at = point.filter(|_| self.hovered.as_ref() == Some(&play.current));
             if changed {
@@ -122,8 +136,8 @@ impl Editor {
                     play.hovered = None;
                     play.press(None);
                     play.refresh(self, tx.clock());
+                    self.invalidate_play(&mut play);
                     self.show_prototype(play);
-                    self.canvas_gen += 1;
                 }
                 self.gesture = Gesture::Panning { pan_at_press: self.pan };
                 return;
@@ -137,7 +151,7 @@ impl Editor {
     }
 
     pub(crate) fn inline_wheel(&mut self, point: [f32; 2], delta: [f32; 2], tx: &mut Tx) -> bool {
-        self.prototype.as_ref().is_some_and(|play| self.inline_frame_at(point).as_ref() == Some(&play.current))
+        self.prototype.as_ref().is_some_and(|play| play.entered.as_ref() == Some(&play.current) && self.inline_frame_at(point).as_ref() == Some(&play.current))
             && self.prototype_wheel(point, delta, tx.clock())
     }
 }
@@ -226,14 +240,16 @@ mod tests {
             rt.key(KeyEvent { key: Key::Text(key.into()), mods: Default::default() });
         }
         rt.frame(0.016);
-        let (live, ..) = session(&rt).render.as_ref().expect("live");
+        let (live, ..) = editor(&rt).live_frame(&field).expect("live");
         assert_eq!(live.element(&field).unwrap().attributes["value"], "f z");
+        let (live, ..) = editor(&rt).live_frame(&toggle).expect("the frame it left keeps its state");
         assert!(live.element(&toggle).unwrap().attributes.contains_key("checked"));
         click(&mut rt, &still);
         assert!(session(&rt).focused.is_none());
         click(&mut rt, &toggle);
-        let (live, ..) = session(&rt).render.as_ref().expect("live");
+        let (live, ..) = editor(&rt).live_frame(&toggle).expect("live");
         assert!(!live.element(&toggle).unwrap().attributes.contains_key("checked"));
+        let (live, ..) = editor(&rt).live_frame(&field).expect("live");
         assert_eq!(live.element(&field).unwrap().attributes["value"], "f z");
         rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
         rt.frame(0.016);
@@ -250,7 +266,7 @@ mod tests {
         click(&mut rt, &toggle);
         click(&mut rt, &field);
         let checked = |rt: &Runtime<App>| {
-            let (_, styled, _) = session(rt).render.as_ref().unwrap();
+            let (_, styled, _) = editor(rt).live_frame(&toggle).unwrap();
             styled.nodes[styled.by_id[&toggle]].attributes.contains_key("checked")
         };
         assert!(checked(&rt));
@@ -452,5 +468,121 @@ mod tests {
         rt.frame(0.016);
         assert_eq!(editor(&rt).pan[1], start[1] + 65.);
         assert_eq!(editor(&rt).revision(), revision);
+    }
+
+    /// Two phone screens on an added page, in a file whose rules read siblings and containers.
+    fn screens() -> (Runtime<App>, [String; 2], [Vec<String>; 2]) {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        let mut frames = Vec::new();
+        app.with_editor(|ed, db| {
+            ed.add_page(db);
+            let page = ed.page.clone();
+            let screen = |x: usize| format!("<main class='screen' style='position:absolute;left:{x}px;top:0;width:390px;height:800px'>{}</main>",
+                "<div class='row'><p>Row</p><input type='checkbox' style='width:20px;height:20px'></div>".repeat(3));
+            let html = format!("<style>.screen{{container-type:inline-size;background:#fff}}.row{{height:60px;background:#eee}}.row + .row{{margin-top:8px}}
+                .row:hover{{background:#0000ff}}@container (min-width:300px){{.row{{height:70px}}}}</style>{}{}", screen(0), screen(440));
+            let plan = ed.doc.import_html(&html, sheet_model::html::Target::Append { parent: page.as_deref() }).expect("html");
+            ed.transact(db, sheet_model::Transaction::new("Screens", plan.operations));
+            frames = ed.index.children(page.as_deref().expect("page")).to_vec();
+        });
+        let mut rt = Runtime::new(app, crate::view, (1540., 960.), rune::Env::default());
+        rt.on_key = Some(crate::on_key);
+        rt.poll = Some(crate::poll);
+        rt.frame(0.);
+        rt.settle_all();
+        rt.click("canvas/mode/live");
+        rt.frame(0.4);
+        rt.settle_all();
+        let rows = frames.iter().map(|f| editor(&rt).index.children(f).to_vec()).collect::<Vec<_>>();
+        (rt, frames.try_into().expect("two"), rows.try_into().expect("two"))
+    }
+
+    #[test]
+    fn a_live_frame_runs_alone_whatever_its_page_and_rules() {
+        let (mut rt, frames, rows) = screens();
+        let before = (editor(&rt).layout.clone(), editor(&rt).styled.clone());
+        let checkbox = |rt: &Runtime<App>, row: &str| editor(rt).index.children(row)[1].clone();
+        let first = checkbox(&rt, &rows[0][1]);
+        click(&mut rt, &first);
+        rt.settle_all();
+        let ed = editor(&rt);
+        let (doc, styled, layout) = ed.live_frame(&first).expect("live").clone();
+        assert!(session(&rt).whole_page().is_none(), "sibling rules and containers stay inside a frame");
+        assert!(doc.nodes.len() < ed.doc.nodes.len() && !layout.by_node.contains_key(&frames[1]));
+        for row in &rows[0] {
+            assert_eq!(layout.boxes[layout.by_node[row]].rect, ed.layout.boxes[ed.layout.by_node[row]].rect);
+        }
+        let blue = |styled: &sheet_css::StyledTree, id: &str| styled.nodes[styled.by_id[id]].style.background_color.to_hex() == "#0000ff";
+        assert!(blue(&styled, &rows[0][1]) && !blue(&styled, &rows[0][2]));
+        assert!(std::sync::Arc::ptr_eq(&before.0, &ed.layout) && std::sync::Arc::ptr_eq(&before.1, &ed.styled), "the page itself never lays out again");
+        let painted = ed.canvas_gen;
+
+        let second = checkbox(&rt, &rows[1][0]);
+        click(&mut rt, &second);
+        rt.settle_all();
+        let ed = editor(&rt);
+        assert_eq!(session(&rt).current, frames[1]);
+        assert_eq!(ed.canvas_gen, painted, "moving to another frame repaints only the two");
+        for id in [&first, &second] {
+            let (doc, ..) = ed.live_frame(id).expect("both keep their state");
+            assert!(doc.element(id).expect("box").attributes.contains_key("checked"));
+        }
+        let (_, styled, _) = ed.live_frame(&first).expect("rested");
+        assert!(!blue(styled, &rows[0][1]), "the pointer left it");
+    }
+
+    #[test]
+    fn pointing_at_a_frame_starts_it_without_taking_focus_or_the_wheel() {
+        let (mut rt, frames, rows) = screens();
+        let (x, y) = point(&rt, &rows[0][1]);
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        let blue = |rt: &Runtime<App>, id: &str| {
+            let (_, styled, _) = editor(rt).live_frame(id).expect("live");
+            styled.nodes[styled.by_id[id]].style.background_color.to_hex() == "#0000ff"
+        };
+        assert!(blue(&rt, &rows[0][1]), "hover shows before any click");
+        assert!(session(&rt).entered.is_none());
+        let (x, y) = point(&rt, &rows[1][2]);
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        assert!(session(&rt).current == frames[1] && blue(&rt, &rows[1][2]));
+
+        let checkbox = editor(&rt).index.children(&rows[0][0])[1].clone();
+        click(&mut rt, &checkbox);
+        assert_eq!(session(&rt).entered.as_ref(), Some(&frames[0]));
+        if session(&rt).focused.is_some() {
+            rt.pointer_move(x, y);
+            rt.frame(0.016);
+            assert_eq!(session(&rt).current, frames[0], "a focused control keeps its frame");
+        }
+    }
+
+    #[test]
+    fn a_still_phone_screen_offers_live_but_opens_in_design() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        let id = app.editor().expect("editor").design.id.clone();
+        app.with_editor(|ed, db| {
+            ed.add_frame(db, 390., 844., "Phone");
+            assert!(ed.paste_html(db, "<div style='height:140px'>Nothing to press yet</div>"));
+        });
+        app.close_tab(&id);
+        app.open(&id);
+        let mut rt = Runtime::new(app, crate::view, (1540., 960.), rune::Env::default());
+        rt.poll = Some(crate::poll);
+        rt.frame(0.);
+        rt.settle_all();
+        assert!(!editor(&rt).live_canvas);
+        rt.click("canvas/mode/live");
+        rt.frame(0.4);
+        assert!(editor(&rt).live_canvas);
+        let text = editor(&rt).index.children(&editor(&rt).page_frames()[0])[0].clone();
+        click(&mut rt, &text);
+        assert!(session(&rt).inline && editor(&rt).live_frame(&text).is_some());
+        rt.click("canvas/mode/design");
+        rt.frame(0.8);
+        assert!(!editor(&rt).live_canvas && editor(&rt).prototype.is_none());
     }
 }

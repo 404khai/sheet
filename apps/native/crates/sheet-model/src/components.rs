@@ -757,7 +757,7 @@ impl Document {
                 crate::interactions::remap_element(element, target);
             }
         }
-        for mut inst in std::mem::take(&mut self.instances).into_values() {
+        for mut inst in std::mem::take(&mut *self.instances).into_values() {
             inst.id = new(records, inst.id);
             inst.root_id = new(layers, inst.root_id);
             inst.bindings = inst.bindings.into_iter().map(|(live, template)| (new(layers, live), new(layers, template))).collect();

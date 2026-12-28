@@ -3,6 +3,7 @@
 //! a private copy of its attributes, styles, text and image URLs.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,12 @@ pub struct Nodes {
 impl PartialEq for Nodes {
     fn eq(&self, other: &Self) -> bool {
         self.entries == other.entries
+    }
+}
+
+impl From<HashMap<NodeId, Arc<Node>>> for Nodes {
+    fn from(entries: HashMap<NodeId, Arc<Node>>) -> Self {
+        Self { entries: Arc::new(entries), index: OnceLock::new() }
     }
 }
 
@@ -107,24 +114,42 @@ impl Nodes {
     pub(super) fn index(&self) -> Arc<Index> {
         self.index
             .get_or_init(|| {
+                let nodes: Vec<&Node> = self.values().collect();
+                let threads = crate::cores::threads(nodes.len(), 4096);
+                // Deal children out by parent, so each thread groups and sorts whole families.
+                let hasher = RandomState::new();
+                let dealt = crate::cores::split(&nodes, threads, |run| {
+                    let mut hands: Vec<Vec<&Node>> = vec![Vec::with_capacity(run.len() / threads + 1); threads];
+                    let mut roots = Vec::new();
+                    for &node in run {
+                        match node.parent_id() {
+                            Some(_) if threads == 1 => hands[0].push(node),
+                            Some(parent) => hands[hasher.hash_one(parent) as usize % threads].push(node),
+                            None => roots.push(node),
+                        }
+                    }
+                    (hands, roots)
+                });
                 // Sort references while grouping. Only the final index needs
                 // owned IDs, and a temporary pointer is much smaller than a
                 // copy of the order and String for every layer.
-                let mut raw_children: HashMap<&str, Vec<&Node>> = HashMap::new();
-                let mut roots = Vec::new();
-                for node in self.values() {
-                    if let Some(parent) = node.parent_id() {
-                        raw_children.entry(parent).or_default().push(node);
-                    } else {
-                        roots.push(node);
-                    }
-                }
                 let ordered = |mut list: Vec<&Node>| -> Vec<NodeId> {
                     list.sort_unstable_by(|a, b| a.order().total_cmp(&b.order()).then_with(|| a.id().cmp(b.id())));
                     list.into_iter().map(|node| node.id().to_owned()).collect()
                 };
-                let roots = ordered(roots);
-                let children = raw_children.into_iter().map(|(parent, list)| (parent.to_owned(), ordered(list))).collect();
+                let hands: Vec<usize> = (0..threads).collect();
+                let families = crate::cores::split(&hands, threads, |mine| {
+                    let mut raw_children: HashMap<&str, Vec<&Node>> = HashMap::new();
+                    for &node in mine.iter().flat_map(|&hand| dealt.iter().flat_map(move |(hands, _)| &hands[hand])) {
+                        if let Some(parent) = node.parent_id() {
+                            raw_children.entry(parent).or_default().push(node);
+                        }
+                    }
+                    raw_children.into_iter().map(|(parent, list)| (parent.to_owned(), ordered(list))).collect::<Vec<_>>()
+                });
+                let roots = ordered(dealt.iter().flat_map(|(_, roots)| roots.iter().copied()).collect());
+                let mut children = HashMap::with_capacity(families.iter().map(Vec::len).sum());
+                children.extend(families.into_iter().flatten());
                 Arc::new(Index { roots, children, too_deep: OnceLock::new() })
             })
             .clone()

@@ -2045,7 +2045,11 @@ fn zoom_changed(ed: &Editor, prev_zoom: f32, tx: &mut Tx) {
 
 fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, raster_allowed: bool) -> El {
     ed.frame_grids.sync_tiles(ed, scale);
-    let (doc, styled, layout) = ed.prototype.as_ref().and_then(|play| play.render.clone())
+    // Live frames paint over the committed page. A frame that cannot run alone
+    // brings the whole page with it.
+    let play = ed.prototype.as_deref();
+    let whole = play.and_then(crate::prototype::Prototype::whole_page);
+    let (doc, styled, layout) = whole.cloned()
         .or_else(|| ed.motion_frame.clone()).unwrap_or_else(|| (ed.doc.clone(), ed.styled.clone(), ed.layout.clone()));
     let selected = if ed.live_canvas || ed.presenting() { None } else { ed.selected.clone() };
     let drag_live = ed.drag_live.clone();
@@ -2069,7 +2073,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let preview = playing.is_some() || ed.focus_motion.is_some() || ed.motion_frame.is_some();
     while let Some(i) = paint.canvas_container(parent) {
         let id = styled.nodes[layout.boxes[i].styled].node_id();
-        if (preview || ed.prototype.is_some()) && (parent != 0 || ed.page.is_none() || id != ed.page.as_deref()) { break; }
+        if (preview || play.is_some()) && (parent != 0 || ed.page.is_none() || id != ed.page.as_deref()) { break; }
         if id.is_some_and(|id| dragged.iter().any(|d| d == id) || Some(id) == lifted) {
             break; // The whole group must move with the pointer.
         }
@@ -2082,7 +2086,11 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let frame_of = |id: &str| ed.root_in(&layout, parent, id).map(|(i, _)| i);
     let isolated = playing.filter(|_| ed.focus_motion.is_none()).map(|id| frame_of(id));
     let moving = ed.focus_motion.as_ref().and_then(|motion| Some((frame_of(&motion.frame)?, &motion.neighbours)));
-    let active = ed.prototype.as_ref().and_then(|play| Some((frame_of(&play.current)?, play.paint_gen)));
+    let mut live_frames: Vec<(usize, u64, &crate::prototype::Frame)> = play.into_iter().flat_map(|play| play.overlays())
+        .filter_map(|(id, generation, frame)| Some((frame_of(id)?, generation, frame))).collect();
+    live_frames.sort_unstable_by_key(|(i, ..)| *i);
+    let overlay_of = |i: usize| live_frames.binary_search_by_key(&i, |(i, ..)| *i).ok().map(|k| &live_frames[k]);
+    let live_gens: Vec<(usize, u64)> = live_frames.iter().map(|&(i, generation, _)| (i, generation)).collect();
     let edited_root = ed.canvas_text.as_ref().filter(|_| !edited.is_empty()).and_then(|ct| frame_of(&ct.owner));
     let mut dragged_roots: Vec<usize> = dragged.iter().filter_map(|id| frame_of(id)).collect();
     dragged_roots.sort_unstable();
@@ -2091,14 +2099,15 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     // Keep selected and lifted subtrees mounted throughout live drags. Prototype and
     // animation previews have their own transforms and may move without another view.
     let view = if preview { ed.focus_bounds() } else { ed.padded_view() };
-    // The authoring spatial index uses the committed box indices. Opening a
-    // dialog or changing display in Live can splice in boxes before a sibling.
-    let mut near = view.filter(|_| ed.prototype.is_none()).and_then(|bounds| ed.frame_candidates(parent, bounds));
-    if let Some(near) = &mut near && (!dragged_roots.is_empty() || lifted_root.is_some()) {
+    // The spatial index uses the committed box indices, which a page that runs
+    // whole does not have.
+    let mut near = view.filter(|_| whole.is_none()).and_then(|bounds| ed.frame_candidates(parent, bounds));
+    if let Some(near) = &mut near && (!dragged_roots.is_empty() || lifted_root.is_some() || !live_frames.is_empty()) {
         // Pin a distant selection without scanning the entire page. Layout
         // indices restore sibling order before the stable z-index sort.
         near.extend_from_slice(&dragged_roots);
         near.extend(lifted_root);
+        near.extend(live_frames.iter().map(|(i, ..)| *i));
         near.sort_unstable();
         near.dedup();
     }
@@ -2110,7 +2119,15 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     for &r in roots {
         widest = widest.max(layout.boxes[r].rect[2]);
         if isolated.is_some_and(|root| root != Some(r)) { continue; }
-        if view.is_some_and(|bounds| paint.clipped_outside(r, bounds)) {
+        let outside = |bounds| match overlay_of(r) {
+            // An open menu can reach into view from a frame that is not.
+            Some((.., (_, live_styles, live))) => match styled.nodes[layout.boxes[r].styled].node_id().and_then(|id| live.by_node.get(id)) {
+                Some(&i) => Paint { layout: live, styled: live_styles, ..paint }.clipped_outside(i, bounds),
+                None => false,
+            },
+            None => paint.clipped_outside(r, bounds),
+        };
+        if view.is_some_and(outside) {
             let pinned = dragged_roots.binary_search(&r).is_ok() || Some(r) == lifted_root;
             if !pinned {
                 culled = true;
@@ -2142,7 +2159,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     // layer cache budget; caching hundreds of zoomed-out frames thrashes GPU memory.
     let allow_cache = lod.is_none() && visible.len() <= 24;
     let raster_tier = frame_cache::zoom_tier(effective_zoom).filter(|_| raster_allowed && ed.frame_cache.enabled()
-        && allow_cache && parent == 0 && !preview && ed.prototype.is_none());
+        && allow_cache && parent == 0 && !preview && whole.is_none());
     let allow_raster = raster_tier.is_some();
     let raster_scale = raster_tier.unwrap_or(1.0) * scale;
     let raster_gen = ed.frame_cache.generation();
@@ -2151,7 +2168,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let frame_gens_sum = ed.frame_gens.values().copied().fold(0u64, u64::wrapping_add);
     let world_version = (
         (&ed.design.id, &ed.page, ed.canvas_gen, frame_gens_sum, ed.layout_grids, parent),
-        (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen, active),
+        (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen, &live_gens),
         (selected.as_deref(), &dragged, lifted, &edited, playing, moving.map(|(r, _)| r)),
         (lod.map(f32::to_bits), raster_allowed, allow_cache, visible_hash, visible.len(), t.dark, scale.to_bits(), ed.agent_motion.has_reveal()),
         allow_raster.then_some((raster_scale.to_bits(), raster_gen, stage_bits)),
@@ -2200,7 +2217,8 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             let lifting = if Some(r) == lifted_root { lifted } else { None };
             let live_gen = if root.is_some() && root == ed.live_root.as_deref() { ed.live_gen } else { 0 };
             let motion_gen = if root.is_some() && root == ed.motion_root.as_deref() { ed.motion_gen } else { 0 };
-            let play_gen = active.filter(|(frame, _)| *frame == r).map(|(_, generation)| generation);
+            let over = overlay_of(r);
+            let play_gen = over.map(|&(_, generation, _)| generation);
             let holds_selection = holds_selection.then_some((selected.as_deref(), &dragged));
             let key = match id {
                 Some(id) => format!("root/{id}"),
@@ -2213,7 +2231,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             // A cached texture would freeze its children's live reveal opacity.
             let cache_frame = allow_cache && !root.is_some_and(|id| ed.agent_motion.revealing_frame(id));
             let rect = layout.boxes[r].rect;
-            let use_raster = allow_raster && cache_frame && live_gen == 0 && motion_gen == 0
+            let use_raster = allow_raster && cache_frame && over.is_none() && live_gen == 0 && motion_gen == 0
                 && lifting.is_none() && editing.is_none()
                 && holds_selection.is_none_or(|(_, dragged)| dragged.len() == 1 && id == dragged.first().map(String::as_str))
                 && layout.boxes[r].paints_inside()
@@ -2237,6 +2255,20 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                 doc: doc.clone(), styled: styled.clone(), layout: layout.clone(), images: ed.images.clone(),
             };
             let frame = memo(key.clone(), version, move || {
+                if let Some((.., (live_doc, live_styles, live_layout))) = over {
+                    // A dialog that is the whole frame leaves nothing while it is closed.
+                    let Some(&i) = id.and_then(|id| live_layout.by_node.get(id)) else { return el().key(key) };
+                    let paint = Paint { doc: live_doc, styled: live_styles, layout: live_layout, ..*paint };
+                    let (painted, awaits) = sheet_render::Images::awaiting(|| match lod {
+                        Some(lod) => paint.boxed_lod(i, origin, lod, live, wrap),
+                        None => paint.boxed_with(i, origin, live, wrap),
+                    });
+                    if awaits { paint_awaits.set(true); }
+                    let painted = painted.unwrap_or_else(el).key(key);
+                    return if cache_frame && live_layout.boxes[i].paints_inside() {
+                        frame_cache::cache_if_independent(painted)
+                    } else { painted };
+                }
                 if let Some(frame) = &raster_key
                     && let Some(px) = ed.frame_cache.get(frame, raster_scale)
                 {

@@ -4,6 +4,10 @@ pub(crate) fn frames<R: Sync, T: Send>(_: &[R], _: impl Fn(&[R]) -> T + Sync) ->
     None
 }
 
+pub fn each<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    items.iter().map(work).collect()
+}
+
 pub fn background_thread() {}
 
 pub fn interactive_thread() {}

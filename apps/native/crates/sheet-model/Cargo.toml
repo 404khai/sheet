@@ -8,7 +8,7 @@ version.workspace = true
 sheet-jsx.workspace = true
 sha2 = "0.10"
 serde = { workspace = true, features = ["rc"] }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 unicode-segmentation = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

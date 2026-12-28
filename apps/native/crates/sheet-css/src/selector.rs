@@ -90,14 +90,37 @@ impl Selector {
     /// Whether matching can change when a sibling outside the subtree is omitted.
     pub(crate) fn uses_siblings(&self) -> bool {
         self.parts.iter().any(|(compound, link)| {
-            matches!(link, Some(Combinator::Adjacent | Combinator::Sibling))
-                || compound.pseudos.iter().any(|pseudo| match pseudo {
-                    Pseudo::FirstChild | Pseudo::LastChild | Pseudo::OnlyChild
-                    | Pseudo::FirstOfType | Pseudo::LastOfType | Pseudo::NthChild { .. } => true,
-                    Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => list.iter().any(Self::uses_siblings),
-                    _ => false,
-                })
+            matches!(link, Some(Combinator::Adjacent | Combinator::Sibling)) || compound.uses_siblings()
         })
+    }
+
+    /// Whether a part of this selector that depends on siblings could match `e`.
+    pub(crate) fn reads_siblings_of(&self, e: &sheet_model::ElementNode) -> bool {
+        self.parts.iter().any(|(compound, link)| {
+            (matches!(link, Some(Combinator::Adjacent | Combinator::Sibling)) || compound.uses_siblings())
+                && compound.could_match(e)
+        })
+    }
+}
+
+impl Compound {
+    fn uses_siblings(&self) -> bool {
+        self.pseudos.iter().any(|pseudo| match pseudo {
+            Pseudo::FirstChild | Pseudo::LastChild | Pseudo::OnlyChild
+            | Pseudo::FirstOfType | Pseudo::LastOfType | Pseudo::NthChild { .. } => true,
+            Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => list.iter().any(Selector::uses_siblings),
+            _ => false,
+        })
+    }
+
+    /// Whether the tag, id, classes and attribute names allow a match.
+    fn could_match(&self, e: &sheet_model::ElementNode) -> bool {
+        self.tag.as_deref().is_none_or(|tag| tag == "*" || tag.eq_ignore_ascii_case(&e.tag))
+            && self.id.as_ref().is_none_or(|id| e.attributes.get("id") == Some(id))
+            && self.classes.iter().all(|class| {
+                e.attributes.get("class").is_some_and(|c| c.split_ascii_whitespace().any(|x| x == class))
+            })
+            && self.attrs.iter().all(|(name, ..)| e.attributes.contains_key(name.as_str()))
     }
 }
 

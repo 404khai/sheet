@@ -1226,6 +1226,15 @@ impl Db {
             .map_err(sql("read asset stamp"))
     }
 
+    /// Whether a design's document could name a stored asset. When it can't, a change to
+    /// the library's assets leaves what the design looks like alone.
+    pub fn mentions_assets(&self, design: &str) -> Result<bool, DbError> {
+        self.conn.prepare_cached("SELECT instr(canvas_document, 'asset') > 0 FROM design WHERE id = ?1 AND user_id = ?2")
+            .and_then(|mut stmt| stmt.query_row(params![design, LOCAL_USER], |r| r.get::<_, Option<bool>>(0)).optional())
+            .map(|found| found.flatten().unwrap_or(true))
+            .map_err(sql("read a design's assets"))
+    }
+
     /// The database file, or `None` for one in memory. Caches of what was read key on it.
     pub fn file(&self) -> Option<&str> {
         self.conn.path().filter(|p| !p.is_empty())

@@ -1,5 +1,6 @@
 //! An open design: its document, layout, selection, camera and history.
 
+pub(crate) mod ahead;
 mod appearance;
 mod auto_layout;
 mod external;
@@ -148,7 +149,8 @@ pub struct PropField {
 // Bound inactive pages by their estimated layout size as well as their count.
 // Count a style per node even when shared. Strings, text runs, images and GPU
 // resources have separate allocations, so this is not a process memory limit.
-const PAGE_CACHE_BYTES: usize = 20 * 1024 * 1024;
+const PAGE_CACHE_BYTES: usize = 256 * 1024 * 1024;
+const PAGES_CACHED: usize = 64;
 
 fn layout_bytes(styled: &StyledTree, layout: &Layout) -> usize {
     let node = size_of::<sheet_css::Styled>() + size_of::<sheet_css::ComputedStyle>();
@@ -156,14 +158,28 @@ fn layout_bytes(styled: &StyledTree, layout: &Layout) -> usize {
     styled.nodes.len() * (node + entry) + layout.boxes.len() * (size_of::<sheet_layout::LaidBox>() + entry)
 }
 
+/// [`layout_bytes`] for one layer with one box.
+fn node_bytes() -> usize {
+    let entry = size_of::<usize>() + size_of::<(NodeId, usize)>();
+    size_of::<sheet_css::Styled>() + size_of::<sheet_css::ComputedStyle>() + size_of::<sheet_layout::LaidBox>() + 2 * entry
+}
+
 /// Cached layout + memo epoch for a page of the current document.
 struct CachedPageLayout {
     doc: std::sync::Weak<Document>,
     images_gen: u64,
+    /// Every image had its size when this was laid out, so later arrivals only repaint it.
+    settled: bool,
     styled: Arc<StyledTree>,
     layout: Arc<Layout>,
     canvas_gen: u64,
     frame_gens: HashMap<NodeId, u64>,
+}
+
+impl CachedPageLayout {
+    fn fits_images(&self, generation: u64) -> bool {
+        self.settled || self.images_gen == generation
+    }
 }
 
 pub(crate) struct ImportDisplay {
@@ -258,6 +274,7 @@ pub struct Editor {
     laid: Option<(Arc<Document>, Arc<Layout>)>,
     /// Recently visited pages' layouts for the current document so switching pages is instant.
     page_layouts: Vec<(PageId, CachedPageLayout)>,
+    pages_ahead: ahead::PagesAhead,
     display_lists: std::cell::Cell<sheet_render::DisplayLists>,
     /// A frame painted while an image it shows was loading: its arrival repaints the canvas.
     pub paint_awaits: std::cell::Cell<bool>,
@@ -780,6 +797,7 @@ impl Editor {
             design,
             laid: Some((doc.clone(), layout.clone())),
             page_layouts: Vec::new(),
+            pages_ahead: Default::default(),
             display_lists: std::cell::Cell::new(lists),
             doc,
             page,
@@ -944,7 +962,7 @@ impl Editor {
         ed.sync_shaders();
         ed.refresh_rows();
         ed.sync_stage_fields();
-        ed.live_canvas = ed.has_playable_frames();
+        ed.live_canvas = ed.opens_live();
         ed
     }
 
@@ -1636,13 +1654,15 @@ impl Editor {
     }
 
     fn install_layout(&mut self, page: external::PageLayout) {
-        // An edit makes the cached trees unusable. Release them now, even if
+        // An edit can make the cached trees unusable. Release those now, even if
         // the next page switch is a long way off.
-        self.page_layouts.retain(|(_, c)| c.doc.as_ptr() == Arc::as_ptr(&self.doc) && c.images_gen == self.images_seen);
+        let before = self.laid.take();
+        self.carry_page_layouts(before.as_ref().map(|(doc, _)| doc));
         self.display_lists.set(page.lists);
-        self.styled = Arc::new(page.styled);
-        self.layout = Arc::new(page.layout);
+        let styled = std::mem::replace(&mut self.styled, Arc::new(page.styled));
+        let layout = std::mem::replace(&mut self.layout, Arc::new(page.layout));
         self.laid = Some((self.doc.clone(), self.layout.clone()));
+        if layout.boxes.len() > 2000 { ahead::release((before, styled, layout)); }
         let same_tree = if !page.frames.is_empty() {
             self.layout_awaits |= page.awaits;
             for frame in page.frames {
@@ -1839,10 +1859,10 @@ impl Editor {
         let Some(mut remaining) = budget.checked_sub(layout_bytes(&self.styled, &self.layout)) else { return };
         // Keep the most recent layouts that fit alongside this one.
         for (i, (_, c)) in self.page_layouts.iter().enumerate().rev() {
-            if self.page_layouts.len() - i >= 16
+            if self.page_layouts.len() - i >= PAGES_CACHED
                 || layout_bytes(&c.styled, &c.layout) > remaining
             {
-                self.page_layouts.drain(..=i);
+                ahead::release(self.page_layouts.drain(..=i).map(|(_, c)| (c.styled, c.layout)).collect::<Vec<_>>());
                 break;
             }
             remaining -= layout_bytes(&c.styled, &c.layout);
@@ -1852,6 +1872,7 @@ impl Editor {
             CachedPageLayout {
                 doc: Arc::downgrade(&self.doc),
                 images_gen: self.images_seen,
+                settled: false,
                 styled: self.styled.clone(),
                 layout: self.layout.clone(),
                 canvas_gen: self.canvas_gen,
@@ -1862,7 +1883,7 @@ impl Editor {
 
     fn swap_page_layout(&mut self, page: &PageId) -> Option<CachedPageLayout> {
         self.page_layouts.retain(|(p, c)| {
-            p != &self.page && c.doc.as_ptr() == Arc::as_ptr(&self.doc) && c.images_gen == self.images_seen
+            p != &self.page && c.doc.as_ptr() == Arc::as_ptr(&self.doc) && c.fits_images(self.images_seen)
         });
         // Take the destination first so making room cannot evict it.
         let next = self.page_layouts.iter().position(|(p, _)| p == page)
@@ -1877,13 +1898,18 @@ impl Editor {
         self.frame_cache.clear();
         let Some(cached) = cached else { return self.relayout() };
         self.display_lists.take();
-        self.styled = cached.styled;
-        self.layout = cached.layout;
+        let old = (std::mem::replace(&mut self.styled, cached.styled), std::mem::replace(&mut self.layout, cached.layout));
+        if old.1.boxes.len() > 2000 { ahead::release((old, self.laid.take())); }
         self.laid = Some((self.doc.clone(), self.layout.clone()));
         self.layout_awaits = false;
         self.paint_awaits.set(false);
-        self.canvas_gen = cached.canvas_gen;
-        self.frame_gens = cached.frame_gens;
+        if cached.images_gen == self.images_seen {
+            self.canvas_gen = cached.canvas_gen;
+            self.frame_gens = cached.frame_gens;
+        } else {
+            self.canvas_gen = next_canvas_epoch();
+            self.frame_gens.clear();
+        }
         // The document index, instance bindings and variables are unchanged.
         self.rebuild_layer_rows();
         self.laid_out(true);
@@ -1912,7 +1938,7 @@ impl Editor {
             self.fitted = true;
         }
         self.restore_page_layout(cached);
-        self.live_canvas = self.has_playable_frames();
+        self.live_canvas = self.opens_live();
         if self.fitted {
             self.limit_restored_zoom();
         }
@@ -2085,9 +2111,10 @@ impl Editor {
     }
 
     pub fn displayed_rect(&self, id: &str) -> Option<[f32; 4]> {
-        let preview = self.prototype.as_ref().and_then(|play| play.render.as_ref()).or(self.motion_frame.as_ref());
-        let Some((_, styled, layout)) = preview else {
-            return self.layout.by_node.get(id).map(|&i| self.layout.boxes[i].rect);
+        let (styled, layout) = match self.live_frame(id).or(self.motion_frame.as_ref()) {
+            Some((_, styled, layout)) => (styled, layout),
+            None if self.prototype.is_some() => (&self.styled, &self.layout),
+            None => return self.layout.by_node.get(id).map(|&i| self.layout.boxes[i].rect),
         };
         let [x, y, w, h] = layout.boxes[*layout.by_node.get(id)?].rect;
         let mut points = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
@@ -5234,10 +5261,10 @@ impl Editor {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn editor() -> (Db, Editor) {
+    pub(super) fn editor() -> (Db, Editor) {
         let Ok(db) = Db::in_memory() else { panic!("db") };
         let Ok(d) = db.create("Test") else { panic!("create") };
         let Ok(rec) = db.get(&d.id) else { panic!("get") };
@@ -6394,9 +6421,21 @@ mod tests {
         assert_eq!(ed.canvas_gen, page1_gen);
 
         ed.add_frame(&db, 200.0, 200.0, "Edited");
-        assert!(ed.page_layouts.is_empty(), "drop stale layouts on edit");
+        assert_eq!(ed.page_layouts.len(), 1, "an edit on page 1 leaves page 2 as it was");
+        ed.set_page(page2.clone());
+        assert!(Arc::ptr_eq(&ed.layout, &page2_layout));
+        let id = ed.index.children(page2.as_deref().expect("page")).first().expect("frame").clone();
+        ed.set_page(None);
+        ed.set_page(page2.clone());
+        ed.select(Some(id.clone()));
+        ed.delete_selected(&db);
+        assert!(ed.doc.element(&id).is_none());
+        assert_eq!(ed.page_layouts.len(), 1, "page 1 is kept too");
+        ed.set_page(None);
+        ed.undo(&db);
+        assert!(ed.page_layouts.is_empty(), "drop layouts an edit reached from elsewhere");
         ed.set_page(page2);
-        assert!(!Arc::ptr_eq(&ed.layout, &page2_layout), "document edits invalidate cached page layouts");
+        assert!(ed.layout.by_node.contains_key(&id));
 
         ed.set_camera([0.0, 0.0], 0.0);
         assert_eq!(ed.zoom, MIN_ZOOM);
