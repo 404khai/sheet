@@ -762,6 +762,35 @@ fn style_of(html: &str) -> crate::style::ComputedStyle {
 }
 
 #[test]
+fn escapes_and_spaces_in_a_selector_mean_what_they_do_in_a_browser() {
+    let applies = |selector: &str, html: &str| {
+        let mut d = Document::empty("d", "D", 0.0);
+        let html = format!("<style>{selector} {{ box-sizing:border-box }}</style>{html}");
+        let import = d.import_html(&html, sheet_model::html::Target::Append { parent: None }).unwrap();
+        d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+        let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+        tree.nodes.iter().any(|n| n.tag() == Some("nav") && n.style.box_sizing_border)
+    };
+    for (selector, html) in [
+        (r".\32xl\:flex", "<nav class='2xl:flex'></nav>"), (r".w-1\/2", "<nav class='w-1/2'></nav>"),
+        (r".p-\[calc\(1px\)\]", "<nav class='p-[calc(1px)]'></nav>"), (r".\31 0", "<nav class='10'></nav>"),
+        (r".c\000061rd", "<nav class='card'></nav>"), (r".caf\E9", "<nav class='café'></nav>"), (r"#\31 a", "<nav id='1a'></nav>"),
+        (r"nav:not(.\))", "<nav></nav>"), (r"nav:not(.\()", "<nav></nav>"),
+        (r".\31  nav", "<div class='1'><nav></nav></div>"), (".a \n\t  nav", "<div class='a'><nav></nav></div>"),
+        ("nav[title='a  b']", "<nav title='a  b'></nav>"),
+    ] {
+        assert!(applies(selector, html), "{selector}");
+    }
+    assert!(!applies("nav[title='a b']", "<nav title='a  b'></nav>"));
+    assert!(!applies(r".\31 nav", "<div class='1'><nav></nav></div>"), "one space only ends the escape");
+    // A line ending of two characters is one space, and a no-break space is part of a name.
+    assert!(applies(".c\\61\r\nrd", "<nav class='card'></nav>"));
+    assert!(applies(".a\u{a0}b", "<nav class='a\u{a0}b'></nav>") && applies(".\\31\u{a0}b", "<nav class='1\u{a0}b'></nav>"));
+    assert!(!applies("nav\\ ", "<nav></nav>"), "a name cut short must not match everything");
+    assert!(!applies("nav[title='a\nb']", "<nav title='a\nb'></nav>"), "a line break ends a quoted value early");
+}
+
+#[test]
 fn repeating_gradients_keep_their_repeat_flag() {
     let style = style_of(
         r#"<div style="background-image:repeating-linear-gradient(90deg,#111 0 10px,#fff 10px 20px),repeating-radial-gradient(circle at 50% 50%,#111 0 6px,#fff 6px 14px)"></div>"#,
