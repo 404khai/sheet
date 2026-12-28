@@ -588,13 +588,14 @@ impl Db {
     /// Links folders the library has not seen, and follows renamed ones.
     fn discover(&self, root: &Path, opening: bool) -> Result<()> {
         let utf8_root = utf8(root)?;
-        let known: BTreeSet<String> = self.conn.prepare_cached(
+        let mut known: BTreeSet<String> = self.conn.prepare_cached(
             "SELECT p.folder FROM project_design p
              JOIN design d INDEXED BY design_head_idx ON d.id = p.design_id AND d.user_id = p.user_id
              WHERE p.user_id = ?1 AND p.root = ?2 AND p.folder IS NOT NULL AND d.archived_at IS NULL",
         ).and_then(|mut stmt| stmt.query_map([LOCAL_USER, utf8_root], |r| r.get(0))?.collect())
             .map_err(sql("list known design folders"))?;
-        for folder in folders(root)? {
+        let mut pending: std::collections::VecDeque<_> = folders(root)?.into();
+        while let Some(folder) = pending.pop_front() {
             if known.contains(&folder) { continue; }
             let dir = root.join(FOLDER).join(&folder);
             let Some(id) = header_id(&dir) else { continue };
@@ -614,6 +615,11 @@ impl Db {
                     link.files = Files::new();
                     link.revision = None;
                     link.pending = None;
+                } else if let Some(old) = link.folder.take() {
+                    // Another design may be in the folder this one left. Look
+                    // again if the pass already went by it.
+                    known.remove(&old);
+                    if old < folder { pending.push_back(old); }
                 }
                 link.folder = Some(folder);
                 self.conn

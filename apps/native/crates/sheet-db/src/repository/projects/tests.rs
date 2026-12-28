@@ -441,3 +441,20 @@ fn edits_sync_only_changed_links_and_a_full_scan_leaves_open_snapshots_resident(
     assert!(db.link(&ids[3], true).expect("active").is_none());
     assert!(db.link(&ids[3], false).expect("archived").is_some());
 }
+
+#[test]
+fn a_different_design_in_a_moved_designs_old_folder_is_adopted_in_the_same_pass() {
+    // The new folder sorts before the old one, then after it.
+    for moved in ["about", "start"] {
+        let (_tmp, root, db) = setup();
+        let id = design(&db, &root, "Home");
+        let (_other_tmp, other_root, other) = setup();
+        let replacement = design(&other, &other_root, "Home");
+        fs::rename(root.join("designs/home"), root.join("designs").join(moved)).expect("move");
+        fs::rename(other_root.join("designs/home"), root.join("designs/home")).expect("replace");
+        sync(&db);
+        assert_eq!(files(&db, &id).folder.as_deref(), Some(moved));
+        assert_eq!(files(&db, &replacement).folder.as_deref(), Some("home"), "moved to {moved}");
+        assert_eq!(db.project_heads().expect("heads").len(), 2);
+    }
+}
