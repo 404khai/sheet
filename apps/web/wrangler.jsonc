@@ -6,11 +6,17 @@
   "preview_urls": false,
   "routes": [{ "pattern": "web.sheet.dipxsy.app", "custom_domain": true }],
   "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" },
-  "durable_objects": {
-    "bindings": [{ "name": "ROOMS", "class_name": "Relay" }]
-  },
+  // Keep the production namespace unbound. Local tests use their own relay.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Relay"] }],
-  "ratelimits": [
-    { "name": "PAIR_LIMIT", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }
-  ]
+  "env": {
+    "local": {
+      "routes": [],
+      "durable_objects": {
+        "bindings": [{ "name": "ROOMS", "class_name": "Relay" }]
+      },
+      "ratelimits": [
+        { "name": "PAIR_LIMIT", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }
+      ]
+    }
+  }
 }
