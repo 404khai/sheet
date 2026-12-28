@@ -619,7 +619,7 @@ impl Db {
                     // Another design may be in the folder this one left. Look
                     // again if the pass already went by it.
                     known.remove(&old);
-                    if old < folder { pending.push_back(old); }
+                    if !pending.contains(&old) { pending.push_back(old); }
                 }
                 link.folder = Some(folder);
                 self.conn

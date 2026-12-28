@@ -458,3 +458,19 @@ fn a_different_design_in_a_moved_designs_old_folder_is_adopted_in_the_same_pass(
         assert_eq!(db.project_heads().expect("heads").len(), 2);
     }
 }
+
+#[test]
+fn a_chain_of_moved_folders_still_leaves_room_for_a_new_design() {
+    let (_tmp, root, db) = setup();
+    let (first, second) = (design(&db, &root, "A"), design(&db, &root, "B"));
+    let (_other_tmp, other_root, other) = setup();
+    let replacement = design(&other, &other_root, "B");
+    let at = |name: &str| root.join("designs").join(name);
+    fs::rename(at("a"), at("c")).expect("a to c");
+    fs::rename(at("b"), at("a")).expect("b to a");
+    fs::rename(other_root.join("designs/b"), at("b")).expect("new b");
+    sync(&db);
+    for (id, folder) in [(&first, "c"), (&second, "a"), (&replacement, "b")] {
+        assert_eq!(files(&db, id).folder.as_deref(), Some(folder));
+    }
+}
