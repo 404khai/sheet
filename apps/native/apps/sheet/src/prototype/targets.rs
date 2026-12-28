@@ -248,7 +248,7 @@ impl Editor {
         play.inline = live;
         // Only this frame answers, whatever else the page holds.
         let viewport = play.viewport(self);
-        let alone = std::ptr::eq(doc, &*self.doc).then(|| super::stage::project(self, frame, viewport));
+        let alone = std::ptr::eq(doc, &*self.doc).then(|| super::stage::project(self, frame, &[viewport]));
         let doc = alone.as_ref().unwrap_or(doc);
         let runtime = play.phone_viewport(self).map(|_| play.runtime_doc(self, doc, frame));
         let doc = runtime.as_ref().unwrap_or(doc);

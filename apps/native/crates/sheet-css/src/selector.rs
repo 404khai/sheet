@@ -119,6 +119,19 @@ impl Selector {
         self.parts.iter().any(|(compound, link)| {
             (matches!(link, Some(Combinator::Adjacent | Combinator::Sibling)) || compound.uses_siblings())
                 && compound.could_match(e)
+                || compound.lists().any(|list| list.iter().any(|s| s.reads_siblings_of(e)))
+        })
+    }
+
+    /// Whether input inside one frame can restyle others through what holds them all:
+    /// `page`, or the document's scope. Only `:hover`, `:active` and `:focus-within`
+    /// match the ancestors of what is pointed at or focused.
+    pub(crate) fn input_reaches_page(&self, page: Option<&sheet_model::ElementNode>) -> bool {
+        self.parts.iter().any(|(compound, _)| {
+            let bare = compound.tag.as_deref().is_none_or(|tag| tag == "*")
+                && compound.id.is_none() && compound.classes.is_empty() && compound.attrs.is_empty();
+            compound.takes_path_input() && (bare || page.is_some_and(|page| compound.could_match(page)))
+                || compound.lists().any(|list| list.iter().any(|s| s.input_reaches_page(page)))
         })
     }
 }
@@ -144,6 +157,20 @@ impl Selector {
 }
 
 impl Compound {
+    /// The selector lists inside `:is()`, `:where()`, `:not()` and `:nth-child(… of …)`.
+    fn lists(&self) -> impl Iterator<Item = &Vec<Selector>> {
+        self.pseudos.iter().filter_map(|pseudo| match pseudo {
+            Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list)
+            | Pseudo::NthChild { of: Some(list), .. } => Some(list),
+            _ => None,
+        })
+    }
+
+    fn takes_path_input(&self) -> bool {
+        self.pseudos.iter().any(|p| matches!(p, Pseudo::Hover | Pseudo::Active | Pseudo::FocusWithin))
+            || self.lists().flatten().flat_map(|s| &s.parts).any(|(compound, _)| compound.takes_path_input())
+    }
+
     fn uses_siblings(&self) -> bool {
         self.pseudos.iter().any(|pseudo| match pseudo {
             Pseudo::FirstChild | Pseudo::LastChild | Pseudo::OnlyChild

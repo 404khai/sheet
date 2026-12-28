@@ -16,6 +16,8 @@ use super::{Editor, Frame, Prototype, frame_for, scroll_boxes, tree_ids};
 #[derive(Default)]
 pub(super) struct Stage {
     version: u64,
+    /// What media rules see while the current frame plays: smaller for a maximized phone.
+    viewport: (f32, f32),
     /// `None` for a frame that needs the rest of its page to lay out.
     scopes: HashMap<NodeId, Option<Arc<Document>>>,
     page: Option<Arc<Document>>,
@@ -24,22 +26,20 @@ pub(super) struct Stage {
 }
 
 impl Stage {
-    fn sync(&mut self, ed: &Editor) {
-        if self.version != ed.version {
-            *self = Self { version: ed.version, ..Default::default() };
+    fn sync(&mut self, ed: &Editor, viewport: (f32, f32)) {
+        if self.version != ed.version || self.viewport != viewport {
+            *self = Self { version: ed.version, viewport, ..Default::default() };
         }
     }
 
     pub(super) fn scope(&mut self, ed: &Editor, frame: &str) -> Option<Arc<Document>> {
-        self.sync(ed);
         if let Some(scope) = self.scopes.get(frame) { return scope.clone(); }
-        let scope = isolate(ed, frame).map(Arc::new);
+        let scope = isolate(ed, frame, self.viewport).map(Arc::new);
         self.scopes.insert(frame.to_owned(), scope.clone());
         scope
     }
 
     fn page(&mut self, ed: &Editor) -> Arc<Document> {
-        self.sync(ed);
         self.page.get_or_insert_with(|| {
             let roots = ed.doc.visible_roots(&ed.page);
             let ids: Vec<_> = roots.iter().flat_map(|id| tree_ids(&ed.doc, id)).collect();
@@ -49,11 +49,11 @@ impl Stage {
 }
 
 /// The frame with its page box, without checking that it lays out alone.
-/// `viewport` decides which media rules count.
-pub(super) fn project(ed: &Editor, frame: &str, viewport: (f32, f32)) -> Document {
+/// A rule counts when its media query holds at any of `viewports`.
+pub(super) fn project(ed: &Editor, frame: &str, viewports: &[(f32, f32)]) -> Document {
     let mut ids = tree_ids(&ed.doc, frame);
     // `.screen:nth-child(2)` and `.screen + .screen` count the frames beside this one.
-    let beside = ed.doc.element(frame).is_some_and(|e| Sheets::compile_cached(&ed.doc, viewport).reads_siblings_of(e));
+    let beside = ed.doc.element(frame).is_some_and(|e| viewports.iter().any(|&v| Sheets::compile_cached(&ed.doc, v).reads_siblings_of(e)));
     let mut roots = match &ed.page {
         Some(page) => {
             if beside { ids.extend(ed.index.children(page).iter().filter(|id| *id != frame).cloned()); }
@@ -68,12 +68,18 @@ pub(super) fn project(ed: &Editor, frame: &str, viewport: (f32, f32)) -> Documen
     ed.doc.project(roots, ids)
 }
 
-fn isolate(ed: &Editor, frame: &str) -> Option<Document> {
+fn isolate(ed: &Editor, frame: &str, viewport: (f32, f32)) -> Option<Document> {
     let e = ed.doc.element(frame)?;
     if e.parent_id.as_deref() != ed.page.as_deref() { return None; }
-    let viewport = sheet_render::page_box(&ed.doc, &ed.page);
-    // `.screen:hover + .screen` restyles a frame this one does not hold.
-    if Sheets::compile_cached(&ed.doc, viewport).input_reaches_siblings_of(e) { return None; }
+    let viewports = [sheet_render::page_box(&ed.doc, &ed.page), viewport];
+    let page = ed.page.as_deref().and_then(|id| ed.doc.element(id));
+    // `.screen:hover + .screen` and `.page:hover .screen` restyle frames this one does not hold.
+    if viewports.iter().any(|&v| {
+        let sheets = Sheets::compile_cached(&ed.doc, v);
+        sheets.input_reaches_siblings_of(e) || sheets.input_reaches_page(page)
+    }) {
+        return None;
+    }
     let parent = match &ed.page {
         Some(page) => {
             let &i = ed.layout.by_node.get(page)?;
@@ -87,7 +93,7 @@ fn isolate(ed: &Editor, frame: &str) -> Option<Document> {
     if boxes[parent].children.as_slice() != [at] && !sheet_render::anchored_root(&ed.styled.nodes[boxes[at].styled].style) {
         return None;
     }
-    let doc = project(ed, frame, viewport);
+    let doc = project(ed, frame, &viewports);
     let size = sheet_render::page_box(&doc, &ed.page);
     let (styled, layout) = sheet_render::lay_out_live_in(&doc, &ed.page, size, &ed.images, Default::default());
     let alone = *layout.by_node.get(frame)?;
@@ -117,8 +123,6 @@ impl Prototype {
     /// make what stands beside it matter.
     fn ties_siblings(&self, ed: &Editor, frame: &str) -> bool {
         let (Some(attrs), Some(e)) = (self.attrs.get(frame), ed.doc.element(frame)) else { return false };
-        let sheets = Sheets::compile_cached(&ed.doc, sheet_render::page_box(&ed.doc, &ed.page));
-        if !sheets.uses_siblings() { return false; }
         let mut live = e.clone();
         for (name, value) in attrs {
             match value {
@@ -126,13 +130,16 @@ impl Prototype {
                 None => { live.attributes.remove(name.as_str()); }
             }
         }
-        sheets.ties_siblings_of(e) || sheets.ties_siblings_of(&live)
+        [sheet_render::page_box(&ed.doc, &ed.page), self.viewport(ed)].into_iter().any(|v| {
+            let sheets = Sheets::compile_cached(&ed.doc, v);
+            sheets.ties_siblings_of(e) || sheets.ties_siblings_of(&live)
+        })
     }
 
     /// The document the current frame runs in. Frames left with changes are laid
     /// out at rest; the whole page runs only when a frame cannot stand alone.
     pub(super) fn set_stage(&mut self, ed: &Editor) -> Arc<Document> {
-        self.stage.sync(ed);
+        self.stage.sync(ed, self.viewport(ed));
         let on_page = |id: &NodeId| frame_for(&ed.doc, id)
             .filter(|f| *f != self.current && ed.doc.nodes.get(f).is_some_and(|n| n.parent_id() == ed.page.as_deref()));
         let touched: HashSet<NodeId> = self.attrs.keys().chain(self.texts.keys()).chain(self.placed.keys())

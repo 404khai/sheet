@@ -360,6 +360,12 @@ impl Sheets {
         self.siblings && self.rules.iter().flat_map(|r| &r.selectors).any(|s| s.reaches_siblings_of(e, true))
     }
 
+    /// Whether pointing at or focusing something in one frame could restyle `page` itself or
+    /// other frames on it.
+    pub fn input_reaches_page(&self, page: Option<&sheet_model::ElementNode>) -> bool {
+        self.rules.iter().flat_map(|r| &r.selectors).any(|s| s.input_reaches_page(page))
+    }
+
     /// Whether `e` and what stands beside it can decide each other's rules.
     pub fn ties_siblings_of(&self, e: &sheet_model::ElementNode) -> bool {
         self.siblings && self.rules.iter().flat_map(|r| &r.selectors).any(|s| s.reads_siblings_of(e) || s.reaches_siblings_of(e, false))
@@ -890,7 +896,9 @@ impl StyledTree {
         }
         let mut last_seen_tag: HashMap<Cow<'_, str>, usize> = HashMap::new();
         for (i, kids) in children_of.iter().enumerate() {
-            shape.has_children[i] = if paths.is_some() {
+            // Part of a page still has the whole page's children for `:empty`.
+            let part = only.is_some() && order[i].1 == Some(0);
+            shape.has_children[i] = if paths.is_some() || part {
                 let children = order[i].0.map_or(roots, |node| index.children(node.id()));
                 children.iter().any(|child| selector_child(child))
             } else {

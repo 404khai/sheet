@@ -87,6 +87,11 @@ impl Prototype {
         if self.canvas_version != ed.version || self.revision != ed.revision() || self.inputs.contains_key("") {
             return None;
         }
+        // Through the page a hover can restyle any frame, not only what was pointed at.
+        if self.whole_page().is_some() {
+            let page = ed.page.as_deref().and_then(|id| ed.doc.element(id));
+            if sheet_css::cascade::Sheets::compile_cached(&ed.doc, self.viewport(ed)).input_reaches_page(page) { return None; }
+        }
         let (_, basis, layout) = self.basis.as_ref()?;
         if basis.container_queries
             && let Some((_, rendered, sampled)) = &self.render

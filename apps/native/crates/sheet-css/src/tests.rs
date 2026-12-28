@@ -1880,3 +1880,19 @@ fn form_control_properties_reset_and_answer_supports() {
     let styled = crate::StyledTree::build(&doc, &doc.roots, crate::Env { viewport: (400., 400.) });
     assert!(!styled.nodes[styled.by_id[&doc.roots[0]]].style.appearance_none);
 }
+
+#[test]
+fn part_of_a_page_keeps_what_the_whole_page_decides() {
+    use crate::cascade::Sheets;
+    let mut doc = sheet_model::Document::empty("d", "D", 0.);
+    let html = "<style>.page:empty{opacity:.5}.child:is(.a + .b .child){color:red}</style>
+        <main class='page'><section class='a'></section><section class='b'><p class='child'>x</p></section></main>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("html");
+    doc = doc.apply(&sheet_model::Transaction::new("Page", plan.operations)).expect("apply").document;
+    let frames = doc.index().children(&doc.roots[0]).to_vec();
+    let sheets = Sheets::compile_cached(&doc, (400., 400.));
+    assert!(sheets.reads_siblings_of(doc.element(&frames[1]).expect("b")), "through a nested list");
+    doc.metadata.layer_states.insert(frames[0].clone(), sheet_model::LayerState { hidden: true, ..Default::default() });
+    let part = crate::StyledTree::build_part(&doc, &doc.roots, Some(&frames[..1]), crate::Env { viewport: (400., 400.) }, &sheets, &Default::default());
+    assert_eq!(part.nodes[1].style.opacity, 1., "another part holds the page's visible frame");
+}
