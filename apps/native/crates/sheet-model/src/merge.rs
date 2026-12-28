@@ -1926,8 +1926,8 @@ mod tests {
     }
 
     fn patch(d: &Document, k: &str, v: &str) -> Document {
-        let mut styles = BTreeMap::new();
-        styles.insert(k.to_owned(), Some(v.to_owned()));
+        let mut styles = crate::PropsPatch::new();
+        styles.insert(k.into(), Some(v.to_owned()));
         let tx = Transaction::new("p", vec![Operation::NodePatch { id: "a".into(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles } }]);
         match d.apply(&tx) {
             Ok(r) => r.document,

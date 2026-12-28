@@ -6,6 +6,7 @@ use crate::color::parse_color;
 use crate::length::{Units, is_math, parse_length};
 use crate::paint::BoxArea;
 use crate::tokens::{corner_radii, four, function, split_top, split_ws};
+use sheet_model::{is_shorthand, standard_name};
 
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
@@ -49,76 +50,9 @@ fn border_parts(v: &str) -> (String, String, String) {
     (width, style, color)
 }
 
-fn is_shorthand(name: &str) -> bool {
-    matches!(
-        name,
-        "container"
-            | "margin"
-            | "padding"
-            | "inset"
-            | "border-width"
-            | "border-style"
-            | "border-color"
-            | "border"
-            | "border-top"
-            | "border-right"
-            | "border-bottom"
-            | "border-left"
-            | "border-radius"
-            | "gap"
-            | "grid-gap"
-            | "grid-row-gap"
-            | "grid-column-gap"
-            | "place-items"
-            | "place-content"
-            | "place-self"
-            | "flex-flow"
-            | "flex"
-            | "overflow"
-            | "grid-column"
-            | "grid-row"
-            | "background"
-            | "mask"
-            | "font"
-            | "text-decoration"
-            | "-webkit-text-stroke"
-            | "outline"
-            | "margin-inline"
-            | "margin-block"
-            | "padding-inline"
-            | "padding-block"
-            | "inset-inline"
-            | "inset-block"
-            | "border-inline"
-            | "border-block"
-            | "border-inline-start"
-            | "border-inline-end"
-            | "border-block-start"
-            | "border-block-end"
-            | "border-inline-width"
-            | "border-inline-style"
-            | "border-inline-color"
-            | "border-block-width"
-            | "border-block-style"
-            | "border-block-color"
-    )
-}
-
-/// The property `name` is another name for: the prefixed ones a shorthand sets go by the standard
-/// one, so the shorthand and the longhand reset each other.
-fn standard_name(name: &str) -> &str {
-    let standard = name.strip_prefix("-webkit-");
-    standard.filter(|n| matches!(*n, "background-clip" | "mask" | "mask-image" | "mask-position" | "mask-size" | "mask-repeat")).unwrap_or(name)
-}
-
 /// Where the declaration of `name` goes in a block. Blocks are kept by name, which puts
 /// `border-bottom-left-radius` ahead of `border-radius`; a longhand beside its shorthand counts
 /// over it, so every shorthand goes first.
-pub fn declaration_order(name: &str) -> (bool, &str) {
-    let name = standard_name(name);
-    (!is_shorthand(name), name)
-}
-
 /// Expands `name: value` into `emit(longhand, value)` with zero allocations for non-shorthands.
 pub fn expand_into(name: &str, value: &str, mut emit: impl FnMut(&str, &str)) {
     let (name, v) = (standard_name(name), value.trim());

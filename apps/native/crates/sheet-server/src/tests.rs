@@ -2857,7 +2857,13 @@ fn browser_capture_replaces_a_frame_in_place() {
         assert_eq!(kept.parent_id.as_deref(), page.as_str());
         kept.styles.insert("width".into(), "500px".into());
         kept.styles.insert("height".into(), "300px".into());
-        assert_eq!(after.element(&frame), Some(&kept));
+        let replaced = after.element(&frame).expect("frame");
+        let by_name = |props: &sheet_model::Props| props.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(by_name(&replaced.styles), by_name(&kept.styles));
+        assert_eq!(
+            (replaced.id.clone(), replaced.parent_id.clone(), replaced.order, replaced.tag.clone(), replaced.attributes.clone()),
+            (kept.id.clone(), kept.parent_id.clone(), kept.order, kept.tag.clone(), kept.attributes.clone()),
+        );
         let old = before.descendants(&before.index(), &frame);
         let new = after.descendants(&after.index(), &frame);
         assert_eq!((old.len(), new.len()), (4, 4));
@@ -4076,13 +4082,17 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     assert_eq!(alias["complete"], false);
     let wrapped = with_attrs(ns, &format!(r##"{pattern}<defs><g id="x" visibility="hidden"><rect visibility="visible"/></g></defs><g visibility="hidden" fill="url(#p)"><g xmlns="urn:other"><s:use l:href="#x"/></g></g>"##), "pdf");
     assert_eq!(wrapped["complete"], true);
-    // Props are serialized in key order. The prefix puts the alias before or after the plain key.
-    for (prefix, shown) in [("a", true), ("s", false)] {
+    // Attributes keep authored order, so whichever of the alias and the plain key comes last wins.
+    for prefix in ["a", "s"] {
         let attrs = format!(r#"xmlns:{prefix}="http://www.w3.org/2000/svg""#);
         let image = with_attrs(&attrs, &format!(r#"<image {prefix}:display="none" display="inline" href="/api/asset/missing" width="32" height="32"/>"#), "pdf");
-        assert_eq!(image["complete"], !shown);
+        assert_eq!(image["complete"], false);
+        let image = with_attrs(&attrs, &format!(r#"<image display="inline" {prefix}:display="none" href="/api/asset/missing" width="32" height="32"/>"#), "pdf");
+        assert_eq!(image["complete"], true);
         let solid = with_attrs(&attrs, &format!(r#"{pattern}<rect {prefix}:fill="url(#p)" fill="lime" width="30" height="30"/>"#), "pdf");
-        assert_eq!(solid["complete"], shown);
+        assert_eq!(solid["complete"], true);
+        let patterned = with_attrs(&attrs, &format!(r#"{pattern}<rect fill="lime" {prefix}:fill="url(#p)" width="30" height="30"/>"#), "pdf");
+        assert_eq!(patterned["complete"], false);
     }
     let stripped = with_attrs(r#"xmlns:data-svg="http://www.w3.org/2000/svg""#, r##"<defs><rect id="ok"/><image id="r" href="/api/asset/missing"/></defs><use data-svg:href="#ok" href="#r"/>"##, "pdf");
     assert_eq!(stripped["complete"], false);

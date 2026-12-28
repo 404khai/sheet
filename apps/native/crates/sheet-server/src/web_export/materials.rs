@@ -259,7 +259,7 @@ struct Fallbacks {
 }
 
 impl Fallbacks {
-    fn add(&mut self, sheets: &HashMap<String, StyleSheet>, surface: &str, from: Option<Source>, paint: Props) -> String {
+    fn add(&mut self, sheets: &BTreeMap<String, StyleSheet>, surface: &str, from: Option<Source>, paint: Props) -> String {
         let key = (from.clone(), paint.clone());
         if let Some(name) = self.names.get(&key) { return name.clone(); }
         let name = format!("s{}", self.names.len());
@@ -441,14 +441,14 @@ fn project_instances(doc: &mut Document, surface: &str, vars: &Variables, tokens
             let changed = qualifier != template.and_then(|e| e.attributes.get(surface));
             // A token on a component root can supply a descendant's material
             // even when the root has no material or qualifier of its own.
-            let generated = live.styles.keys().chain(template.into_iter().flat_map(|e| e.styles.keys()))
-                .filter(|key| key.starts_with(&vars.prefix) || tokens.contains(key.as_str())).map(|k| k.as_str());
-            let relevant = changed || qualifier.is_some() || generated.clone().next().is_some();
+            let generated: Vec<&str> = live.styles.keys().chain(template.into_iter().flat_map(|e| e.styles.keys()))
+                .filter(|key| key.starts_with(&vars.prefix) || tokens.contains(key.as_str())).map(|k| k.as_str()).collect();
+            let relevant = changed || qualifier.is_some() || !generated.is_empty();
             if !relevant && !instance.overrides.contains_key(id) { continue; }
 
             let mut edits = BTreeMap::new();
             if relevant {
-                for key in generated.chain([TINT, FILTER, WEBKIT]) {
+                for key in generated.into_iter().chain([TINT, FILTER, WEBKIT]) {
                     let value = live.styles.get(key);
                     if value != template.and_then(|e| e.styles.get(key)) {
                         edits.insert(key.to_owned(), value.cloned());

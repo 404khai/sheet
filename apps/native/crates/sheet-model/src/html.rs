@@ -434,6 +434,7 @@ pub fn parse_declarations(s: &str) -> crate::Props {
             continue;
         }
         let k = if k.starts_with("--") { k.to_owned() } else { k.to_ascii_lowercase() };
+        out.remove(k.as_str());
         out.insert(k.into(), v.to_owned());
     }
     out
@@ -1103,7 +1104,7 @@ impl Builder<'_> {
         let component = self.doc.components.get(component_id)?.clone();
         let root = new_id("element");
         let mut props = BTreeMap::new();
-        let mut placement = BTreeMap::new();
+        let mut placement = crate::Props::new();
         for (k, v) in attrs {
             if k.eq_ignore_ascii_case("style") {
                 placement = parse_declarations(v);
@@ -1210,7 +1211,7 @@ impl Document {
                 let pending = operations.iter().filter_map(|op| if let Operation::StylesheetInsert { stylesheet } = op { Some(stylesheet.order) } else { None });
                 let orders: Vec<f64> = self.stylesheets.values().map(|s| s.order).chain(pending).collect();
                 let order = orders.iter().copied().fold(0.0, f64::max) + 1.0;
-                operations.push(Operation::StylesheetInsert { stylesheet: StyleSheet { id: id.clone(), name: name.into(), order, rules: HashMap::new(), rule_order: Vec::new() } });
+                operations.push(Operation::StylesheetInsert { stylesheet: StyleSheet { id: id.clone(), name: name.into(), order, rules: Default::default(), rule_order: Vec::new() } });
                 id
             }
         };

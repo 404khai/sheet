@@ -416,10 +416,11 @@ impl Snapshot {
                 .map(|p| origins[p].clone())
                 .unwrap_or_else(|| (frame_id.clone(), 0., 0.));
             let id = new_id("element");
-            let mut styles: BTreeMap<_, _> = l
+            let mut styles: sheet_model::Props = l
                 .styles
                 .into_iter()
                 .filter(|(k, v)| safe_style(k, v))
+                .map(|(k, v)| (k.into(), v))
                 .collect();
             let border = |side: &str| {
                 styles
@@ -432,7 +433,8 @@ impl Snapshot {
                 l.x + border("border-left-width"),
                 l.y + border("border-top-width"),
             ));
-            let mut attributes = BTreeMap::from([(NAME_ATTRIBUTE.into(), l.name)]);
+            let mut attributes = sheet_model::Props::new();
+            attributes.insert(NAME_ATTRIBUTE.into(), l.name);
             let (x, y, w, h) = if l.raster {
                 let Some(asset) = assets.get(&i) else {
                     continue;

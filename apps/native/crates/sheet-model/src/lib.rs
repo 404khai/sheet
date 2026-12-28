@@ -47,7 +47,7 @@ pub use layer_state::LayerState;
 pub use nodes::Nodes;
 pub use ops::{ApplyError, Operation, Transaction, TransactionResult};
 pub use pages::{Page, PageId};
-pub use key::{Key, Props};
+pub use key::{Key, Props, PropsPatch, is_shorthand, standard_name};
 
 pub const SCHEMA_VERSION: u32 = 3;
 /// Per design, across all pages, component templates and expanded instances.
@@ -176,7 +176,7 @@ pub struct StyleSheet {
     pub name: String,
     pub order: f64,
     #[serde(default)]
-    pub rules: HashMap<String, StyleRule>,
+    pub rules: BTreeMap<String, StyleRule>,
     #[serde(default)]
     pub rule_order: Vec<String>,
 }
@@ -231,6 +231,10 @@ pub struct Metadata {
     pub stage_colors: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub layer_states: BTreeMap<NodeId, LayerState>,
+    /// Property maps keep authored declaration order. Absent on documents saved before order
+    /// was kept; those load with the order the old cascade applied (shorthands, then longhands).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declarations_ordered: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -243,7 +247,7 @@ pub struct Document {
     pub nodes: Nodes,
     pub roots: Vec<NodeId>,
     #[serde(default)]
-    pub stylesheets: HashMap<String, StyleSheet>,
+    pub stylesheets: BTreeMap<String, StyleSheet>,
     #[serde(default)]
     pub stylesheet_order: Vec<String>,
     #[serde(default)]
@@ -304,12 +308,40 @@ impl Document {
     }
 
     pub fn parse_for_inspection(json: impl AsRef<str>) -> Result<Document, ParseError> {
-        let doc: Document = serde_json::from_str(json.as_ref()).map_err(ParseError::Json)?;
+        let mut doc: Document = serde_json::from_str(json.as_ref()).map_err(ParseError::Json)?;
         // Release an owned database row before validation builds the ordered
         // child index. Both can take hundreds of megabytes on a large design.
         drop(json);
+        doc.adopt_legacy_declaration_order();
         doc.validate_structure()?;
         Ok(doc)
+    }
+
+    /// Saved documents wrote their declarations in key order and the cascade read them with
+    /// shorthands before longhands. Re-sort those blocks that way once on load, so saved designs
+    /// keep their rendering, and mark the document as keeping authored order from now on.
+    pub fn adopt_legacy_declaration_order(&mut self) {
+        if self.metadata.declarations_ordered {
+            return;
+        }
+        self.metadata.declarations_ordered = true;
+        let legacy = |props: &mut Props| {
+            props.sort_by(|a, b| {
+                let (a, b) = (standard_name(a.as_str()), standard_name(b.as_str()));
+                (!is_shorthand(a), a).cmp(&(!is_shorthand(b), b))
+            });
+        };
+        for (_, node) in self.nodes.iter_mut() {
+            if let Node::Element(element) = node {
+                element.attributes.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+                legacy(&mut element.styles);
+            }
+        }
+        for sheet in self.stylesheets.values_mut() {
+            for rule in sheet.rules.values_mut() {
+                legacy(&mut rule.declarations);
+            }
+        }
     }
 
     pub fn to_json(&self) -> String {
@@ -325,11 +357,11 @@ impl Document {
             name: name.into(),
             nodes: Nodes::default(),
             roots: Vec::new(),
-            stylesheets: HashMap::new(),
+            stylesheets: Default::default(),
             stylesheet_order: Vec::new(),
             components: Default::default(),
             instances: Default::default(),
-            metadata: Metadata { created_at: now_ms, updated_at: now_ms, ..Default::default() },
+            metadata: Metadata { created_at: now_ms, updated_at: now_ms, declarations_ordered: true, ..Default::default() },
         }
     }
 

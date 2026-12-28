@@ -1479,9 +1479,9 @@ mod variables {
     fn renaming_moves_the_declaration_and_every_reference() {
         let doc = sample();
         let (doc, _) = apply(&doc, doc.variable_ops(&set(&[("ink", Some("#111")), ("ink-2", Some("#222")), ("text", Some("var(--ink)"))])).unwrap_or_default());
-        let mut styles = BTreeMap::new();
-        styles.insert("color".to_owned(), Some("var(--ink, black)".to_owned()));
-        styles.insert("border-color".to_owned(), Some("var(--ink-2)".to_owned()));
+        let mut styles = crate::PropsPatch::new();
+        styles.insert("color".into(), Some("var(--ink, black)".to_owned()));
+        styles.insert("border-color".into(), Some("var(--ink-2)".to_owned()));
         let (doc, _) = apply(&doc, vec![Operation::NodePatch { id: "a".into(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles } }]);
         let (renamed, inverse) = apply(&doc, doc.rename_variable_ops("ink", "fg").unwrap_or_default());
         let vars = renamed.variables();
@@ -3235,7 +3235,7 @@ mod merges {
         // Taking an attribute off leaves an attribute override, so the other side's value can be picked.
         let base = edit(&base, vec![titled("First")]);
         let main = edit(&base, vec![slots("p", &["tray", "b"]), titled("Second")]);
-        let bare = NodePatch::Element { tag: None, attributes: some("title", None), styles: some("--ink", Some("n")) };
+        let bare = NodePatch::Element { tag: None, attributes: some("title", None), styles: some("--ink", Some("n")).into_iter().map(|(k, v)| (k.into(), v)).collect() };
         let branch = edit(&base, vec![slots("p", &["t"]), Operation::NodePatch { id: "one-a".into(), patch: bare }]);
         for (main, branch, ours) in [(&main, &branch, Side::Main), (&branch, &main, Side::Branch)] {
             let review = every_mix(&base, main, branch, |merged, picks| {
@@ -6164,7 +6164,7 @@ fn rule_order_keeps_duplicates_skips_stale_ids_and_sorts_missing_rules() {
         id: "s".into(),
         name: "Imported".into(),
         order: 0.0,
-        rules: HashMap::new(),
+        rules: Default::default(),
         rule_order: (0..32).map(|i| format!("r{i}")).collect(),
     };
     sheet.rule_order.push("r1".into());
@@ -6832,7 +6832,7 @@ fn exported_css_writes_a_repeated_declaration_once_where_it_takes_effect() {
     ].into_iter().map(|s| (s.id.clone(), s)).collect();
     // The later copy stays, after `.x`. A changed value, a condition and keyframes are kept.
     assert_eq!(doc.to_css(), ":root{--gap:4px}@media (min-width:1px){p{color:red}}@keyframes in{from{opacity:0}}@keyframes in{from{opacity:0}}\
-        :root{--gap:8px;--ink:red}.x{color:blue}p{color:red}b{color:red}");
+        :root{--ink:red;--gap:8px}.x{color:blue}p{color:red}b{color:red}");
 }
 
 #[test]
@@ -6898,7 +6898,7 @@ fn moni73_node_patch_rejects_attributes_the_import_path_drops() {
     attributes.insert("style".to_owned(), Some("color:red".to_owned()));
     let tx = Transaction::new("patch", vec![Operation::NodePatch {
         id: "a".into(),
-        patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() },
+        patch: NodePatch::Element { tag: None, attributes, styles: Default::default() },
     }]);
     let error = doc.apply(&tx).expect_err("node.patch refuses handler/style attributes");
     assert!(error.to_string().contains("onclick"), "refusal names the attribute: {error}");
@@ -6978,7 +6978,7 @@ fn moni73_removing_a_refused_attribute_is_allowed_and_deleting_legacy_content_un
         patch: NodePatch::Element {
             tag: None,
             attributes: [("onclick".to_owned(), None)].into(),
-            styles: BTreeMap::new(),
+            styles: Default::default(),
         },
     }]);
     let applied = doc.apply(&removal).expect("removal is allowed");
@@ -7613,4 +7613,94 @@ fn a_picked_rule_outlives_its_layers_and_a_picked_deletion_stays() {
     let review = merge(&two, &kept, &removed, &BTreeMap::new()).expect("review");
     assert_eq!(padding(&review.document).as_deref(), Some("9px"));
     assert!(scoped_rules(&review.document, ".title").is_empty(), "{:?}", scoped_rules(&review.document, ".title"));
+}
+
+#[test]
+fn imported_declarations_keep_authored_order_through_json() {
+    let doc = Document::empty("d", "D", 0.);
+    let plan = doc
+        .import_html(
+            "<style>.m{margin-left:10px;margin:0}</style><div class='m' style='padding-left:4px;padding:0'></div>",
+            crate::html::Target::Append { parent: None },
+        )
+        .expect("markup");
+    let doc = doc.apply(&Transaction::new("d", plan.operations)).expect("apply").document;
+    let ordered = |doc: &Document| {
+        let rule = doc.stylesheets.values().flat_map(|s| s.rules.values()).next().expect("rule");
+        let element = doc.nodes.values().filter_map(Node::as_element).find(|e| !e.styles.is_empty()).expect("element");
+        let names = |props: &Props| props.keys().map(|k| k.to_string()).collect::<Vec<_>>();
+        (names(&rule.declarations), names(&element.styles))
+    };
+    let (rules, styles) = ordered(&doc);
+    assert_eq!(rules, ["margin-left", "margin"]);
+    assert_eq!(&styles[..2], ["padding-left", "padding"]);
+    let parsed = Document::parse(&doc.to_json()).expect("round trip");
+    assert_eq!(ordered(&parsed), (rules, styles));
+}
+
+fn prop_names(props: &Props) -> Vec<String> {
+    props.keys().map(|k| k.to_string()).collect()
+}
+
+#[test]
+fn declarations_keep_order_for_equality_repeated_keys_and_patches() {
+    let mut first: Props = Props::new();
+    first.insert("margin-left".into(), "10px".into());
+    first.insert("margin".into(), "0".into());
+    let mut second: Props = Props::new();
+    second.insert("margin".into(), "0".into());
+    second.insert("margin-left".into(), "10px".into());
+    assert_ne!(first, second, "order is part of what the declarations mean");
+
+    let repeated = crate::html::parse_declarations("margin-left:10px;margin:0;margin-left:5px");
+    assert_eq!(prop_names(&repeated), ["margin", "margin-left"], "the last declaration holds its position");
+    assert_eq!(repeated.get("margin-left").map(String::as_str), Some("5px"));
+
+    let doc = Document::empty("d", "D", 0.);
+    let plan = doc.import_html("<div style='margin-left:10px;margin:0'></div>", crate::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&Transaction::new("d", plan.operations)).expect("apply").document;
+    let id = doc.roots[0].clone();
+    let mut patch = crate::PropsPatch::new();
+    patch.insert("margin-left".into(), Some("20px".into()));
+    let (edited, inverse) = {
+        let applied = doc.apply(&Transaction::new("edit", vec![Operation::NodePatch {
+            id: id.clone(), patch: NodePatch::Element { tag: None, attributes: Default::default(), styles: patch },
+        }])).expect("patch");
+        (applied.document, applied.inverse)
+    };
+    let edited_styles = &edited.element(&id).expect("element").styles;
+    assert_eq!(edited_styles.get("margin-left").map(String::as_str), Some("20px"));
+    assert_eq!(prop_names(edited_styles).last().map(String::as_str), Some("margin-left"), "a set edit overrides the shorthand before it");
+    let undone = edited.apply(&inverse).expect("undo").document;
+    assert_eq!(undone.element(&id).expect("element").styles, doc.element(&id).expect("element").styles, "undo restores values and order");
+}
+
+#[test]
+fn legacy_documents_load_with_the_old_cascade_order() {
+    let json = r#"{
+      "model":"web","schemaVersion":3,"id":"d","name":"Doc",
+      "nodes":{"a":{"kind":"element","id":"a","parentId":null,"order":1,"namespace":"html","tag":"div",
+        "attributes":{"title":"t","class":"c"},
+        "styles":{"border-bottom-left-radius":"0px","border-radius":"20px"}}},
+      "roots":["a"],
+      "stylesheets":{"s":{"id":"s","name":"Main","order":1,"ruleOrder":["r"],"rules":{"r":{"id":"r","selector":".c",
+        "declarations":{"margin-left":"10px","margin":"0"},"conditions":[],"order":1}}}},
+      "stylesheetOrder":["s"],"components":{},"instances":{},"metadata":{"createdAt":1,"updatedAt":2}
+    }"#;
+    let doc = Document::parse(json).expect("legacy opens");
+    let element = doc.element("a").expect("a");
+    assert_eq!(prop_names(&element.attributes), ["class", "title"]);
+    assert_eq!(prop_names(&element.styles), ["border-radius", "border-bottom-left-radius"], "shorthands come first as the old cascade read them");
+    assert_eq!(prop_names(&doc.stylesheets["s"].rules["r"].declarations), ["margin", "margin-left"]);
+    assert!(doc.metadata.declarations_ordered);
+}
+
+#[test]
+fn tailwind_conversion_keeps_conflicting_declarations_inline() {
+    let doc = Document::empty("d", "D", 0.);
+    let plan = doc.import_html("<div style='width:200px;height:80px'><div style='margin-left:8px;margin:0'></div></div>", crate::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&Transaction::new("d", plan.operations)).expect("apply").document;
+    let code = doc.to_effect_ui(None, code::Styling::Tailwind).expect("effect ui");
+    assert!(code.contains("marginLeft"), "conflicting declarations stay as inline CSS in authored order: {code}");
+    assert!(!code.contains("ml-"), "{code}");
 }

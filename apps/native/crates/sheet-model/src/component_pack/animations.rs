@@ -1,5 +1,5 @@
 //! Keyframe names are global in exported HTML, even for rules with scoped selectors.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use super::{Definition, inputs, styles};
 use crate::{Condition, Node, Operation, Override, new_id};
@@ -78,21 +78,23 @@ pub(super) fn scope(definitions: &[Definition], mapped: &HashMap<String, String>
 
 /// Keep each copy beside its original so selectors, inheritance, overrides and
 /// JSX bindings still determine the winning value.
-fn declarations<K: AsRef<str> + From<String> + Ord, V: Clone>(
-    values: &mut BTreeMap<K, V>, copies: &Names, mut apply: impl FnMut(&str, &mut V),
+fn declarations<V: Clone>(
+    values: &mut impl crate::key::PropertyMap<V>, copies: &Names, mut apply: impl FnMut(&str, &mut V),
 ) {
     let mut extra = Vec::new();
-    for (key, value) in &mut *values {
-        let key = key.as_ref();
+    for key in values.names() {
         if let Some(new) = key.strip_prefix("--").and_then(|name| copies.get(name)) {
+            let Some(value) = values.get_prop_mut(&key) else { continue };
             let mut copy = value.clone();
-            apply(key, &mut copy);
-            extra.push((K::from(format!("--{new}")), copy));
-        } else {
-            apply(key, value);
+            apply(&key, &mut copy);
+            extra.push((format!("--{new}"), copy));
+        } else if let Some(value) = values.get_prop_mut(&key) {
+            apply(&key, value);
         }
     }
-    values.extend(extra);
+    for (key, value) in extra {
+        values.insert_prop(key, value);
+    }
 }
 
 fn visit(ops: &mut [Operation], inputs: &HashMap<&str, inputs::Values>, copies: &Names, mut apply: impl FnMut(&str, &mut String)) {

@@ -1,7 +1,7 @@
 //! Capture the source cascade that has explicit links to the packed layers. Guessing which
 //! arbitrary document selectors affect their appearance would pull unrelated page styling in.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::{Definition, inputs};
 use crate::{Condition, Document, Namespace, Node, Operation, Override, PropKind, PropValue, StyleSheet, html, new_id, variables};
@@ -232,19 +232,19 @@ pub(super) fn rewrite(value: &mut String, names: &HashMap<String, String>) {
     }
 }
 
-fn rename_declarations<K: AsRef<str> + From<String> + Ord, V>(values: &mut BTreeMap<K, V>, names: &HashMap<String, String>) {
+fn rename_declarations<V>(values: &mut impl crate::key::PropertyMap<V>, names: &HashMap<String, String>) {
     rename_keys(values, |key| names.get(key.strip_prefix("--")?).map(|new| format!("--{new}")));
 }
 
-fn rename_markers<K: AsRef<str> + From<String> + Ord, V>(values: &mut BTreeMap<K, V>, markers: &[(String, String)]) {
+fn rename_markers<V>(values: &mut impl crate::key::PropertyMap<V>, markers: &[(String, String)]) {
     rename_keys(values, |key| markers.iter().find(|(old, _)| old == key).map(|(_, new)| new.clone()));
 }
 
-fn rename_keys<K: AsRef<str> + From<String> + Ord, V>(values: &mut BTreeMap<K, V>, mut name: impl FnMut(&str) -> Option<String>) {
-    let changes = values.keys().filter_map(|key| Some((key.as_ref().to_owned(), name(key.as_ref())?))).collect::<Vec<_>>();
+fn rename_keys<V>(values: &mut impl crate::key::PropertyMap<V>, mut name: impl FnMut(&str) -> Option<String>) {
+    let changes = values.names().into_iter().filter_map(|key| Some((key.clone(), name(&key)?))).collect::<Vec<_>>();
     for (old, new) in changes {
-        if let Some(value) = values.remove(&K::from(old)) {
-            values.insert(K::from(new), value);
+        if let Some(value) = values.remove_prop(&old) {
+            values.insert_prop(new, value);
         }
     }
 }

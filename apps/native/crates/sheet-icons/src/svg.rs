@@ -3,7 +3,6 @@
 //! the library icons. The parser is deliberately small and strict: shapes, groups and paint
 //! servers only; scripts, foreign content, event handlers and external links are refused.
 
-use std::collections::BTreeMap;
 
 use sheet_model::{Document, ElementNode, Namespace, Node, NodeId};
 
@@ -408,7 +407,7 @@ pub fn markup_preview(root: &SvgElement) -> (Vec<Shape>, (f32, f32)) {
         (n("width").unwrap_or(24.0), n("height").unwrap_or(24.0))
     };
     let mut out = Vec::new();
-    walk(root, &BTreeMap::new(), &mut out);
+    walk(root, &sheet_model::Props::new(), &mut out);
     (out, size)
 }
 
@@ -423,7 +422,7 @@ pub fn preview(doc: &Document, svg: &str) -> (Vec<Shape>, (f32, f32)) {
     let size = if vb.len() == 4 && vb[2] > 0.0 && vb[3] > 0.0 { (vb[2], vb[3]) } else { (24.0, 24.0) };
     let index = doc.index();
     let mut out = Vec::new();
-    collect(doc, &index, svg, &BTreeMap::new(), &mut out);
+    collect(doc, &index, svg, &sheet_model::Props::new(), &mut out);
     (out, size)
 }
 

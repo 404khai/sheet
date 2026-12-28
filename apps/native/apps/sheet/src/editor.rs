@@ -36,8 +36,8 @@ use sheet_model::{ApplyError, Document, Node, NodeId, Operation, PageId, Transac
 
 use sheet_render::lay_out;
 
-fn style_operation(doc: &Document, id: &str, styles: BTreeMap<String, Option<String>>) -> Option<Operation> {
-    layer_style_operation(bound_instance(doc, id), id, styles)
+fn style_operation(doc: &Document, id: &str, styles: impl Into<sheet_model::PropsPatch>) -> Option<Operation> {
+    layer_style_operation(bound_instance(doc, id), id, styles.into())
 }
 
 fn bound_instance<'a>(doc: &'a Document, id: &str) -> Option<&'a sheet_model::Instance> {
@@ -455,7 +455,7 @@ struct Drawn<'a> {
 impl<'a> Drawn<'a> {
     /// A sized HTML `div` with no children.
     fn html(rect: [f32; 4], name: &'a str, extra: &'a [(&'a str, String)], label: &'a str) -> Drawn<'a> {
-        Drawn { rect, size: true, name, namespace: sheet_model::Namespace::Html, tag: "div", extra, attributes: BTreeMap::new(), children: Vec::new(), label }
+        Drawn { rect, size: true, name, namespace: sheet_model::Namespace::Html, tag: "div", extra, attributes: Default::default(), children: Vec::new(), label }
     }
 }
 
@@ -1269,7 +1269,7 @@ impl Editor {
             return;
         }
         let attributes = BTreeMap::from([(export_presets::ATTRIBUTE.to_owned(), export_presets::serialize(presets))]);
-        let op = Operation::NodePatch { id, patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } };
+        let op = Operation::NodePatch { id, patch: NodePatch::Element { tag: None, attributes, styles: Default::default() } };
         self.transact(db, Transaction::new(label, vec![op]));
     }
 
@@ -1496,7 +1496,7 @@ impl Editor {
     }
 
     fn asset_layer(&self, asset: &AssetItem, width: f32, height: f32, (parent, x, y): (PageId, f64, f64)) -> Node {
-        let attributes = BTreeMap::from([("src".into(), asset.src()), ("alt".into(), asset.name.clone())]);
+        let attributes = sheet_model::Props::from([("src".into(), asset.src()), ("alt".into(), asset.name.clone())]);
         let mut styles = sheet_model::Props::new();
         for (k, v) in [("position", "absolute".to_owned()), ("left", fmt_px(x as f32)), ("top", fmt_px(y as f32)), ("width", fmt_px(width)), ("height", fmt_px(height)), ("object-fit", "cover".to_owned())] {
             styles.insert(k.into(), v);
@@ -3591,7 +3591,7 @@ impl Editor {
             id: id.to_owned(), parent_id: Some(slot.to_owned()), order: self.doc.next_order(Some(slot)),
         }];
         if self.movable(id).is_some() {
-            let styles = ["position", "left", "top", "right", "bottom", "inset"].into_iter().map(|k| (k.to_owned(), None)).collect();
+            let styles: sheet_model::PropsPatch = ["position", "left", "top", "right", "bottom", "inset"].into_iter().map(|k| (k.into(), None)).collect();
             let Some(op) = style_operation(&self.doc, id, styles) else { return };
             ops.push(op);
         }
@@ -4094,7 +4094,7 @@ impl Editor {
             ops.push(Operation::InstanceSetOverride { instance_id, id, value: Override::Attributes { attributes, properties } });
         } else {
             let attributes = BTreeMap::from([(key.to_owned(), Some(value.to_owned()))]);
-            let patch = NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() };
+            let patch = NodePatch::Element { tag: None, attributes, styles: Default::default() };
             ops.push(Operation::NodePatch { id, patch });
         }
         self.transact(db, Transaction::new("Edit status bar", ops));
@@ -4396,7 +4396,7 @@ impl Editor {
         let Some(node) = self.doc.nodes.get(first) else { return };
         let parent_id = node.parent_id().map(str::to_owned);
         let gid = sheet_model::new_id("element");
-        let mut styles = BTreeMap::new();
+        let mut styles = sheet_model::Props::new();
         let mut ops = Vec::new();
         let position = |id: &NodeId| self.styled.by_id.get(id).map(|&i| self.styled.nodes[i].style.position);
         let positioned = |id: &NodeId| matches!(position(id), Some(Position::Absolute | Position::Fixed));
@@ -4436,7 +4436,7 @@ impl Editor {
                     ("right", "auto".into()), ("bottom", "auto".into()), ("margin", "0px".into()),
                     ("box-sizing", "border-box".into()), ("width", fmt_px(w)), ("height", fmt_px(h)),
                 ];
-                let styles = child.into_iter().map(|(key, value)| (key.to_owned(), Some(value))).collect();
+                let styles: sheet_model::PropsPatch = child.into_iter().map(|(key, value)| (key.into(), Some(value))).collect();
                 let Some(op) = style_operation(&self.doc, id, styles) else { return };
                 ops.push(op);
             }
@@ -4444,7 +4444,7 @@ impl Editor {
         for (k, v) in extra {
             styles.insert((*k).into(), (*v).to_owned());
         }
-        let attributes = BTreeMap::from([(sheet_model::NAME_ATTRIBUTE.into(), name.to_owned())]);
+        let attributes = sheet_model::Props::from([(sheet_model::NAME_ATTRIBUTE.into(), name.to_owned())]);
         let group = Node::Element(sheet_model::ElementNode { id: gid.clone(), parent_id, order: node.order(), namespace: sheet_model::Namespace::Html, tag: "div".into(), attributes, styles });
         ops.insert(0, Operation::NodeInsert { node: group });
         for (i, id) in ids.into_iter().enumerate() {
@@ -4868,7 +4868,7 @@ impl Editor {
             Some(id) => {
                 let mut attributes = BTreeMap::new();
                 attributes.insert(sheet_model::PAGE_ATTRIBUTE.to_owned(), Some(name));
-                Operation::NodePatch { id: id.clone(), patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } }
+                Operation::NodePatch { id: id.clone(), patch: NodePatch::Element { tag: None, attributes, styles: Default::default() } }
             }
         };
         self.transact(db, Transaction::new("Rename page", vec![op]));
@@ -5012,9 +5012,9 @@ impl Editor {
         let (parent, origin) = self.draw_parent([rect[0], rect[1]]);
         let id = sheet_model::new_id("element");
         let mut styles = if parent.as_ref().is_some_and(|id| self.slots.contains(id)) {
-            BTreeMap::new()
+            sheet_model::Props::new()
         } else {
-            BTreeMap::from([
+            sheet_model::Props::from([
                 ("position".into(), "absolute".to_owned()),
                 ("left".into(), fmt_px((rect[0] - origin[0]).round())),
                 ("top".into(), fmt_px((rect[1] - origin[1]).round())),
@@ -5135,14 +5135,14 @@ impl Editor {
         let [x, y, w, h] = crate::props::pen_bounds(points);
         let (x, y, w, h) = (x - STROKE, y - STROKE, w + 2.0 * STROKE, h + 2.0 * STROKE);
         let d = crate::props::pen_d(points, [x, y], closed);
-        let attributes = BTreeMap::from([("viewBox".into(), format!("0 0 {} {}", w.round(), h.round())), ("fill".into(), "none".to_owned())]);
+        let attributes = sheet_model::Props::from([("viewBox".into(), format!("0 0 {} {}", w.round(), h.round())), ("fill".into(), "none".to_owned())]);
         let path = Node::Element(sheet_model::ElementNode {
             id: sheet_model::new_id("element"),
             parent_id: None,
             order: 0.0,
             namespace: sheet_model::Namespace::Svg,
             tag: "path".into(),
-            attributes: BTreeMap::from([
+            attributes: sheet_model::Props::from([
                 ("d".into(), d),
                 ("fill".into(), if closed { "#d9d9d9".to_owned() } else { "none".to_owned() }),
                 ("stroke".into(), "#1c1c1c".to_owned()),
@@ -5150,7 +5150,7 @@ impl Editor {
                 ("stroke-linecap".into(), "round".to_owned()),
                 ("stroke-linejoin".into(), "round".to_owned()),
             ]),
-            styles: BTreeMap::new(),
+            styles: Default::default(),
         });
         let extra = [("overflow", "visible".to_owned())];
         let drawn = Drawn {
@@ -5308,7 +5308,7 @@ mod tests {
                     order,
                     namespace: sheet_model::Namespace::Html,
                     tag: "div".into(),
-                    attributes: BTreeMap::new(),
+                    attributes: Default::default(),
                     styles: [("height".into(), "50px".to_owned()), ("width".into(), "100px".to_owned())].into_iter().collect(),
                 }),
             }
@@ -5411,7 +5411,7 @@ mod tests {
             if !ed.doc.nodes.contains_key("pinned") {
                 let kid = sheet_model::ElementNode {
                     id: "pinned".into(), parent_id: Some(card.clone()), order: 1.0, namespace: sheet_model::Namespace::Html, tag: "div".into(),
-                    attributes: BTreeMap::new(), styles: Default::default(),
+                    attributes: Default::default(), styles: Default::default(),
                 };
                 ed.transact(&db, Transaction::new("Kid", vec![Operation::NodeInsert { node: Node::Element(kid) }]));
             }

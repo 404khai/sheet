@@ -5100,3 +5100,40 @@ fn a_line_is_as_long_as_the_inline_padding_painted_on_it() {
     let [hug, plain] = ["0 calc(10px + 5%)", "0"].map(|padding| lay("", &badge(padding))[0]);
     assert_eq!(hug[2], plain[2] + 20.0, "as wide as the text and the points");
 }
+
+fn import_markup(html: &str) -> Document {
+    let doc = Document::empty("moni98", "MONI-98", 0.);
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    doc.apply(&sheet_model::Transaction::new("MONI-98", plan.operations)).expect("insert").document
+}
+
+fn shot_of(doc: &Document, width: f32) -> image::RgbaImage {
+    let o = CaptureOptions { root: Some(&doc.roots[0]), width, pixel_ratio: 1.0, format: ImageFormat::Png, images: no_images() };
+    decode(&capture(Arc::new(doc.clone()), &o).expect("capture"))
+}
+
+/// Declarations keep source order, so a later shorthand (`margin:0`) overrides an earlier
+/// longhand (`margin-left:10px`). CSS Cascade 4 §6.4.2: later declarations win.
+#[test]
+fn moni98_declaration_order_shorthand_overrides_earlier_longhand() {
+    let doc = import_markup(
+        "<style>.m{margin-left:10px;margin:0}</style>\
+         <div style='width:200px;height:80px;background:#fff'>\
+         <div class='m' style='width:80px;height:40px;background:#f00'></div></div>",
+    );
+    let img = shot_of(&doc, 200.);
+    let left = img.get_pixel(4, 20).0;
+    assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "box starts at x=0 (got {left:?})");
+}
+
+/// Inline `style=""` declarations keep source order too.
+#[test]
+fn moni98_inline_declaration_order_shorthand_overrides_earlier_longhand() {
+    let doc = import_markup(
+        "<div style='width:200px;height:80px;background:#fff'>\
+         <div style='width:80px;height:40px;background:#f00;margin-left:10px;margin:0'></div></div>",
+    );
+    let img = shot_of(&doc, 200.);
+    let left = img.get_pixel(4, 20).0;
+    assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "box starts at x=0 (got {left:?})");
+}
