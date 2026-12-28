@@ -108,9 +108,9 @@ impl Editor {
         })
     }
 
-    /// Candidates in layer order for snapping. Animated and Play previews
+    /// Direct siblings in layer order. Animated and Play previews
     /// can move layers outside the bounds in the committed layout.
-    pub(crate) fn snap_candidates(&self, parent: Option<&str>, view: [f32; 4]) -> Option<Vec<usize>> {
+    pub(crate) fn sibling_candidates(&self, parent: Option<&str>, view: [f32; 4]) -> Option<Vec<usize>> {
         if self.motion_frame.is_some() || self.prototype.is_some() { return None; }
         let i = match parent {
             Some(id) => *self.layout.by_node.get(id)?,
@@ -178,10 +178,75 @@ impl Editor {
         let layers: Vec<_> = self.rows.iter()
             .filter(|(id, depth)| *depth == 0 && self.can_move(id) && self.doc.hidden_by(id).is_none())
             .map(|(id, _)| id.clone()).collect();
+        self.select_layers(layers);
+    }
+
+    fn select_layers(&mut self, layers: Vec<NodeId>) {
         let mut layers = layers.into_iter();
         self.select(layers.next());
         self.additional_selection.extend(layers);
         self.refresh_common_styles();
+    }
+
+    /// Only a hit on the frame itself counts as blank space. Text, shapes, instances
+    /// and frames held as part of a multi-selection keep their ordinary drag.
+    pub fn frame_background(&self, id: &str) -> bool {
+        self.doc.element(id).is_some_and(|e| e.parent_id == self.page && e.namespace == sheet_model::Namespace::Html)
+            && !self.in_instance.contains(id)
+            && (self.additional_selection.is_empty() || !self.is_selected(id))
+            && self.index.children(id).iter().any(|child| self.doc.element(child).is_some() && self.layout.by_node.contains_key(child))
+    }
+
+    /// The press fixes the sibling set even if the pointer leaves the frame.
+    /// Walk the styled children in document order, independent of layer panel folds.
+    pub fn select_marquee(&mut self, frame: Option<&str>, [x, y, w, h]: [f32; 4], add: bool) {
+        let parent = match frame {
+            Some(id) => {
+                let Some(&i) = self.styled.by_id.get(id) else { return };
+                i
+            }
+            None => self.frame_parent(),
+        };
+        let scope = frame.or(self.page.as_deref());
+        let container = &self.styled.nodes[parent];
+        let clip = scope.and_then(|id| {
+            use sheet_css::style::Overflow;
+            if container.style.overflow_x == Overflow::Visible && container.style.overflow_y == Overflow::Visible { return None; }
+            Self::projected_rect(&self.styled, &self.layout, id)
+        });
+        let inside = |i: usize| {
+            let id = self.frame_id(i)?;
+            let style = &self.styled.nodes[i].style;
+            if !style.visible || style.opacity <= 0.001 { return None; }
+            let [l, t, width, height] = Self::projected_rect(&self.styled, &self.layout, id)?;
+            if clip.is_some_and(|[cx, cy, cw, ch]| l >= cx + cw || t >= cy + ch || l + width <= cx || t + height <= cy) {
+                return None;
+            }
+            (width > 0. && height > 0. && l >= x && t >= y && l + width <= x + w && t + height <= y + h
+                && self.can_move(id)).then(|| id.to_owned())
+        };
+        // The large-page index is in the parent's coordinates. A transformed
+        // container needs the full projected test even far from its layout box.
+        let mut layers: Vec<_> = if container.style.transforms().is_empty()
+            && let Some(near) = self.sibling_candidates(scope, [x, y, x + w, y + h])
+        {
+            near.into_iter().filter_map(|i| inside(self.layout.boxes[i].styled)).collect()
+        } else {
+            container.children.iter().copied().filter_map(inside).collect()
+        };
+        if add && layers.is_empty() { return; }
+        // Shift-click starts over in a different container. Within one container
+        // keep the primary and never toggle off overlapping hits.
+        if add && self.selected.as_ref().and_then(|id| self.doc.nodes.get(id)).is_some_and(|n| n.parent_id() == scope) {
+            let selected: HashSet<_> = self.selection().collect();
+            layers.retain(|id| !selected.contains(id));
+            if layers.is_empty() { return; }
+            self.focus_selection();
+            self.additional_selection.extend(layers);
+            self.refresh_common_styles();
+        } else {
+            self.select_layers(layers);
+        }
     }
 
     pub fn fold_page_layers(&mut self, db: &Db, collapse: bool) {
@@ -209,7 +274,7 @@ impl Editor {
 
     pub fn reveal_selection(&mut self) {
         if !self.fitted || self.prototype.is_some() || self.agent_motion.moving_camera()
-            || matches!(self.gesture, Gesture::Panning { .. } | Gesture::Resizing { .. } | Gesture::Styling { .. } | Gesture::ZoomMarquee { .. })
+            || matches!(self.gesture, Gesture::Panning { .. } | Gesture::Resizing { .. } | Gesture::Styling { .. } | Gesture::ZoomMarquee { .. } | Gesture::Selecting { .. })
         { return; }
         let Some(rect) = self.selection_area() else { return };
         let mut pan = self.pan;

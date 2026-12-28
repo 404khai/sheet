@@ -65,6 +65,133 @@ fn rects(ed: &mut crate::editor::Editor, db: &sheet_db::Db) {
     ed.add_rect(db, [40., 400., 90., 50.]);
 }
 
+fn screen(rt: &Runtime<App>, [x, y]: [f32; 2]) -> [f32; 2] {
+    let ed = rt.state.editor().expect("editor");
+    [ed.viewport[0] + ed.pan[0] + x * ed.zoom, ed.viewport[1] + ed.pan[1] + y * ed.zoom]
+}
+
+fn sweep(rt: &mut Runtime<App>, from: [f32; 2], to: [f32; 2], mods: Mods) {
+    let [x, y] = screen(rt, from);
+    let [u, v] = screen(rt, to);
+    rt.physical_input(PhysicalInput::Modifiers(mods));
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(0.016);
+    rt.pointer_move(u, v);
+    rt.frame(0.016);
+    rt.pointer_up(u, v);
+    rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+    rt.frame(0.016);
+}
+
+#[test]
+fn marquee_previews_in_both_directions_and_escape_preserves_the_selection() {
+    let mut rt = canvas(rects);
+    let ids = rt.state.editor().expect("editor").doc.roots.clone();
+    rt.update(|s, _| s.editor_mut().expect("editor").set_camera([80., 30.], 0.5));
+    select(&mut rt, &ids[2..]);
+    let before = rt.state.editor().expect("editor").revision();
+    let [x, y] = screen(&rt, [450., 300.]);
+    let [u, v] = screen(&rt, [30., 10.]);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(0.016);
+    rt.pointer_move(x - 1., y - 1.);
+    rt.frame(0.016);
+    assert!(rt.presented("canvas/marquee").is_none());
+    rt.pointer_move(u, v);
+    rt.frame(0.016);
+    assert_eq!(rt.presented("canvas/marquee").expect("preview").0, [u, v, x - u, y - v]);
+    assert_eq!(selection(&rt), ids[2..]);
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Mods::NONE });
+    rt.frame(0.016);
+    assert!(rt.presented("canvas/marquee").is_none());
+    assert_eq!(selection(&rt), ids[2..]);
+    sweep(&mut rt, [450., 300.], [30., 10.], Mods::NONE);
+    assert_eq!(selection(&rt), ids[..2]);
+    sweep(&mut rt, [30., 10.], [380., 270.], Mods::NONE);
+    assert_eq!(selection(&rt), ids[..1], "the second layer only partially overlaps");
+    sweep(&mut rt, [200., 100.], [240., 140.], Mods::SHIFT);
+    assert_eq!(selection(&rt), ids[..1]);
+    sweep(&mut rt, [200., 100.], [240., 140.], Mods::NONE);
+    assert!(selection(&rt).is_empty());
+    assert_eq!(rt.state.editor().expect("editor").revision(), before);
+}
+
+#[test]
+fn frame_marquee_adds_whole_siblings_and_they_move_in_one_undo_step() {
+    let mut rt = canvas(|ed, db| {
+        let html = "<main style='position:absolute;left:40px;top:40px;width:400px;height:300px'>
+            <div style='position:absolute;left:40px;top:40px;width:40px;height:40px'></div>
+            <div style='position:absolute;left:120px;top:40px;width:100px;height:40px'>Lake path</div>
+            <div style='position:absolute;left:40px;top:120px;width:40px;height:40px'></div>
+        </main>";
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("fixture");
+        ed.transact(db, sheet_model::Transaction::new("Frame", plan.operations));
+    });
+    let (frame, ids) = kids(&rt);
+    let before = rt.state.editor().expect("editor").revision();
+    sweep(&mut rt, [60., 60.], [61., 61.], Mods::NONE);
+    assert_eq!(selection(&rt), [frame.clone()]);
+    sweep(&mut rt, [60., 60.], [280., 140.], Mods::NONE);
+    assert_eq!(selection(&rt), ids[..2]);
+    sweep(&mut rt, [140., 220.], [60., 60.], Mods::SHIFT);
+    assert_eq!(selection(&rt), ids, "the first layer stays selected exactly once");
+    assert_eq!(rt.state.editor().expect("editor").revision(), before);
+    drag(&mut rt, &ids[1], [27., 12.], FREE);
+    assert_eq!(rect(&rt, &frame), [40., 40., 400., 300.]);
+    assert_eq!(rect(&rt, &ids[0])[..2], [107., 92.]);
+    assert_eq!(rect(&rt, &ids[1])[..2], [187., 92.]);
+    assert_eq!(rect(&rt, &ids[2])[..2], [107., 172.]);
+    assert_eq!(rt.state.editor().expect("editor").revision(), before + 1);
+    rt.state.with_editor(|ed, db| ed.undo(db));
+    assert_eq!(rect(&rt, &ids[0])[..2], [80., 80.]);
+    assert_eq!(rect(&rt, &ids[2])[..2], [80., 160.]);
+}
+
+#[test]
+fn marquee_on_an_added_page_skips_hidden_and_locked_layers() {
+    let mut rt = canvas(|ed, db| {
+        ed.add_rect(db, [50., 50., 30., 30.]);
+        ed.add_page(db);
+        rects(ed, db);
+        let ids = ed.index.children(ed.page.as_deref().expect("page")).to_vec();
+        ed.toggle_layer_state(db, &ids[1], true);
+        ed.toggle_layer_state(db, &ids[2], false);
+    });
+    let ed = rt.state.editor().expect("editor");
+    let first = ed.index.children(ed.page.as_deref().expect("page"))[0].clone();
+    sweep(&mut rt, [10., 10.], [470., 500.], Mods::NONE);
+    assert_eq!(selection(&rt), [first]);
+}
+
+#[test]
+fn frame_marquee_stays_in_scope_and_ctrl_still_moves_the_frame() {
+    let mut rt = canvas(|ed, db| {
+        let html = "<main style='position:absolute;left:40px;top:40px;width:200px;height:200px;overflow:hidden'>
+            <div style='position:absolute;left:40px;top:40px;width:40px;height:40px'></div>
+            <div style='position:absolute;left:240px;top:40px;width:40px;height:40px'></div>
+        </main><div style='position:absolute;left:380px;top:80px;width:40px;height:40px'></div>";
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("fixture");
+        ed.transact(db, sheet_model::Transaction::new("Frame", plan.operations));
+    });
+    let (frame, ids) = kids(&rt);
+    sweep(&mut rt, [60., 60.], [460., 240.], Mods::NONE);
+    assert_eq!(selection(&rt), ids[..1], "exclude clipped children and other frames");
+    sweep(&mut rt, [60., 60.], [90., 80.], Mods::CTRL);
+    assert_eq!(rect(&rt, &frame), [70., 60., 200., 200.]);
+}
+
+#[test]
+fn z_drag_on_empty_canvas_still_zooms_without_selecting() {
+    let mut rt = canvas(rects);
+    rt.on_key = Some(crate::on_key);
+    rt.key(rune::KeyEvent { key: rune::Key::Text("z".into()), mods: Mods::NONE });
+    sweep(&mut rt, [20., 10.], [180., 140.], Mods::NONE);
+    assert!(selection(&rt).is_empty());
+    assert!(rt.state.editor().expect("editor").zoom > 1.);
+}
+
 #[test]
 fn dragging_any_selected_layer_moves_them_all_in_one_undo_step() {
     let mut rt = canvas(rects);

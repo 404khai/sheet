@@ -1846,11 +1846,11 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                 el().px(6.0).py(2.0).radius(6.0).fill(t.selection).child(label(format!("{placement} · {} × {}", w.round(), h.round()), ty::MONO_XS, Color::WHITE)),
             ));
     }
-    if let Gesture::ZoomMarquee { start, now } = &ed.gesture {
+    if let Gesture::ZoomMarquee { start, now } | Gesture::Selecting { start, now: Some(now), .. } = &ed.gesture {
         let [x, y, w, h] = drag_rect(*start, *now);
         let z = ed.zoom;
         layer = layer.child(
-            el().absolute(x * z, y * z).size((w * z).max(1.0), (h * z).max(1.0)).fill(t.selection.alpha(0.08)).border(1.0, t.selection),
+            el().key("canvas/marquee").absolute(x * z, y * z).size((w * z).max(1.0), (h * z).max(1.0)).fill(t.selection.alpha(0.08)).border(1.0, t.selection),
         );
     }
     if !ed.pen.is_empty() {
@@ -2642,9 +2642,18 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             if ed.tool == Tool::Select && tx.button() == PointerButton::Primary && ed.grab_guide([d.x, d.y]) {
                 return;
             }
-            let deepest = ed.hit(p);
+            let deepest = ed.hit(p).filter(|id| Some(id) != ed.page.as_ref());
             ed.stop_motion();
             let mods = d.press_mods();
+            // Defer a background click so a drag can select siblings without first
+            // clearing the selection or moving their frame. Cmd/Ctrl still grabs it.
+            if ed.tool == Tool::Select && !(mods.cmd || mods.ctrl)
+                && deepest.as_deref().is_none_or(|id| ed.frame_background(id))
+            {
+                ed.hovered = None;
+                ed.gesture = Gesture::Selecting { start: p, now: None, frame: deepest };
+                return;
+            }
             let hit = deepest.as_ref().map(|h| pointer_target(ed, h, mods, d.clicks));
             if mods.shift {
                 if let Some(id) = hit {
@@ -2708,6 +2717,14 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
         }
         Phase::Move => match &mut ed.gesture {
             Gesture::Drawing { now, .. } => *now = at,
+            Gesture::Selecting { now, .. } => {
+                if now.is_some() || d.dx.hypot(d.dy) > crate::snapping::SLOP {
+                    *now = Some(at);
+                    if let Some(token) = ed.overlay_region.mount_token() { tx.retained_only(token); }
+                } else {
+                    tx.live_only();
+                }
+            }
             Gesture::Panning { pan_at_press } => {
                 let p = *pan_at_press;
                 ed.set_camera([p[0] + d.dx, p[1] + d.dy], ed.zoom);
@@ -2735,6 +2752,20 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             let clicked = matches!(gesture, Gesture::Moving { .. } | Gesture::Reordering { .. } | Gesture::Inert)
                 && !d.cancelled() && !d.press_mods().shift && d.dx.hypot(d.dy) <= crate::snapping::SLOP;
             match gesture {
+                Gesture::Selecting { start, now, frame } if !d.cancelled() => {
+                    let shift = d.press_mods().shift;
+                    if now.is_some() || d.dx.hypot(d.dy) > crate::snapping::SLOP {
+                        ed.select_marquee(frame.as_deref(), drag_rect(start, at), shift);
+                    } else if let Some(id) = frame {
+                        ed.select_pointer(id, shift);
+                        if !shift { ed.approach_click(); }
+                    } else {
+                        ed.select(None);
+                    }
+                    if (!cfg!(target_os = "macos") || ed.left_open) && let Some(id) = ed.selected.clone() {
+                        navigation::reveal_row(ed, &id, tx);
+                    }
+                }
                 Gesture::Moving { id, left, top, rest, moved, snap } if !d.cancelled() && (moved[0].abs() > 0.01 || moved[1].abs() > 0.01) => {
                     crate::widgets::thud(tx);
                     if let Some(slot) = slot_drop {

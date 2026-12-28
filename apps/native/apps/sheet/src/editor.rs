@@ -71,6 +71,9 @@ pub enum Gesture {
     Resizing { id: NodeId, handle: [i8; 2], start: [f32; 4], origin: Option<(f32, f32)>, content_box: bool, base: Arc<Document>, styles: BTreeMap<String, Option<String>>, snap: crate::snapping::Snapping, last: Option<[f32; 2]> },
     /// Drawing a rectangle from `start` to `now`, both in page points.
     Drawing { start: [f32; 2], now: [f32; 2] },
+    /// A press on the page or a frame background. Keep the selection intact until release.
+    /// `now` stays absent until the pointer clears the click threshold.
+    Selecting { start: [f32; 2], now: Option<[f32; 2]>, frame: Option<NodeId> },
     /// Hold-Z marquee: pointer preview only. `start`/`now` are page points; release zooms to fit
     /// (or steps about the press when the drag stayed under the slop).
     ZoomMarquee { start: [f32; 2], now: [f32; 2] },
@@ -1987,7 +1990,7 @@ impl Editor {
     fn reset_page(&mut self, page: PageId) {
         self.agent_motion.clear();
         self.agent_motion.land();
-        if matches!(self.gesture, Gesture::Stage { .. } | Gesture::Guide { .. }) { self.gesture = Gesture::Idle; }
+        if matches!(self.gesture, Gesture::Stage { .. } | Gesture::Guide { .. } | Gesture::Selecting { .. }) { self.gesture = Gesture::Idle; }
         if self.page != page {
             self.comment_ui.clear_draft();
             self.comment_draft = TextEdit::new("");
@@ -2153,6 +2156,11 @@ impl Editor {
         let Some((_, styled, layout)) = preview else {
             return self.layout.by_node.get(id).map(|&i| self.layout.boxes[i].rect);
         };
+        Self::projected_rect(styled, layout, id)
+    }
+
+    /// Page bounds of the border box, including its own and its ancestors' CSS transforms.
+    fn projected_rect(styled: &StyledTree, layout: &Layout, id: &str) -> Option<[f32; 4]> {
         let [x, y, w, h] = layout.boxes[*layout.by_node.get(id)?].rect;
         let mut points = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
         let mut at = styled.by_id.get(id).copied();
@@ -5277,6 +5285,9 @@ impl Editor {
     /// Switches tool, finishing a pen path left open.
     pub fn set_tool(&mut self, db: &Db, tool: Tool) {
         self.leave_live_canvas();
+        if tool != Tool::Select && matches!(self.gesture, Gesture::Selecting { .. }) {
+            self.gesture = Gesture::Idle;
+        }
         if self.tool == Tool::Pen && tool != Tool::Pen {
             self.finish_pen(db, false);
             if !self.pen.is_empty() { return; }
