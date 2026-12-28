@@ -179,7 +179,7 @@ fn canvas() {
         let start = Instant::now();
         let hits = ed.hits_at(point);
         let elapsed = start.elapsed().as_nanos();
-        assert_eq!(hits, [id.clone()]);
+        assert_eq!(hits, std::slice::from_ref(&id));
         println!("scale,context_hit,{elapsed},");
         step(&mut rt, "select", |app, _| {
             app.editor_mut().expect("editor").select(Some(id.clone()));

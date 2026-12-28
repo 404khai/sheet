@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -104,10 +105,26 @@ def window(binary, library, scene, data, log):
         root = mirror(binary, data, env)
     start = time.monotonic_ns()
     proc = subprocess.Popen([binary], env=env, stdout=log, stderr=subprocess.STDOUT)
+    done = threading.Event()
+    intervals = []
+    monitor = None
     try:
-        # Keep the distribution's rendering settings and all UI transitions.
-        time.sleep(2)
         clock = cpu_clock(proc.pid)
+
+        def record():
+            previous = (start, 0)
+            while not done.wait(1):
+                if proc.poll() is not None:
+                    return
+                current = sample(proc, clock)
+                intervals.append(usage(previous, current))
+                previous = current
+
+        # Independently observe startup, idle and motion at one-second
+        # intervals. The meter's CPU belongs to the Python parent.
+        monitor = threading.Thread(target=record)
+        monitor.start()
+        time.sleep(2)
         if scene != "empty":
             wait_for(proc, lambda: sum(p.stat().st_size > 0 for p in (data / "thumbnails").glob("*.png")) >= 12,
                      "twelve cold thumbnails")
@@ -155,8 +172,15 @@ def window(binary, library, scene, data, log):
         if scene == "project":
             result["external_edit_s"] = check_sync(proc, data, root)
             result["peak_rss_mib"] = max(high, rss(proc.pid)[1])
+        done.set()
+        monitor.join()
+        result["window_peak_1s_cpu_pct"] = max(intervals)
+        result["peak_rss_mib"] = max(result["peak_rss_mib"], rss(proc.pid)[1])
         return result
     finally:
+        done.set()
+        if monitor is not None and monitor.is_alive():
+            monitor.join()
         if proc.poll() is None:
             proc.terminate()
             try:
@@ -169,7 +193,8 @@ def window(binary, library, scene, data, log):
 def main(builds, library, output, rounds):
     results = []
     fields = ["round", "scene", "version", "ready_rss_mib", "ready_anon_mib", "ready_file_mib", "peak_rss_mib",
-              "setup_cpu_s", "setup_wall_s", "idle_s", "idle_cpu_pct", "active_s", "active_cpu_pct", "peak_1s_cpu_pct", "external_edit_s"]
+              "setup_cpu_s", "setup_wall_s", "idle_s", "idle_cpu_pct", "active_s", "active_cpu_pct", "peak_1s_cpu_pct",
+              "external_edit_s", "window_peak_1s_cpu_pct"]
     for n in range(1, rounds + 1):
         for i, scene in enumerate(("empty", "library", "editor", "project")):
             for version in (("base", "head") if (n + i) % 2 else ("head", "base")):

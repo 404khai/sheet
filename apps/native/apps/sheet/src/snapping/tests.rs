@@ -528,7 +528,7 @@ fn indexed_snapping_and_context_hits_match_the_full_sibling_walk() {
         ed.set_camera([-x, -y], 1.);
         assert!(ed.snap_candidates(None, ed.padded_view().expect("view")).is_some());
         assert_eq!(ed.snapping(&[id]).siblings, direct(ed, id));
-        assert_eq!(ed.hits_at([x + 5., y + 5.]), [id.clone()]);
+        assert_eq!(ed.hits_at([x + 5., y + 5.]), std::slice::from_ref(id));
         assert_eq!(ed.zoom_limit_at([x + 5., y + 5.]), (500_f32 / 120.).max(380. / 75.));
     }
     // A transform may project a distant frame into the same hit point.
