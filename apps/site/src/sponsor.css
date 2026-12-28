@@ -92,24 +92,24 @@
 }
 .sponsor-button:active { transform: scale(.97); }
 
-.sponsor-inner {
+.sponsor-dialog > div {
   position: relative;
   padding: 28px;
   text-align: left;
   font-size: .9375rem;
 }
-.sponsor-inner h2 {
+.sponsor-dialog h2 {
   width: calc(100% - 32px);
   font-size: 2rem;
   outline: none;
   margin-bottom: 8px;
   overflow-wrap: anywhere;
 }
-.sponsor-inner h2 .sponsor-heart { width: .96em; vertical-align: -.05em; }
-.sponsor-inner p { color: var(--secondary); text-wrap: pretty; }
-.sponsor-inner [role=alert] { color: var(--ink); margin-top: 12px; }
-.sponsor-inner .sponsor-note { font-size: .8125rem; margin-top: 10px; }
-.sponsor-inner .checkout-note { text-align: center; margin-top: 14px; }
+.sponsor-dialog h2 .sponsor-heart { width: .96em; vertical-align: -.05em; }
+.sponsor-dialog p { color: var(--secondary); text-wrap: pretty; }
+.sponsor-dialog [role=alert] { color: var(--ink); margin-top: 12px; }
+.sponsor-dialog .sponsor-note { font-size: .8125rem; margin-top: 10px; }
+.sponsor-dialog .checkout-note { text-align: center; margin-top: 14px; }
 
 .sponsor-product {
   display: flex;
@@ -132,12 +132,12 @@
   object-position: 70% bottom;
   transition: transform 220ms var(--ease-out);
 }
-.sponsor-inner fieldset { padding: 0; border: 0; margin: 20px 0 0; min-width: 0; }
-.sponsor-inner label, .sponsor-inner legend { font-weight: 500; font-size: .875rem; padding: 0; }
-.sponsor-inner form > label, .sponsor-socials { display: block; margin-top: 16px; }
-.sponsor-inner small { color: var(--secondary); font-size: .8125rem; font-weight: 400; }
+.sponsor-dialog fieldset { padding: 0; border: 0; margin: 20px 0 0; min-width: 0; }
+.sponsor-dialog label, .sponsor-dialog legend { font-weight: 500; font-size: .875rem; padding: 0; }
+.sponsor-dialog form > label, .sponsor-socials { display: block; margin-top: 16px; }
+.sponsor-dialog small { color: var(--secondary); font-size: .8125rem; font-weight: 400; }
 
-.sponsor-inner input, .sponsor-amounts button, .sponsor-amounts label {
+.sponsor-dialog input, .sponsor-amounts button, .sponsor-amounts label {
   border: none;
   appearance: none;
   background: transparent;
@@ -152,9 +152,9 @@
   letter-spacing: -.015em;
   padding: 0 12px;
 }
-.sponsor-inner input::placeholder { color: var(--secondary); font-weight: 400; }
-.sponsor-inner input { display: block; margin-top: 6px; }
-.sponsor-inner input:focus, .sponsor-amounts label:focus-within {
+.sponsor-dialog input::placeholder { color: var(--secondary); font-weight: 400; }
+.sponsor-dialog input { display: block; margin-top: 6px; }
+.sponsor-dialog input:focus, .sponsor-amounts label:focus-within {
   outline: none;
   box-shadow: inset 0 0 0 1.5px var(--blue), 0 0 0 3px color-mix(in srgb, var(--blue) 10%, transparent);
 }
@@ -182,8 +182,8 @@
 .sponsor-socials span { position: relative; display: block; }
 .sponsor-socials .mark { position: absolute; left: 12px; top: 14px; font-size: 1rem; }
 .sponsor-socials input { padding-left: 36px; }
-.sponsor-inner .button { margin-top: 22px; width: 100%; min-height: 46px; font-size: 1rem; }
-.sponsor-inner .button:disabled { opacity: .65; }
+.sponsor-dialog .button { margin-top: 22px; width: 100%; min-height: 46px; font-size: 1rem; }
+.sponsor-dialog .button:disabled { opacity: .65; }
 .sponsor-thanks { text-align: center; }
 .sponsor-thanks .sponsor-heart { width: 56px; margin: 10px auto 16px; animation: stick 500ms; }
 .sponsor-thanks .sponsor-heart svg { animation: click-lines 820ms 120ms var(--ease-out); }
@@ -192,8 +192,8 @@
 @media (max-width: 680px) {
   .showcase:has(.sponsor-button) { padding-top: 93px; }
   .sponsor-button { margin-bottom: 22px; font-size: .875rem; }
-  .sponsor-inner { padding: 26px 19px 20px; }
-  .sponsor-inner h2 { font-size: 1.75rem; }
+  .sponsor-dialog > div { padding: 26px 19px 20px; }
+  .sponsor-dialog h2 { font-size: 1.75rem; }
   .sponsor-socials { gap: 8px; }
   .sponsor-socials input { padding-right: 4px; }
 }

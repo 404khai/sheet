@@ -207,7 +207,7 @@ function SponsorDialog({ onClose, receipt, feed }: { onClose: () => void; receip
       className="download-dialog sponsor-dialog" ref={dialog} aria-labelledby="sponsor-title" onClose={onClose}
       onClick={event => { if (event.target === event.currentTarget) dialog.current?.close() }}
     >
-      <div className="sponsor-inner">
+      <div>
         <button className="icon-button close-dialog" aria-label={t('Close')} onClick={() => dialog.current?.close()}>
           <Icon name="close" />
         </button>
