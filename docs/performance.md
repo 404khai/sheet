@@ -90,10 +90,23 @@ python3 scripts/bench-scale.py "$out/builds" "$out/results" --build --rounds 4 -
 ```
 
 - On macOS, omit `--desktop`. Linux uses GNU time (`/usr/bin/time`) for peak RSS. The window tests also require Xvfb, xauth, xdotool, the native X11 libraries and an available Vulkan device. They run in a separate X server.
-- `--motion` builds the Rune tooling executable and checks six settled screens and 96 replayed frames. With existing builds, run `python3 scripts/check-scale-motion.py "$out/builds" "$out/visuals"` to repeat just that check.
+- `--motion` builds the Rune tooling executable and the server test binary, then checks six settled screens and 96 replayed frames. With existing builds, run `python3 scripts/check-scale-motion.py "$out/builds" "$out/visuals"` to repeat just that check.
 - For a shorter run with the same binaries, use `python3 scripts/bench-scale.py "$out/builds" "$out/quick" --only canvas mcp --rounds 1 --samples 8`. Use a new output directory for each run.
 
-The scale suite checks editor selection, camera centering, tab identity, computed style sources, and the frame written by each project edit. Linux window runs check the persisted camera after real wheel input and confirm that a frame replaced on disk reaches the editor's library after the idle interval.
+The primary catalog has 1,000 different cover colors. A second catalog holds 1,000 designs with identical covers. Window runs check the number of distinct PNGs and compare the saved images across builds. The scale suite also checks editor selection, camera centering, tab identity, computed style sources and the frame written by every project edit. Linux window runs check the persisted camera after real wheel input and confirm that a frame replaced on disk reaches the editor's library after the idle interval.
+
+To repeat the accompanying control workloads, keep the same build directories. Run the tests one at a time and alternate the build order on each round.
+
+```sh
+python3 scripts/bench-native.py "$out/builds/base" "$out/builds/head" "$out/native" --rounds 3 \
+  --only editor_latency editing library motion shader_frames server editor burst writers play thumbnails
+for side in base head; do
+  for case in zoomed_out_500_frames added_page_500_frames grouped_500_frames material_page_500_frames \
+              flat_page_navigation scale_10k play_hover corner_resize; do
+    SHEET_BENCH_SAMPLES=100 "$out/builds/$side/sheet-test" --test-threads=1 --ignored --exact --nocapture "benchmarks::$case"
+  done
+done
+```
 
 ## Reproduce the December 12 comparison
 
@@ -170,6 +183,15 @@ The SQLite test saves a design with one million nodes across 50 added pages, che
 The editor keeps up to 16 inactive page layouts with a combined estimated budget of 20 MiB. The estimate covers the main style, box and index entries. It excludes the open document, active layout, variable-length data, images and renderer resources. Measure process memory separately.
 
 ## Apple Silicon frame preparation and idle checks
+
+The worker comparison runs on macOS and Linux. It builds the release test executable once, starts a new process per configuration, and writes the actual worker count, per-round results and medians to CSV. Run it outside other builds and measurements.
+
+```sh
+out=$(mktemp -d)
+python3 scripts/bench-workers.py "$out/workers" --rounds 4 --samples 32
+```
+
+The two scenes contain the same 48 frames and 864 cards. One puts 18 cards in every frame. The other concentrates 824 cards in eight neighboring frames. One worker uses serial page preparation. The other runs alternate the old equal-count split and the new cost estimate in the same binary. Requested counts are limited by available parallelism. `foreground` and `background` use the actual platform defaults. The overrides exist only in the render crate's test build.
 
 From `apps/native` on macOS, with an awake display and the test window visible:
 
