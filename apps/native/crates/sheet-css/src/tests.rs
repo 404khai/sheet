@@ -1866,3 +1866,17 @@ fn sparse_inspection_keeps_the_scope_ancestors_siblings_and_empty_state() {
         assert_eq!(sparse[&target].sources["color"].variables, full[&target].sources["color"].variables);
     }
 }
+
+#[test]
+fn form_control_properties_reset_and_answer_supports() {
+    use crate::cascade::supports_declaration;
+    assert!(supports_declaration("accent-color", "red") && supports_declaration("accent-color", "auto"));
+    assert!(supports_declaration("appearance", "none") && supports_declaration("-webkit-appearance", "none"));
+    assert!(!supports_declaration("appearance", "wobble") && !supports_declaration("accent-color", "wobble"));
+    let doc = sheet_model::Document::empty("d", "D", 0.);
+    let html = "<input type='checkbox' style='appearance:none;-webkit-appearance:initial'>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("html");
+    let doc = doc.apply(&sheet_model::Transaction::new("Box", plan.operations)).expect("apply").document;
+    let styled = crate::StyledTree::build(&doc, &doc.roots, crate::Env { viewport: (400., 400.) });
+    assert!(!styled.nodes[styled.by_id[&doc.roots[0]]].style.appearance_none);
+}

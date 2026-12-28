@@ -49,9 +49,9 @@ impl Stage {
 }
 
 /// The frame with its page box, without checking that it lays out alone.
-pub(super) fn project(ed: &Editor, frame: &str) -> Document {
+/// `viewport` decides which media rules count.
+pub(super) fn project(ed: &Editor, frame: &str, viewport: (f32, f32)) -> Document {
     let mut ids = tree_ids(&ed.doc, frame);
-    let viewport = sheet_render::page_box(&ed.doc, &ed.page);
     // `.screen:nth-child(2)` and `.screen + .screen` count the frames beside this one.
     let beside = ed.doc.element(frame).is_some_and(|e| Sheets::compile_cached(&ed.doc, viewport).reads_siblings_of(e));
     let mut roots = match &ed.page {
@@ -69,7 +69,11 @@ pub(super) fn project(ed: &Editor, frame: &str) -> Document {
 }
 
 fn isolate(ed: &Editor, frame: &str) -> Option<Document> {
-    if ed.doc.element(frame)?.parent_id.as_deref() != ed.page.as_deref() { return None; }
+    let e = ed.doc.element(frame)?;
+    if e.parent_id.as_deref() != ed.page.as_deref() { return None; }
+    let viewport = sheet_render::page_box(&ed.doc, &ed.page);
+    // `.screen:hover + .screen` restyles a frame this one does not hold.
+    if Sheets::compile_cached(&ed.doc, viewport).input_reaches_siblings_of(e) { return None; }
     let parent = match &ed.page {
         Some(page) => {
             let &i = ed.layout.by_node.get(page)?;
@@ -83,7 +87,7 @@ fn isolate(ed: &Editor, frame: &str) -> Option<Document> {
     if boxes[parent].children.as_slice() != [at] && !sheet_render::anchored_root(&ed.styled.nodes[boxes[at].styled].style) {
         return None;
     }
-    let doc = project(ed, frame);
+    let doc = project(ed, frame, viewport);
     let size = sheet_render::page_box(&doc, &ed.page);
     let (styled, layout) = sheet_render::lay_out_live_in(&doc, &ed.page, size, &ed.images, Default::default());
     let alone = *layout.by_node.get(frame)?;
@@ -109,6 +113,22 @@ fn same(page: (&StyledTree, &Layout, usize), alone: (&StyledTree, &Layout, usize
 }
 
 impl Prototype {
+    /// Whether what the session changed on `frame` itself could matter beside it, or
+    /// make what stands beside it matter.
+    fn ties_siblings(&self, ed: &Editor, frame: &str) -> bool {
+        let (Some(attrs), Some(e)) = (self.attrs.get(frame), ed.doc.element(frame)) else { return false };
+        let sheets = Sheets::compile_cached(&ed.doc, sheet_render::page_box(&ed.doc, &ed.page));
+        if !sheets.uses_siblings() { return false; }
+        let mut live = e.clone();
+        for (name, value) in attrs {
+            match value {
+                Some(value) => { live.attributes.insert(name.into(), value.clone()); }
+                None => { live.attributes.remove(name.as_str()); }
+            }
+        }
+        sheets.ties_siblings_of(e) || sheets.ties_siblings_of(&live)
+    }
+
     /// The document the current frame runs in. Frames left with changes are laid
     /// out at rest; the whole page runs only when a frame cannot stand alone.
     pub(super) fn set_stage(&mut self, ed: &Editor) -> Arc<Document> {
@@ -121,8 +141,9 @@ impl Prototype {
         // The page's own mode, attributes and styles reach every frame on it.
         let page_touched = ed.page.as_ref().is_some_and(|page| self.mode.is_some() || self.attrs.contains_key(page)
             || self.placed.contains_key(page) || self.animation_names.contains_key(page));
+        let tied = touched.iter().chain([&self.current]).any(|f| self.ties_siblings(ed, f));
         let scope = self.stage.scope(ed, &self.current)
-            .filter(|_| !page_touched && touched.iter().all(|f| self.stage.scope(ed, f).is_some()));
+            .filter(|_| !page_touched && !tied && touched.iter().all(|f| self.stage.scope(ed, f).is_some()));
         let was = std::mem::replace(&mut self.isolated, scope.is_some());
         self.repaint |= self.render.is_some() && self.isolated && !was;
         let Some(scope) = scope else {

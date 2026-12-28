@@ -38,7 +38,7 @@ mod xml;
 
 use border::Stroke;
 use fill::{Area, Paint, painted};
-use space::shape;
+use space::{Affine, Bounds, between, shape};
 use xml::{Element, Ids, XmlWriter};
 
 /// An SVG document, with what it could not draw as vectors.
@@ -411,19 +411,37 @@ impl Writer<'_> {
                 Content::Image { src } => content.extend(self.img(src, s, rect, b.padding, &radii)),
                 Content::Field(run) => {
                     if let Some(control) = crate::form::control(node, rect[2], rect[3]) {
+                        let mut group = Vec::new();
                         for part in control.parts {
                             let [x, y, w, h] = part.rect;
-                            let geom = shape([rect[0] + x, rect[1] + y, w, h], [[part.radius; 2]; 4]);
-                            let color = part.fill.with_alpha(part.fill.a * control.opacity);
-                            content.push(painted(geom, Some(&Paint::Color(color))));
+                            let (at, round) = ([rect[0] + x, rect[1] + y, w, h], [[part.radius; 2]; 4]);
+                            let black = |a| Paint::Color(sheet_css::Rgba::BLACK.with_alpha(a));
+                            if part.thumb {
+                                let below = [at[0], at[1] + crate::form::THUMB_DROP, w, h];
+                                let mut shadow = painted(shape(below, round), Some(&black(crate::form::THUMB_SHADOW)));
+                                if let Some(blur) = self.blur(Bounds::of(below, Affine::IDENTITY), crate::css_geom::box_shadow_sigma(crate::form::THUMB_BLUR)) {
+                                    shadow.set("filter", blur);
+                                }
+                                group.push(shadow);
+                            }
+                            group.push(painted(shape(at, round), Some(&Paint::Color(part.fill))));
+                            if part.thumb {
+                                let line = crate::form::THUMB_LINE;
+                                let inner = (crate::css_geom::inset(at, [line; 4]), [[(part.radius - line).max(0.); 2]; 4]);
+                                group.push(painted(between((at, round), inner), Some(&black(crate::form::THUMB_EDGE))));
+                            }
                         }
                         if let Some([x, y, size]) = control.check
                             && let Some((_, rest)) = crate::form::CHECK.split_once(" d=\"")
                             && let Some((d, _)) = rest.split_once('"')
                         {
-                            content.push(Element::new("path").with("d", d).with("fill", "#ffffff").with("opacity", control.opacity)
+                            group.push(Element::new("path").with("d", d).with("fill", "#ffffff")
                                 .with("transform", format!("translate({} {}) scale({})", rect[0] + x, rect[1] + y, size / 16.)));
                         }
+                        // One opacity for the control, so what is under a part never shows through it.
+                        let mut whole = Element::new("g");
+                        if control.opacity < 1. { whole.set("opacity", control.opacity); }
+                        content.push(whole.children(group));
                     } else {
                         content.extend(self.text(run, ink::field(run, s, rect, b.padding), s, (rect, b.padding), false));
                     }

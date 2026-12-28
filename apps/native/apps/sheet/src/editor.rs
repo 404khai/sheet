@@ -1498,6 +1498,7 @@ impl Editor {
         self.images.forget_asset(&asked.id);
         // The canvas keeps what it has drawn, so draw every page again without the image.
         self.page_layouts.clear();
+        self.pages_ahead = Default::default();
         self.keep_drafts(Self::relayout);
         self.refresh_assets(db);
     }

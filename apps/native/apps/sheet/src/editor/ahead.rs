@@ -30,6 +30,8 @@ pub(crate) struct PagesAhead {
     doc: Weak<Document>,
     images: u64,
     since: f64,
+    /// Every page of `doc`, listed once: finding them reads all its roots.
+    pages: Option<Vec<PageId>>,
     /// Pages with nothing more to do until the document or its images change.
     done: HashSet<PageId>,
     running: Option<(Weak<Document>, mpsc::Receiver<Ready>)>,
@@ -64,13 +66,13 @@ impl Editor {
             let opened = ahead.doc.strong_count() == 0 && ahead.since == 0.;
             *ahead = PagesAhead { doc: Arc::downgrade(&self.doc), images: self.images_seen, since: if opened { clock - QUIET } else { clock }, ..Default::default() };
         }
-        let Some(page) = self.next_page_ahead() else { return };
         let due = self.pages_ahead.since + QUIET;
         if clock < due {
             tx.wake_at(due);
             return;
         }
         if !self.gesture.is_idle() { return; }
+        let Some(page) = self.next_page_ahead() else { return };
         self.pages_ahead.done.insert(page.clone());
         let (doc, images, generation) = (self.doc.clone(), self.images.measuring(), self.images_seen);
         let (send, results) = mpsc::channel();
@@ -102,8 +104,9 @@ impl Editor {
 
     /// The nearest page after this one without a layout, that would fit beside those kept.
     fn next_page_ahead(&mut self) -> Option<PageId> {
-        let pages: Vec<PageId> = self.doc.pages().into_iter().map(|p| p.id).collect();
-        if pages.len() < 2 || self.page_layouts.len() + 1 >= PAGES_CACHED { return None; }
+        if self.page_layouts.len() + 1 >= PAGES_CACHED { return None; }
+        let pages = self.pages_ahead.pages.get_or_insert_with(|| self.doc.pages().into_iter().map(|p| p.id).collect());
+        if pages.len() < 2 { return None; }
         let at = pages.iter().position(|p| *p == self.page).unwrap_or(0);
         let page = pages[at + 1..].iter().chain(&pages[..at])
             .find(|p| !self.pages_ahead.done.contains(p) && !self.page_layouts.iter().any(|(kept, _)| kept == *p))?.clone();

@@ -340,13 +340,15 @@ impl Home {
     }
 
     fn install(&mut self, thumb: Finished) {
+        // A drawing that failed leaves the one already on its tile.
+        let preview = thumb.preview.map(Rc::new).or_else(|| self.previews.get(&thumb.id)?.preview.clone());
         self.previews.insert(
             thumb.id,
             Thumb {
                 revision: thumb.revision,
                 awaiting: thumb.awaiting,
                 stale: thumb.stale,
-                preview: thumb.preview.map(Rc::new),
+                preview,
             },
         );
     }

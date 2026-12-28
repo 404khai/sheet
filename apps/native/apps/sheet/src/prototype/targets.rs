@@ -247,11 +247,12 @@ impl Editor {
         let mut play = Prototype::new(self, frame.to_owned());
         play.inline = live;
         // Only this frame answers, whatever else the page holds.
-        let alone = std::ptr::eq(doc, &*self.doc).then(|| super::stage::project(self, frame));
+        let viewport = play.viewport(self);
+        let alone = std::ptr::eq(doc, &*self.doc).then(|| super::stage::project(self, frame, viewport));
         let doc = alone.as_ref().unwrap_or(doc);
         let runtime = play.phone_viewport(self).map(|_| play.runtime_doc(self, doc, frame));
         let doc = runtime.as_ref().unwrap_or(doc);
-        let env = sheet_css::Env { viewport: play.viewport(self) };
+        let env = sheet_css::Env { viewport };
         let roots = doc.visible_roots(&self.page);
         let ids = tree_ids(doc, frame).into_iter().collect();
         let rest = sheet_css::StyledTree::live_styles(doc, &roots, env, containers, DynamicState::default(), &ids);

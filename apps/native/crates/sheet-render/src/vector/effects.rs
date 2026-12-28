@@ -67,7 +67,7 @@ impl Writer<'_> {
         format!("url(#{id})")
     }
 
-    fn blur(&mut self, area: Option<Bounds>, sigma: f32) -> Option<String> {
+    pub(super) fn blur(&mut self, area: Option<Bounds>, sigma: f32) -> Option<String> {
         let area = area.filter(|_| sigma > 0.0)?;
         Some(self.filter(area.spread(f64::from(reach(sigma)), [0.0; 2], Affine::IDENTITY), vec![Element::new("feGaussianBlur").with("stdDeviation", sigma)]))
     }

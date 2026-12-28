@@ -312,7 +312,8 @@ fn coupled_frames_fall_back_and_captures_keep_the_same_pixels() {
 fn an_added_page_laid_out_in_parts_matches_the_whole_page() {
     use sheet_model::frames::{PageSpec, page_node};
     for open in [true, false] {
-        for css in ["", "p + p {margin-top:7px}", "main {container-type:inline-size} @container (width > 10px) {p {font-size:9px}}"] {
+        for css in ["", "p + p {margin-top:7px}", "main {container-type:inline-size} @container (width > 10px) {p {font-size:9px}}",
+            "[data-sheet-page] {display:contents}", "[data-sheet-page] {display:flex} main:nth-of-type(odd) {order:2}"] {
             let mut doc = multi_frame(css, "<p>one</p><p>two</p>");
             let page = page_node(PageSpec { name: "Two", order: 9000., width: 900., height: 700., background: None, open });
             let id = page.id().to_owned();
@@ -1310,6 +1311,12 @@ fn native_form_controls_share_geometry_and_tint_with_vector_exports() {
     assert!(part(4, [32., 24.]).is_none());
     let svg = crate::vector::svg(Arc::new(doc), &opts(None, 1.)).unwrap().svg;
     assert!(svg.contains("#2468db") && !svg.contains("private-value"));
+    assert!(svg.contains("feGaussianBlur"), "thumbs keep their shadow");
+    let doc = Document::empty("d", "Disabled", 0.);
+    let import = doc.import_html("<input type='radio' checked disabled>", sheet_model::html::Target::Append { parent: None }).unwrap();
+    let doc = doc.apply(&sheet_model::Transaction::new("Disabled", import.operations)).unwrap().document;
+    let svg = crate::vector::svg(Arc::new(doc), &opts(None, 1.)).unwrap().svg;
+    assert_eq!(svg.matches("0.46").count(), 1, "the control fades as one: {svg}");
 }
 
 #[test]

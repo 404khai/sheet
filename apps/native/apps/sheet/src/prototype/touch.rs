@@ -139,6 +139,8 @@ impl Editor {
                             play.hovered = None;
                             play.refresh(self, now);
                         }
+                        // Holding still ends a swipe, however fast it was.
+                        if now - *time >= 0.09 { *velocity = [0.; 2]; }
                         let dt = (now - *time).clamp(0.008, 0.1) as f32;
                         *velocity = [0, 1].map(|i| (velocity[i] * 0.4 + delta[i] / dt * 0.6).clamp(-3600., 3600.));
                         *last = point;

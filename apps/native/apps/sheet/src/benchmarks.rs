@@ -1129,7 +1129,7 @@ fn live_screens() {
             screens(app.db.as_ref().expect("database"), pages, frames, extra)
         };
         let started = Instant::now();
-        // Not headless: thumbnails would otherwise be drawn before the first frame.
+        // Headless, so this includes drawing the thumbnail, which a window leaves for later.
         let images = App::images(&path);
         let app = App::from_startup(super::Startup::new(path.clone()).open(), true, images);
         println!("{case},startup,{0},{0}", started.elapsed().as_micros());

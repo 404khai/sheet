@@ -1946,6 +1946,7 @@ fn copy_box_property(s: &mut ComputedStyle, from: &ComputedStyle, name: &str) {
         "max-width" => s.max_width = from.max_width.clone(),
         "max-height" => s.max_height = from.max_height.clone(),
         "top" | "right" | "bottom" | "left" => side(&mut s.inset, &from.inset, name),
+        "appearance" | "-webkit-appearance" => s.appearance_none = from.appearance_none,
         "border-top-left-radius" => s.radius[0] = from.radius[0].clone(),
         "border-top-right-radius" => s.radius[1] = from.radius[1].clone(),
         "border-bottom-right-radius" => s.radius[2] = from.radius[2].clone(),

@@ -2294,6 +2294,10 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                     // A dialog that is the whole frame leaves nothing while it is closed.
                     let Some(&i) = id.and_then(|id| live_layout.by_node.get(id)) else { return el().key(key) };
                     let paint = Paint { doc: live_doc, styled: live_styles, layout: live_layout, ..*paint };
+                    // The status bar takes its contrast from the frame as it looks now.
+                    let wrap = &|id: &str, rect, clips, content| {
+                        paint.with_device(id, rect, clips, ed.frame_grids.paint(ed, id, rect, content), None)
+                    };
                     let (painted, awaits) = sheet_render::Images::awaiting(|| match lod {
                         Some(lod) => paint.boxed_lod(i, origin, lod, live, wrap),
                         None => paint.boxed_with(i, origin, live, wrap),

@@ -355,6 +355,16 @@ impl Sheets {
         self.siblings && self.rules.iter().flat_map(|r| &r.selectors).any(|s| s.reads_siblings_of(e))
     }
 
+    /// Whether pointing at, pressing or focusing `e` could restyle what stands beside it.
+    pub fn input_reaches_siblings_of(&self, e: &sheet_model::ElementNode) -> bool {
+        self.siblings && self.rules.iter().flat_map(|r| &r.selectors).any(|s| s.reaches_siblings_of(e, true))
+    }
+
+    /// Whether `e` and what stands beside it can decide each other's rules.
+    pub fn ties_siblings_of(&self, e: &sheet_model::ElementNode) -> bool {
+        self.siblings && self.rules.iter().flat_map(|r| &r.selectors).any(|s| s.reads_siblings_of(e) || s.reaches_siblings_of(e, false))
+    }
+
     /// Caches compiled stylesheets on this thread so repeated live resizes, hover
     /// previews, and single-frame splices skip reparsing unchanged CSS rules.
     pub fn compile_cached(doc: &Document, viewport: (f32, f32)) -> Arc<Sheets> {

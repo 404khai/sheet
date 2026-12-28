@@ -123,6 +123,26 @@ impl Selector {
     }
 }
 
+impl Selector {
+    /// Whether `e` can decide how an element beside it matches. `input`: only through
+    /// the pointer or the keyboard.
+    pub(crate) fn reaches_siblings_of(&self, e: &sheet_model::ElementNode, input: bool) -> bool {
+        let nested = |pseudo: &Pseudo| match pseudo {
+            Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => list.iter().any(|s| s.reaches_siblings_of(e, input)),
+            Pseudo::NthChild { of: Some(list), .. } => !input || list.iter().any(Self::uses_input),
+            _ => false,
+        };
+        let takes_input = |parts: &[(Compound, Option<Combinator>)]| {
+            Selector { parts: parts.to_vec(), specificity: self.specificity }.uses_input()
+        };
+        self.parts.iter().any(|(compound, _)| compound.pseudos.iter().any(nested))
+            || self.parts.windows(2).enumerate().any(|(i, pair)| {
+                matches!(pair[0].1, Some(Combinator::Adjacent | Combinator::Sibling)) && pair[1].0.could_match(e)
+                    && (!input || takes_input(&self.parts[i + 1..]))
+            })
+    }
+}
+
 impl Compound {
     fn uses_siblings(&self) -> bool {
         self.pseudos.iter().any(|pseudo| match pseudo {

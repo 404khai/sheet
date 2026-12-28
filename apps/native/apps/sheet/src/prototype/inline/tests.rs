@@ -546,6 +546,19 @@ fn a_tall_phone_without_controls_only_plays_maximized() {
     }
 }
 
+#[test]
+fn hovering_a_frame_restyles_the_one_beside_it() {
+    let (mut rt, button, [_, tile]) = linked_frames(
+        "<style>div:hover + div{opacity:.4}</style><div style='height:80px'>Tile</div>",
+        |frame| sheet_model::interactions::Action::ScrollTo { target: frame.into() });
+    let (x, y) = point(&rt, &button);
+    rt.pointer_move(x, y);
+    rt.frame(0.016);
+    let (_, styled, _) = session(&rt).whole_page().expect("the pair runs together");
+    let frame = super::super::frame_for(&editor(&rt).doc, &tile).expect("frame");
+    assert_eq!(styled.nodes[styled.by_id[&frame]].style.opacity, 0.4);
+}
+
 /// Two phone screens on an added page, in a file whose rules read siblings and containers.
 fn screens() -> (Runtime<App>, [String; 2], [Vec<String>; 2]) {
     let mut app = App::init_at(":memory:".into(), true);

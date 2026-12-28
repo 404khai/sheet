@@ -130,9 +130,20 @@ impl<'a> Split<'a> {
         1 + usize::from(self.page.is_some())
     }
 
-    /// Whether every frame in a part is placed by its own insets.
+    /// Whether every frame in a part is placed by its own insets, in document order.
     fn alone(&self, st: &StyledTree) -> bool {
-        st.nodes.get(self.shared() - 1).is_some_and(|n| n.children.iter().all(|&top| anchored_root(&st.nodes[top].style)))
+        st.nodes.get(self.shared() - 1).is_some_and(|n| n.children.iter().all(|&top| {
+            let style = &st.nodes[top].style;
+            style.order == 0 && anchored_root(style)
+        }))
+    }
+
+    /// Whether a part starts with the boxes every part shares. A page that is
+    /// `display: contents` has none.
+    fn boxed(&self, layout: &Layout) -> bool {
+        layout.boxes.get(..self.shared()).is_some_and(|boxes| {
+            boxes.iter().enumerate().all(|(i, b)| b.styled == i && (i == 0 || !b.anonymous))
+        })
     }
 }
 
@@ -253,7 +264,7 @@ fn lay_out_roots_parallel(
             let mut host = RuneHost { images: &natural };
             settle_containers(first, size, &mut host, |sizes| split.style(doc, chunk, env, &sheets, sizes))
         });
-        if needs_network.get() || layout.size != size || layout.boxes.len() < shared || !split.alone(&styled) {
+        if needs_network.get() || layout.size != size || !split.boxed(&layout) || !split.alone(&styled) {
             return None;
         }
         let lists = match record {

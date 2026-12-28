@@ -8,6 +8,12 @@ use crate::color;
 
 pub(crate) const CHECK: &str = include_str!("form/check.svg");
 
+pub(crate) const THUMB_DROP: f32 = 1.5;
+pub(crate) const THUMB_BLUR: f32 = 4.;
+pub(crate) const THUMB_SHADOW: f32 = 0.20;
+pub(crate) const THUMB_LINE: f32 = 0.5;
+pub(crate) const THUMB_EDGE: f32 = 0.09;
+
 pub(crate) struct Part {
     pub rect: [f32; 4],
     pub radius: f32,
@@ -87,8 +93,8 @@ impl Control {
             let mut item = el().absolute(x, y).size(width, height).radius(part.radius).fill(color(part.fill));
             if part.thumb {
                 item = item.key("form/thumb")
-                    .box_shadow(Shadow { x: 0., y: 1.5, blur: 4., spread: 0., color: Color::BLACK.alpha(0.20), inset: false })
-                    .border(0.5, Color::BLACK.alpha(0.09));
+                    .box_shadow(Shadow { x: 0., y: THUMB_DROP, blur: THUMB_BLUR, spread: 0., color: Color::BLACK.alpha(THUMB_SHADOW), inset: false })
+                    .border(THUMB_LINE, Color::BLACK.alpha(THUMB_EDGE));
             }
             if self.kind == Input::Switch {
                 item = item.animated_changes().motion(rune::Spring::new(0.21, 0.04));

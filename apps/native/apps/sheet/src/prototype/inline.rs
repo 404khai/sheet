@@ -11,8 +11,11 @@ impl Prototype {
     /// Whether pointing at another frame may start it. A clicked frame keeps the
     /// session while it has a focused field, an open menu or something running.
     fn yields(&self) -> bool {
+        let shows = |id: &NodeId| self.render.as_ref().and_then(|(doc, ..)| doc.element(id))
+            .is_some_and(|e| !e.attributes.contains_key("hidden"));
+        let popup = || self.placed.keys().chain(self.hovers.iter().map(|(_, target)| target)).any(shows);
         self.active.is_none() && (self.entered.as_ref() != Some(&self.current)
-            || self.focused.is_none() && self.placed.is_empty() && self.leaving.is_empty() && self.hovers.is_empty()
+            || self.focused.is_none() && self.leaving.is_empty() && !popup()
                 && self.timers.is_empty() && self.momentum.is_none() && self.touch.is_none() && !self.animating)
     }
 }
