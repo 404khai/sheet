@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS project_design (
     PRIMARY KEY (design_id, user_id), UNIQUE (user_id, root, folder),
     FOREIGN KEY (design_id, user_id) REFERENCES design(id, user_id) ON DELETE CASCADE
 );
+-- The manifest and pending write may span many pages. Compare revisions
+-- and names without visiting either of those payloads.
+CREATE INDEX IF NOT EXISTS project_head_idx ON project_design(user_id, design_id, missing, revision, name);
 "#;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -469,7 +472,7 @@ impl Db {
     /// would bring the design back; removed, they would take work Sheet never saw.
     pub fn delete_with_files(&self, id: &str) -> Result<()> {
         let _lock = self.project_lock()?;
-        let link = self.links(Some(id))?.pop();
+        let link = self.link(id, false)?;
         let mut synced = None;
         if let Some(link) = &link
             && let Some(folder) = &link.folder
@@ -486,28 +489,24 @@ impl Db {
         synced.map_or(Ok(()), |(dir, disk)| remove_files(&dir, disk.keys()))
     }
 
-    fn links(&self, id: Option<&str>) -> Result<Vec<Link>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached(
-                "SELECT p.design_id, p.root, p.folder, p.name, p.revision, p.files, p.pending FROM project_design p
-                 JOIN design d ON d.id = p.design_id AND d.user_id = p.user_id
-                 WHERE p.user_id = ?1 AND (p.design_id = ?2 OR (?2 IS NULL AND d.archived_at IS NULL)) ORDER BY p.design_id",
-            )
-            .map_err(sql("read project links"))?;
-        stmt.query_map(params![LOCAL_USER, id], |r| {
+    /// Read one manifest at a time. Explicit operations (including deletion)
+    /// can address archived designs. A sync pass only visits active designs.
+    fn link(&self, id: &str, active_only: bool) -> Result<Option<Link>> {
+        self.conn.prepare_cached(
+            "SELECT p.root, p.folder, p.name, p.revision, p.files, p.pending FROM project_design p
+             JOIN design d INDEXED BY design_head_idx ON d.id = p.design_id AND d.user_id = p.user_id
+             WHERE p.user_id = ?1 AND p.design_id = ?2 AND (NOT ?3 OR d.archived_at IS NULL)",
+        ).and_then(|mut stmt| stmt.query_row(params![LOCAL_USER, id, active_only], |r| {
             Ok(Link {
-                id: r.get(0)?,
-                root: PathBuf::from(r.get::<_, String>(1)?),
-                folder: r.get(2)?,
-                name: r.get(3)?,
-                revision: r.get(4)?,
-                files: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
-                pending: r.get::<_, Option<String>>(6)?.and_then(|p| serde_json::from_str(&p).ok()),
+                id: id.into(),
+                root: PathBuf::from(r.get::<_, String>(0)?),
+                folder: r.get(1)?,
+                name: r.get(2)?,
+                revision: r.get(3)?,
+                files: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+                pending: r.get::<_, Option<String>>(5)?.and_then(|p| serde_json::from_str(&p).ok()),
             })
-        })
-        .and_then(Iterator::collect)
-        .map_err(sql("load project links"))
+        }).optional()).map_err(sql("load project link"))
     }
 
     fn save_link(&self, link: &Link) -> Result<()> {
@@ -539,14 +538,19 @@ impl Db {
 
     /// Designs with edits or a rename their files do not have yet.
     pub(super) fn edited(&self) -> Result<Vec<String>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached(
-                "SELECT p.design_id FROM project_design p JOIN design d ON d.id = p.design_id AND d.user_id = p.user_id
-                 WHERE p.user_id = ?1 AND d.archived_at IS NULL AND p.missing = 0 AND (p.revision IS NOT d.revision OR p.name <> d.name)",
-            )
+        self.sync_ids(Scope::Edits)
+    }
+
+    fn sync_ids(&self, scope: Scope) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT p.design_id FROM project_design p INDEXED BY project_head_idx
+             JOIN design d INDEXED BY design_head_idx ON d.id = p.design_id AND d.user_id = p.user_id
+             WHERE p.user_id = ?1 AND d.archived_at IS NULL
+               AND (?2 OR (p.missing = 0 AND (p.revision IS NOT d.revision OR p.name <> d.name)))
+             ORDER BY p.design_id",
+        )
             .map_err(sql("find edited designs"))?;
-        stmt.query_map([LOCAL_USER], |r| r.get(0)).and_then(Iterator::collect).map_err(sql("read edited designs"))
+        stmt.query_map(params![LOCAL_USER, scope == Scope::Everything], |r| r.get(0)).and_then(Iterator::collect).map_err(sql("read edited designs"))
     }
 
     /// Brings files and library together. Returns `true` when something is
@@ -566,12 +570,11 @@ impl Db {
             }
             busy.insert(project.root, waiting);
         }
-        let edited: BTreeSet<_> = self.edited()?.into_iter().collect();
-        for link in self.links(None)? {
-            if busy.get(&link.root) != Some(&false) || (scope == Scope::Edits && !edited.contains(&link.id)) {
-                continue;
-            }
-            let id = link.id.clone();
+        // Recheck after taking the lock. Keep SQLite statements out of the
+        // file I/O and avoid decoding unrelated manifests on a single edit.
+        for id in self.sync_ids(scope)? {
+            let Some(link) = self.link(&id, true)? else { continue };
+            if busy.get(&link.root) != Some(&false) { continue; }
             match self.sync_design(link) {
                 Ok(retry) => again |= retry,
                 Err(e) if e.is_busy() => again = true,
@@ -584,14 +587,19 @@ impl Db {
 
     /// Links folders the library has not seen, and follows renamed ones.
     fn discover(&self, root: &Path, opening: bool) -> Result<()> {
-        let mut known = self.links(None)?;
-        for folder in folders(root)? {
-            if known.iter().any(|l| l.root == root && l.folder.as_deref() == Some(&folder)) {
-                continue;
-            }
+        let utf8_root = utf8(root)?;
+        let mut known: BTreeSet<String> = self.conn.prepare_cached(
+            "SELECT p.folder FROM project_design p
+             JOIN design d INDEXED BY design_head_idx ON d.id = p.design_id AND d.user_id = p.user_id
+             WHERE p.user_id = ?1 AND p.root = ?2 AND p.folder IS NOT NULL AND d.archived_at IS NULL",
+        ).and_then(|mut stmt| stmt.query_map([LOCAL_USER, utf8_root], |r| r.get(0))?.collect())
+            .map_err(sql("list known design folders"))?;
+        let mut pending: std::collections::VecDeque<_> = folders(root)?.into();
+        while let Some(folder) = pending.pop_front() {
+            if known.contains(&folder) { continue; }
             let dir = root.join(FOLDER).join(&folder);
             let Some(id) = header_id(&dir) else { continue };
-            if let Some(link) = known.iter_mut().find(|l| l.id == id) {
+            if let Some(mut link) = self.link(&id, true)? {
                 let here = link.folder.as_ref().is_some_and(|f| header_id(&link.root.join(FOLDER).join(f)).as_deref() == Some(&id));
                 if link.root == root && here {
                     eprintln!("Sheet skipped {}: it copies the design in {}. Duplicate designs from Sheet.", dir.display(), link.folder.as_deref().unwrap_or_default());
@@ -602,17 +610,22 @@ impl Db {
                 }
                 if link.root != root {
                     // Another checkout of the same design: keep a copy of its unsynced edits.
-                    self.keep_edits(link)?;
+                    self.keep_edits(&link)?;
                     link.root = root.to_owned();
                     link.files = Files::new();
                     link.revision = None;
                     link.pending = None;
+                } else if let Some(old) = link.folder.take() {
+                    // Another design may be in the folder this one left. Look
+                    // again if the pass already went by it.
+                    known.remove(&old);
+                    if !pending.contains(&old) { pending.push_back(old); }
                 }
                 link.folder = Some(folder);
                 self.conn
                     .execute("UPDATE project_design SET root = ?3 WHERE design_id = ?1 AND user_id = ?2", params![id, LOCAL_USER, utf8(root)?])
                     .map_err(sql("follow moved design"))?;
-                self.save_link(link)?;
+                self.save_link(&link)?;
                 continue;
             }
             let link = Link { id, root: root.to_owned(), folder: Some(folder), name: String::new(), revision: None, files: Files::new(), pending: None };
@@ -622,7 +635,6 @@ impl Db {
                 }
                 eprintln!("Sheet could not load {}: {e}", dir.display());
             }
-            known.push(link);
         }
         Ok(())
     }
@@ -684,8 +696,8 @@ impl Db {
         if !link.wrote(&disk) {
             return self.load_design(link, disk);
         }
-        let (summary, _) = self.current_design(&link.id)?;
-        if link.revision == Some(summary.revision) && link.name == summary.name && disk == link.files {
+        let (revision, name) = self.design_version(&link.id)?;
+        if link.revision == Some(revision) && link.name == name && disk == link.files {
             if link.pending.take().is_some() {
                 self.save_link(&link)?;
             }
@@ -805,7 +817,7 @@ impl Db {
 
     /// Whether the library has edits the files never received.
     pub(super) fn unwritten(&self, id: &str) -> Result<bool> {
-        let Some(link) = self.links(Some(id))?.pop() else { return Ok(false) };
+        let Some(link) = self.link(id, false)? else { return Ok(false) };
         Ok(self.revision(id)?.is_some_and(|r| r > 0 && link.revision != Some(r)))
     }
 
@@ -975,7 +987,7 @@ impl Db {
     /// Replaces a design's conflicted files with `outcome`. Of `folders`, only the linked one stays.
     pub(super) fn settle_files(&self, id: &str, outcome: &Snapshot, folders: &[String]) -> Result<()> {
         let _lock = self.project_lock()?;
-        let mut link = self.links(Some(id))?.pop().ok_or_else(|| error("This design is not in a project."))?;
+        let mut link = self.link(id, false)?.ok_or_else(|| error("This design is not in a project."))?;
         if git_busy(&link.root) {
             return Err(error("Another Git command is running. Try again when it finishes."));
         }

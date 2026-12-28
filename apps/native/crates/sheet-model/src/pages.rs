@@ -18,7 +18,7 @@ pub struct Page {
 
 impl Document {
     pub fn is_page_node(&self, id: &str) -> bool {
-        matches!(self.nodes.get(id), Some(Node::Element(e)) if e.parent_id.is_none() && e.attributes.contains_key(PAGE_ATTRIBUTE))
+        self.nodes.get(id).is_some_and(page_node)
     }
 
     pub fn pages(&self) -> Vec<Page> {
@@ -26,12 +26,12 @@ impl Document {
             id: None,
             name: self.metadata.page_one_name.clone().unwrap_or_else(|| IMPLICIT_PAGE_NAME.into()),
         }];
-        for id in self.ordered_roots() {
+        for id in self.sorted_roots(page_node) {
             if let Some(Node::Element(e)) = self.nodes.get(&id)
                 && let Some(name) = e.attributes.get(PAGE_ATTRIBUTE)
                 && e.parent_id.is_none()
             {
-                out.push(Page { id: Some(id.clone()), name: if name.is_empty() { "Untitled page".into() } else { name.clone() } });
+                out.push(Page { id: Some(id), name: if name.is_empty() { "Untitled page".into() } else { name.clone() } });
             }
         }
         out
@@ -39,10 +39,26 @@ impl Document {
 
     /// Top-level nodes drawn on `page`.
     pub fn visible_roots(&self, page: &PageId) -> Vec<NodeId> {
+        self.visible_root_ids(page).into_owned()
+    }
+
+    /// Borrow the authored list when it already contains just this page's
+    /// roots in order. Imported ties retain their authored order. Missing,
+    /// unsorted or mixed-page roots keep the normal filter and stable sort.
+    pub fn visible_root_ids<'a>(&'a self, page: &'a PageId) -> std::borrow::Cow<'a, [NodeId]> {
+        use std::borrow::Cow;
         match page {
-            None => self.ordered_roots().into_iter().filter(|id| !self.is_page_node(id)).collect(),
-            Some(id) if self.is_page_node(id) => vec![id.clone()],
-            Some(_) => Vec::new(),
+            Some(id) if self.is_page_node(id) => Cow::Borrowed(std::slice::from_ref(id)),
+            Some(_) => Cow::Borrowed(&[]),
+            None => {
+                let mut previous: Option<f64> = None;
+                let ready = self.roots.iter().all(|id| {
+                    let Some(node) = self.nodes.get(id) else { return false };
+                    let order = node.order();
+                    !page_node(node) && previous.replace(order).is_none_or(|last| !last.total_cmp(&order).is_gt())
+                });
+                if ready { Cow::Borrowed(&self.roots) } else { Cow::Owned(self.sorted_roots(|node| !page_node(node))) }
+            }
         }
     }
 
@@ -65,6 +81,10 @@ impl Document {
             None => (DEFAULT_PAGE_WIDTH, DEFAULT_PAGE_HEIGHT),
         }
     }
+}
+
+fn page_node(node: &Node) -> bool {
+    matches!(node, Node::Element(e) if e.parent_id.is_none() && e.attributes.contains_key(PAGE_ATTRIBUTE))
 }
 
 /// Where a layer dropped on another row goes: before it, inside it (last child), or after it.

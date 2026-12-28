@@ -1,6 +1,12 @@
 //! A browser page has one thread, so nothing is split across cores.
 
-pub(crate) fn frames<R: Sync, T: Send>(_: &[R], _: impl Fn(&[R]) -> T + Sync) -> Option<Vec<T>> {
+pub(crate) fn can_split_frames() -> bool { false }
+
+pub(crate) fn layout_frames<T: Send>(_: &sheet_model::Document, _: &[String], _: impl Fn(&[String]) -> T + Sync) -> Option<Vec<T>> {
+    None
+}
+
+pub(crate) fn record_frames<T: Send>(_: &sheet_layout::Layout, _: &[usize], _: impl Fn(&[usize]) -> T + Sync) -> Option<Vec<T>> {
     None
 }
 

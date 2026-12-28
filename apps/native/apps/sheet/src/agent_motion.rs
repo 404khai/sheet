@@ -114,23 +114,35 @@ impl Trace {
     }
 }
 
+impl AgentMotion {
+    pub(crate) fn note_tab_revision(&mut self, db: &Db, design: &sheet_db::DesignSummary, revision: i64, now: i64) -> Result<(), sheet_db::DbError> {
+        if revision > design.revision
+            && self.parked_edit.is_none_or(|(seen, _)| seen != revision)
+            && db.recent_agent_edit(&design.id, revision)?.is_some()
+        {
+            self.parked_edit = Some((revision, now));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn tab_active(&self, revision: i64, now: i64) -> bool {
+        self.parked_edit.is_some_and(|(rev, at)| rev > revision && now - at < dither::LINGER_MS)
+            || self.recent.iter().any(|edit| now - edit.at_ms < dither::LINGER_MS)
+    }
+}
+
 impl Editor {
     /// Parked tabs only need the revision and author, never a layout or a copy
     /// of the document. Standalone MCP processes do not share live presence.
     pub fn refresh_tab_activity(&mut self, db: &Db, now: i64) -> Result<(), sheet_db::DbError> {
-        let revision = db.revision(&self.design.id)?;
-        if let Some(rev) = revision.filter(|&rev| rev > self.revision())
-            && self.agent_motion.parked_edit.is_none_or(|(seen, _)| seen != rev)
-            && db.recent_agent_edit(&self.design.id, rev)?.is_some()
-        {
-            self.agent_motion.parked_edit = Some((rev, now));
+        if let Some(rev) = db.revision(&self.design.id)? {
+            self.agent_motion.note_tab_revision(db, &self.design, rev, now)?;
         }
         Ok(())
     }
 
     pub fn recent_tab_activity(&self, now: i64) -> bool {
-        self.agent_motion.parked_edit.is_some_and(|(rev, at)| rev > self.revision() && now - at < dither::LINGER_MS)
-            || self.agent_motion.recent.iter().any(|edit| now - edit.at_ms < dither::LINGER_MS)
+        self.agent_motion.tab_active(self.revision(), now)
     }
 
     pub fn observe_agents(&mut self, presence: &Presence, now: i64) -> bool {

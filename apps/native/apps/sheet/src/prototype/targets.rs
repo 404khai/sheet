@@ -25,8 +25,9 @@ impl Targets {
         // Most design files contain CSS, but no dynamic selectors or keyframes.
         // Avoid a live cascade for every static frame when opening such a page.
         let dynamic_css = ed.doc.stylesheets.values().flat_map(|s| s.rules.values()).any(|rule| {
-            rule.selector.contains(':')
-                || rule.conditions.iter().any(|c| matches!(c, sheet_model::Condition::Keyframes { .. }))
+            rule.conditions.iter().any(|c| matches!(c, sheet_model::Condition::Keyframes { .. }))
+                || (rule.selector.contains(':') && sheet_css::selector::parse_element_list(&rule.selector)
+                    .is_some_and(|selectors| selectors.iter().any(|selector| selector.uses_input())))
         });
         *self = Self { version: ed.version, dynamic_css, ..Default::default() };
     }
@@ -76,7 +77,7 @@ impl Editor {
         cache.sync(self);
         if let Some(any) = cache.any { return any; }
         drop(cache);
-        let any = self.page_frames().iter().any(|id| self.can_play_live(id, id));
+        let any = self.page_frames().any(|id| self.can_play_live(id, id));
         self.play_targets.borrow_mut().any = Some(any);
         any
     }
@@ -267,10 +268,10 @@ impl Editor {
         }
         drop(cache);
         let mut found = Vec::new();
-        for id in &self.page_frames() {
+        for id in self.page_frames() {
             let Some(device) = self.screen_device(id) else { continue };
             if !found.iter().any(|(d, _)| *d == device) && self.can_play(id, id) {
-                found.push((device, id.clone()));
+                found.push((device, id.to_owned()));
             }
         }
         found.sort_by_key(|(device, _)| *device);

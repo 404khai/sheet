@@ -2402,7 +2402,7 @@ mod merges {
         assert!(doc.instances.iter().all(|(id, inst)| *id == inst.id && doc.components.contains_key(&inst.component_id) && doc.nodes.contains_key(&inst.root_id)), "{}", doc.to_json());
         let reopened = Document::parse(doc.to_json()).expect("the merged document reopens");
         let index = reopened.index();
-        let reached: usize = index.roots.iter().map(|root| 1 + reopened.descendants(&index, root).len()).sum();
+        let reached: usize = index.ordered_roots(&reopened.nodes).iter().map(|root| 1 + reopened.descendants(&index, root).len()).sum();
         assert_eq!(reached, reopened.node_count(), "every layer hangs off a root: {}", doc.to_json());
     }
 
@@ -7752,4 +7752,28 @@ fn tailwind_conversion_keeps_conflicting_declarations_inline() {
     let code = doc.to_effect_ui(None, code::Styling::Tailwind).expect("effect ui");
     assert!(code.contains("marginLeft"), "conflicting declarations stay as inline CSS in authored order: {code}");
     assert!(!code.contains("ml-"), "{code}");
+}
+
+#[test]
+fn page_and_layer_order_keep_ties_and_exclude_detached_or_missing_roots() {
+    let mut doc = Document::empty("d", "Order", 0.);
+    for (id, order, page) in [("b", 3., false), ("a", 3., false), ("p", 8., true), ("c", 1., false), ("q", 2., true), ("detached", 0., false)] {
+        let attrs = if page { [(PAGE_ATTRIBUTE.into(), id.to_owned())].into() } else { Props::new() };
+        doc.nodes.insert(id.into(), Node::Element(ElementNode {
+            id: id.into(), namespace: Namespace::Html, tag: "div".into(), parent_id: None, order, attributes: attrs, styles: Default::default(),
+        }));
+    }
+    doc.roots = ["b", "p", "a", "missing", "q", "c"].map(String::from).into();
+    assert_eq!(doc.ordered_roots(), ["c", "q", "b", "a", "p"]);
+    assert_eq!(doc.visible_roots(&None), ["c", "b", "a"]);
+    assert_eq!(doc.pages().iter().map(|p| p.id.as_deref()).collect::<Vec<_>>(), [None, Some("q"), Some("p")]);
+    assert!(matches!(doc.visible_root_ids(&None), std::borrow::Cow::Owned(_)));
+    doc.roots = ["c", "b", "a"].map(String::from).into();
+    assert!(matches!(doc.visible_root_ids(&None), std::borrow::Cow::Borrowed(_)));
+    assert_eq!(doc.visible_roots(&None), ["c", "b", "a"]);
+    let index = doc.index();
+    assert!(index.roots.get().is_none());
+    doc.sync_orders();
+    assert_eq!(doc.roots, ["detached", "c", "q", "a", "b", "p"]);
+    assert_eq!(index.roots.get(), Some(&doc.roots));
 }

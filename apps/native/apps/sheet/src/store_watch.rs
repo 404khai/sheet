@@ -6,6 +6,17 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use sheet_db::Db;
+#[cfg(target_os = "macos")]
+use sheet_appkit::FileWatch;
+#[cfg(target_os = "linux")]
+use sheet_db::watch::FileWatch;
+
+pub(crate) fn supported(_db: &Db) -> bool {
+    #[cfg(target_os = "macos")]
+    { Db::editor_session_start().is_some() }
+    #[cfg(target_os = "linux")]
+    { _db.database_path().is_some_and(sheet_db::watch::local) }
+}
 
 const QUIET: u8 = 0;
 const CHANGED: u8 = 1;
@@ -17,13 +28,19 @@ fn wal_path(path: &Path) -> PathBuf {
     wal.into()
 }
 
+/// Older MCP servers drop a selection 30s after its last timestamp. macOS renews
+/// it for the ones already running at launch. Linux always renews it: a server
+/// can start after the window, and one small write every 10s is cheaper than
+/// looking for it.
 #[derive(Default)]
 pub(crate) struct ExistingReaders {
+    #[cfg(target_os = "macos")]
     processes: Vec<(i32, i64)>,
     next_check: f64,
 }
 
 impl ExistingReaders {
+    #[cfg(target_os = "macos")]
     pub fn detect(path: &Path) -> Self {
         if !wal_path(path).is_file() || Db::editor_session_start().is_none() {
             return Self::default();
@@ -36,13 +53,35 @@ impl ExistingReaders {
     }
 
     pub fn poll(&mut self, db: &Db, clock: f64, tx: &mut rune::Tx) {
+        // No other process can open a library that has no file.
+        #[cfg(target_os = "linux")]
+        if db.database_path().is_none() { return; }
+        #[cfg(target_os = "macos")]
         if self.processes.is_empty() { return; }
         if clock >= self.next_check {
-            self.processes.retain(|&(pid, started)| sheet_appkit::process_start(pid) == Some(started));
-            if self.processes.is_empty() { return; }
+            #[cfg(target_os = "macos")]
+            {
+                self.processes.retain(|&(pid, started)| sheet_appkit::process_start(pid) == Some(started));
+                if self.processes.is_empty() { return; }
+            }
             self.next_check = clock + if db.renew_editor_focus().is_ok() { 10. } else { 0.1 };
         }
         tx.wake_at(self.next_check);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_selection_is_renewed_for_readers_started_after_the_window() {
+    let dir = tempfile::tempdir().expect("library");
+    // A new library: nothing else had it open at launch.
+    let mut app = crate::App::init_at(dir.path().join("sheet.db"), true);
+    app.create();
+    let _late = Db::open_worker(app.db.as_ref().expect("db").database_path().expect("path")).expect("late reader");
+    for clock in [0., 10., 20.] {
+        let mut tx = rune::Tx { clock, ..Default::default() };
+        crate::poll(&mut app, clock, &mut tx);
+        assert!(tx.wakes.contains(&Duration::from_secs(10)), "{:?}", tx.wakes);
     }
 }
 
@@ -54,7 +93,7 @@ pub(crate) struct StoreWatch {
 impl StoreWatch {
     pub fn start(db: &Db, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let path = db.database_path().ok_or_else(|| io::Error::other("No database file."))?.to_owned();
-        let (mut watch, cancel) = sheet_appkit::FileWatch::new(&wal_path(&path))?;
+        let (mut watch, cancel) = FileWatch::new(&wal_path(&path))?;
         let state = Arc::new(AtomicU8::new(CHANGED));
         let signal = state.clone();
         std::thread::Builder::new().name("sheet-store-watch".into()).spawn(move || {
@@ -105,6 +144,7 @@ impl StoreWatch {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn the_compatibility_wake_stops_when_the_reader_identity_changes() {
     let db = Db::in_memory().expect("db");

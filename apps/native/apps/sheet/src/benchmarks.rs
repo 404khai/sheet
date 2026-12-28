@@ -1072,3 +1072,5 @@ fn flat_page_navigation() {
     }
     report_navigation("overview", overview);
 }
+
+mod scale;

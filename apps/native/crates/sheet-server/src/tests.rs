@@ -4275,3 +4275,88 @@ fn phone_frames_report_scaled_insets_and_validate_overrides_before_writing() {
     assert_eq!(desktop["revision"], 3);
     assert!(desktop.get("device").is_none());
 }
+
+#[test]
+fn sparse_cold_inspection_does_not_replace_the_page_or_reuse_a_stale_proof() {
+    use crate::canvas_layout::{Boxes, PageCache};
+    use sheet_model::{Node, Transaction, html::Target};
+    use std::sync::Arc;
+
+    let db = sheet_db::Db::in_memory().expect("db");
+    let cache = PageCache::default();
+    let blank = sheet_model::Document::empty("boards", "Boards", 0.);
+    let html = (0..160).map(|i| format!(
+        "<main style='position:absolute;bottom:15px;left:{}px;width:120px;height:80px;color:#0f5a77'><div style='width:50%;height:4px'></div></main>",
+        i * 150
+    )).collect::<String>();
+    let plan = blank.import_html(&html, Target::Append { parent: None }).expect("html");
+    let mut doc = Arc::new(blank.apply(&Transaction::new("Insert", plan.operations)).expect("insert").document);
+    let other = &plan.roots[1];
+    let target = &plan.roots[140];
+    let child = doc.index().children(target)[0].clone();
+    let ids = [target.clone(), child.clone()].into();
+    for mode in ["absolute", "flow", "flatten"] {
+        if mode != "absolute" {
+            let Some(Node::Element(e)) = Arc::make_mut(&mut doc).nodes.get_mut(other) else { panic!("root") };
+            if mode == "flow" {
+                e.styles.insert("position".into(), "relative".into());
+                e.styles.insert("height".into(), "2048px".into());
+            } else {
+                e.styles.insert("position".into(), "absolute".into());
+                e.styles.insert("display".into(), "contents".into());
+            }
+        }
+        let sparse = Boxes::new(&doc, &db, &cache).style_boxes(&None, &ids);
+        assert_eq!(sparse.rect(&plan.roots[0]).is_none(), mode == "absolute");
+        let full = Boxes::new(&doc, &db, &cache).page(&None).clone();
+        assert!(full.rect(&plan.roots[0]).is_some());
+        let env = sheet_css::Env { viewport: sheet_render::page_box(&doc, &None) };
+        let all = sheet_css::StyledTree::inspect(&doc, &None, env, &ids, &full.sizes, Default::default());
+        let scoped = sparse.inspect(&doc, &None, &ids);
+        for id in &ids {
+            assert_eq!(sparse.rect(id), full.rect(id));
+            assert_eq!(scoped[id].effective, all[id].effective);
+            assert_eq!(scoped[id].declared, all[id].declared);
+        }
+        assert_eq!(scoped[&child].sources["color"].declaration, all[&child].sources["color"].declaration);
+    }
+}
+
+#[test]
+fn scoped_style_reads_preserve_inheritance_sources_and_cross_frame_rules() {
+    use crate::canvas_layout::{Boxes, PageCache};
+    use sheet_model::{Transaction, html::Target};
+
+    for css in [
+        ":root{--ink:#1749ad}main{color:var(--ink)}",
+        ":root{--ink:#1749ad}main+main{color:var(--ink)}main:nth-child(3){color:#9e531f}",
+        ":root{--ink:#1749ad}main{container-type:inline-size}@container(min-width:100px){span{color:var(--ink)}}",
+    ] {
+        let db = sheet_db::Db::in_memory().expect("db");
+        let id = db.create("Inspection").expect("design").id;
+        let blank = db.get(&id).expect("read").document;
+        let body = (0..5).map(|i| format!(
+            "<main style='position:absolute;top:10px;left:{}px;width:120px;height:80px'><span>Label</span></main>", i * 150
+        )).collect::<String>();
+        let plan = blank.import_html(&format!("<style>{css}</style>{body}"), Target::Append { parent: None }).expect("html");
+        db.apply(&id, 0, &Transaction::new("Insert", plan.operations), "test").expect("save");
+        let (_, doc) = db.current_design(&id).expect("load");
+        let cache = PageCache::default();
+        let geometry = Boxes::new(&doc, &db, &cache).page(&None).clone();
+        let index = doc.index();
+        let ids = [plan.roots[1].clone(), index.children(&plan.roots[1])[0].clone(), index.children(&plan.roots[2])[0].clone()].into();
+        let env = sheet_css::Env { viewport: sheet_render::page_box(&doc, &None) };
+        let full = sheet_css::StyledTree::inspect(&doc, &None, env, &ids, &geometry.sizes, Default::default());
+        let scoped = geometry.inspect(&doc, &None, &ids);
+        assert_eq!(scoped.len(), 3);
+        for id in &ids {
+            assert_eq!(scoped[id].effective, full[id].effective, "{css}");
+            assert_eq!(scoped[id].declared, full[id].declared, "{css}");
+            assert_eq!(scoped[id].sources.len(), full[id].sources.len());
+            for (key, source) in &full[id].sources {
+                assert_eq!(scoped[id].sources[key].declaration, source.declaration);
+                assert_eq!(scoped[id].sources[key].variables, source.variables);
+            }
+        }
+    }
+}

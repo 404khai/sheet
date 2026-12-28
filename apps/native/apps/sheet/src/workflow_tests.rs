@@ -570,7 +570,7 @@ fn a_failed_parked_tab_name_read_redraws_without_acknowledging_the_refresh() {
     assert_eq!(parked.design.name, "Renamed");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn an_open_writer_does_not_hide_a_previous_commit_from_the_wal_watcher() {
     let dir = tempfile::tempdir().expect("catalog");
@@ -594,7 +594,7 @@ fn an_open_writer_does_not_hide_a_previous_commit_from_the_wal_watcher() {
     assert_eq!(home.designs[0].name, "Second");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_wal_change_wakes_a_quiet_window_and_survives_the_refresh_throttle() {
     let dir = tempfile::tempdir().expect("catalog");
@@ -4280,4 +4280,81 @@ fn three_spin_respects_visibility_and_reduced_motion() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert_ne!(pixels.signature(), before);
+}
+
+#[test]
+fn frame_shortcuts_follow_the_selected_descendant_and_inspection_respects_siblings() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<style>:root{--accent:#278ad0}main{width:120px;height:80px;color:var(--accent)}
+            main + main {width:160px} main:last-child:hover {opacity:0.6}</style>\
+            <main><span>First</span></main><main><span>Last</span></main>"));
+        let roots = ed.page_frames().map(str::to_owned).collect::<Vec<_>>();
+        let child = ed.index.children(&roots[0])[0].clone();
+        ed.select(Some(child));
+        assert_eq!(ed.inspection.effective["color"], "#278ad0");
+        ed.cycle_frame(false);
+        assert_eq!(ed.selected.as_ref(), Some(&roots[1]));
+        assert_eq!(ed.inspection.declared["width"], "160px");
+        assert!(ed.rules.iter().any(|rule| rule.selector.contains(":hover")));
+        ed.add_page(db);
+        ed.add_frame(db, 100., 100., "Top");
+        let top = ed.selected.clone();
+        ed.add_frame(db, 80., 80., "Bottom");
+        let bottom = ed.selected.clone();
+        ed.cycle_frame(false);
+        assert_eq!(ed.selected, top);
+        ed.cycle_frame(true);
+        assert_eq!(ed.selected, bottom);
+    });
+}
+
+#[test]
+fn selecting_distant_layers_reuses_row_keys_and_updates_the_visible_selection() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 140., 100., "First");
+        ed.add_frame(db, 140., 100., "Next");
+        ed.select(None);
+    });
+    let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+    rt.frame(0.);
+    show_layers(&mut rt);
+    let ed = rt.state.editor().expect("editor");
+    let keys = ed.rows_gen;
+    let frames: Vec<_> = ed.page_frames().map(str::to_owned).collect();
+    for frame in frames {
+        rt.click(&format!("layer/{frame}"));
+        rt.frame(1. / 60.);
+        let ed = rt.state.editor().expect("editor");
+        assert_eq!(ed.selected.as_ref(), Some(&frame));
+        assert_eq!(ed.rows_gen, keys);
+        assert!(rt.find("resize:11").is_some());
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_watched_library_only_needs_a_sync_worker_while_projects_are_open() {
+    let dir = tempfile::tempdir().expect("library");
+    let project = tempfile::tempdir().expect("project");
+    let path = dir.path().join("sheet.db");
+    let mut app = App::init_at(path.clone(), true);
+    let db = app.db.as_ref().expect("db");
+    app.store_watch = Some(crate::store_watch::StoreWatch::start(db, || {}).expect("watch"));
+    app.headless = false;
+    let step = |app: &mut App, time| {
+        crate::poll(app, time, &mut rune::Tx { clock: time, ..Default::default() });
+    };
+    step(&mut app, 0.);
+    assert!(app.project_sync.is_none());
+    let other = sheet_db::Db::open_worker(&path).expect("other connection");
+    let current = other.open_project(project.path()).expect("open from another client");
+    step(&mut app, 0.2);
+    assert!(app.project_sync.is_some());
+    other.close_project(&current.root).expect("close project");
+    step(&mut app, 0.4);
+    assert!(app.project_sync.is_none());
 }

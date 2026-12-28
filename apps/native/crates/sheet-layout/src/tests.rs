@@ -546,3 +546,28 @@ fn a_field_keeps_the_width_of_its_text_beside_math_padding() {
     // The box around it hugs the points alone. The padding is then of the width that gave.
     assert_eq!(field("", "0 calc(5px + 5%)"), (160.0, 176.0));
 }
+
+#[test]
+fn identical_style_and_box_indices_share_storage_without_aliasing_anonymous_rows() {
+    use std::sync::Arc;
+    let doc = Document::empty("d", "Indices", 0.);
+    for (html, shared) in [
+        ("<main><div></div><div></div></main>", true),
+        ("<main><div style='display:none'></div><div></div></main>", false),
+        ("<main>Title<div></div></main>", false),
+        ("<main><div style='display:contents'><div></div></div></main>", false),
+    ] {
+        let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("html");
+        let doc = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+        let st = StyledTree::build(&doc, &doc.ordered_roots(), Env { viewport: (1000., 800.) });
+        let l = layout(&st, (1000., 800.), &mut Fixed);
+        assert_eq!(Arc::ptr_eq(&st.by_id, &l.by_node), shared, "{html}");
+        let mut expected = std::collections::HashMap::new();
+        for (i, b) in l.boxes.iter().enumerate() {
+            if !b.anonymous && let Some(id) = st.nodes[b.styled].node_id() {
+                expected.insert(id.to_owned(), i);
+            }
+        }
+        assert_eq!(*l.by_node, expected);
+    }
+}

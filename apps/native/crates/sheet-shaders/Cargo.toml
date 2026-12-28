@@ -20,6 +20,7 @@ naga = { version = "27", features = ["glsl-in", "wgsl-out"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rune-host = { workspace = true }
+sheet-appkit = { workspace = true }
 
 [dev-dependencies]
 naga = { version = "27", features = ["wgsl-in"] }

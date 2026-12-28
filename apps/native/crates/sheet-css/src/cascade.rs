@@ -690,7 +690,7 @@ impl StyledTree {
     /// before units are resolved).
     pub fn matched_declarations(doc: &Document, page: &sheet_model::PageId, env: Env, ids: &HashSet<NodeId>, sizes: &ContainerSizes) -> HashMap<NodeId, BTreeMap<String, String>> {
         let mut declarations = HashMap::new();
-        Self::build_inner(doc, &doc.visible_roots(page), env, sizes, DynamicState::default(), Some(Capture::new(ids, &mut declarations)), None);
+        Self::build_inner(doc, &doc.visible_root_ids(page), env, sizes, DynamicState::default(), Some(Capture::new(ids, &mut declarations)), None);
         declarations
     }
 
@@ -719,7 +719,7 @@ impl StyledTree {
     fn subtree_declarations(doc: &Document, page: &sheet_model::PageId, env: Env, root: &str, ids: &HashSet<NodeId>, sizes: &ContainerSizes) -> HashMap<NodeId, BTreeMap<String, String>> {
         let mut declarations = HashMap::new();
         let capture = Capture { root, ..Capture::new(ids, &mut declarations) };
-        Self::build_inner(doc, &doc.visible_roots(page), env, sizes, DynamicState::default(), Some(capture), None);
+        Self::build_inner(doc, &doc.visible_root_ids(page), env, sizes, DynamicState::default(), Some(capture), None);
         declarations
     }
 
@@ -772,23 +772,40 @@ impl StyledTree {
         });
         let on_path = |id: &str| paths.as_ref().is_none_or(|path| path.contains(id));
         let selector_child = |id: &str| !doc.layer_state(id).hidden && doc.nodes.contains_key(id);
+        // For a single inspector target, only one child per ancestor can
+        // contribute. In particular an added page can have 100k children.
+        // Keep the full index below for :empty, and all siblings for any
+        // combinator or pseudo-class whose match depends on their order.
+        let single_path = paths.as_ref().filter(|_| {
+            !uses_siblings && state.hovered.is_none() && state.active.is_none() && state.focus.is_none()
+                && capture.as_ref().is_some_and(|c| c.ids.len() == 1)
+        });
 
         // Flatten: scope first, then depth-first in document order.
         let mut order: Vec<(Option<&Node>, Option<usize>)> = vec![(None, None)];
         let mut children_of: Vec<Vec<usize>> = vec![Vec::new()];
         let mut stack: Vec<(&str, usize)> = roots.iter().rev().map(|r| (r.as_str(), 0usize)).collect();
         while let Some((id, parent)) = stack.pop() {
-            if !selector_child(id) { continue; }
             let visit = on_path(id);
             if !visit && !uses_siblings { continue; }
+            if doc.layer_state(id).hidden { continue; }
             let Some(node) = doc.nodes.get(id) else { continue };
             let i = order.len();
             order.push((Some(node), Some(parent)));
             children_of.push(Vec::new());
             children_of[parent].push(i);
             if visit && matches!(node, Node::Element(_)) {
-                for child in index.children(id).iter().rev() {
-                    stack.push((child, i));
+                let children = index.children(id);
+                if let Some(path) = single_path.filter(|path| children.len() > path.len().max(64)) {
+                    if let Some(&next) = path.iter().find(|&&child| {
+                        doc.nodes.get(child).is_some_and(|n| n.id() == child && n.parent_id() == Some(id))
+                    }) {
+                        stack.push((next, i));
+                    }
+                } else {
+                    for child in children.iter().rev() {
+                        stack.push((child, i));
+                    }
                 }
             }
         }
@@ -1182,12 +1199,23 @@ impl<'a> RepeatedElements<'a> {
 struct SharedStyles {
     recent: [Option<Arc<ComputedStyle>>; 16],
     next: usize,
+    positioned: Option<Arc<crate::style::StyleProperties>>,
 }
 
 impl SharedStyles {
-    fn share(&mut self, style: ComputedStyle) -> Arc<ComputedStyle> {
+    fn share(&mut self, mut style: ComputedStyle) -> Arc<ComputedStyle> {
         if let Some(hit) = self.recent.iter().flatten().find(|s| ***s == style) {
             return hit.clone();
+        }
+        // A row of frames can have entirely different insets and sizes,
+        // with ordinary in-flow children between them. Compare the computed
+        // values, so selectors, variables and inheritance still take effect.
+        if matches!(style.position, crate::style::Position::Absolute | crate::style::Position::Fixed) {
+            if let Some(common) = &self.positioned && *common == style.properties {
+                style.properties = common.clone();
+            } else {
+                self.positioned = Some(style.properties.clone());
+            }
         }
         let style = Arc::new(style);
         self.recent[self.next] = Some(style.clone());

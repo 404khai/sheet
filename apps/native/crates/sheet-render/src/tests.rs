@@ -54,16 +54,23 @@ fn frame_pipeline() {
     use std::time::Instant;
 
     let mut doc = Document::empty("catalog", "Catalog", 0.);
-    for row in 0..6 {
+    let skewed = std::env::var_os("SHEET_BENCH_SKEWED").is_some();
+    // Four frames at a time stays within the normal HTML import limit
+    // even when nearly all cards are in the first row.
+    for section in 0..12 {
+        let row = section / 2;
+        let start = section % 2 * 4;
         let mut html = String::new();
-        if row == 0 {
+        if section == 0 {
             html.push_str("<style>main{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;overflow:hidden}
                 article{padding:8px;border-radius:8px;background:linear-gradient(80deg,#fff,#e8eef8)}
                 h2{font-size:17px}p{font-size:13px}strong{color:#245ac3;padding:1px 2px}</style>");
         }
-        for col in 0..8 {
+        for col in start..start + 4 {
             write!(html, "<main style='position:absolute;left:{}px;top:{}px;width:790px;height:640px'>", col * 820, row * 670).expect("frame");
-            for i in 0..18 {
+            // Same number of cards, concentrated in eight adjacent frames.
+            let cards = if !skewed { 18 } else if row == 0 { 103 } else { 1 };
+            for i in 0..cards {
                 write!(html, "<article><h2>Project {row}-{col} · {i}</h2><p>Inventory <strong>{i} units</strong> remaining · आर्ट</p></article>").expect("card");
             }
             html.push_str("</main>");
@@ -76,6 +83,7 @@ fn frame_pipeline() {
     if std::env::var_os("SHEET_BENCH_BACKGROUND").is_some() {
         workers::background_thread();
     }
+    eprintln!("frame workers: {}, skewed: {skewed}", workers::frame_width());
     let images = no_images();
     let mut prepare = Vec::new();
     let mut through_view = Vec::new();
@@ -139,6 +147,32 @@ fn recorded_frames_match_one_cascade_layout_and_paint_in_z_order() {
         assert_eq!(expected, sequence.take());
     }
     assert_eq!(commands.len(), 0);
+}
+
+#[test]
+fn uneven_batches_merge_in_the_same_order_as_the_serial_page() {
+    let doc = Document::empty("boards", "Boards", 0.);
+    let mut html = String::new();
+    for i in 0..192 {
+        let content = if (32..40).contains(&i) { "<div></div>".repeat(48) } else { String::new() };
+        html.push_str(&format!("<main style='position:absolute;left:{i}px;top:0;width:180px;height:120px'><div>{content}</div></main>"));
+    }
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("frames");
+    let doc = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("insert").document;
+    let roots = doc.visible_roots(&None);
+    let (styled, layout, _) = lay_out_recorded(&doc, &None, no_images());
+    let (reference, single) = style_and_lay_out(&doc, &roots, page_box(&doc, &None),
+        &mut RuneHost { images: &|_| None }, Default::default());
+    assert_eq!(styled.by_id, reference.by_id);
+    assert_eq!(layout.by_node, single.by_node);
+    assert_eq!(layout.boxes.len(), single.boxes.len());
+    for (a, b) in layout.boxes.iter().zip(&single.boxes) {
+        assert_eq!((a.styled, a.rect, &a.children), (b.styled, b.rect, &b.children));
+    }
+    let order = &layout.boxes[0].children;
+    if let Some(chunks) = workers::record_frames(&layout, order, |indices| indices.to_vec()) {
+        assert!(chunks.iter().flatten().eq(order));
+    }
 }
 
 #[test]
@@ -5395,4 +5429,35 @@ fn visibility_three_capture_respects_the_layer_and_ancestor_clip_and_opacity() {
         assert_eq!(images.three.get().is_some(), shown, "raster, {extra}");
         assert_eq!(svg_of(&html).contains("data:image/png;base64,"), shown, "SVG, {extra}");
     }
+}
+
+#[test]
+fn parallel_boards_share_identity_maps_and_changes_keep_the_right_root() {
+    use sheet_model::frames::{FrameSpec, frame_node};
+    let mut doc = Document::empty("boards", "Boards", 0.);
+    for i in 0..512 {
+        let board = frame_node(FrameSpec {
+            name: "Card", parent: None, order: i as f64, width: 120., height: 75.,
+            left: (i % 40 * 150) as f64, top: (i / 40 * 95) as f64,
+        });
+        doc.roots.push(board.id().to_owned());
+        doc.nodes.insert(board.id().to_owned(), board);
+    }
+    let images = Images::default();
+    let (styled, layout) = lay_out(&doc, &None, &images);
+    assert!(Arc::ptr_eq(&styled.by_id, &layout.by_node));
+    for (i, id) in doc.roots.iter().enumerate() {
+        assert_eq!(styled.by_id[id], i + 1);
+        assert_eq!(layout.boxes[layout.by_node[id]].rect[0], (i % 40 * 150) as f32);
+    }
+    let last = doc.roots.last().expect("last board").clone();
+    let mut after = doc.clone();
+    let Some(Node::Element(node)) = after.nodes.get_mut(&last) else { panic!("last frame") };
+    node.styles.insert("width".into(), "143px".into());
+    assert_eq!(changed_frames(&doc, &after, &None, &layout), Some(vec![last.clone()]));
+    let (next, moved) = relayout_root(&after, &None, &images, &styled, &layout, &last).expect("splice");
+    assert_eq!(moved.boxes[next.by_id[&last]].rect[2], 143.);
+    assert_eq!(layout.boxes[layout.by_node[&last]].rect[2], 120.);
+    after.metadata.layer_states.entry(doc.roots[1].clone()).or_default().hidden = true;
+    assert!(changed_frames(&doc, &after, &None, &layout).is_none(), "a hidden sibling needs the full page");
 }

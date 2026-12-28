@@ -447,9 +447,8 @@ impl Ctx<'_> {
         }
         let mut boxes = Boxes::new(doc, self.db, self.pages);
         for (page, set) in by_page {
-            let viewport = sheet_render::page_box(doc, &page);
-            let laid = boxes.page(&page);
-            let mut matched = sheet_css::StyledTree::inspect(doc, &page, sheet_css::Env { viewport }, &set, &laid.sizes, Default::default());
+            let laid = boxes.style_boxes(&page, &set);
+            let mut matched = laid.inspect(doc, &page, &set);
             for id in set {
                 let inspection = matched.remove(&id).unwrap_or_default();
                 let mut node = json!({ "styles": inspection.declared, "effective": inspection.effective,

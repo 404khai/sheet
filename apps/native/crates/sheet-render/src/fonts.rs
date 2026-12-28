@@ -182,7 +182,10 @@ pub(crate) fn for_svg(svg: &str) -> Vec<Vec<u8>> {
     for family in &families {
         for &font_weight in &weights {
             for &italic in italics {
-                let style = sheet_css::ComputedStyle { font_family: family.as_str().into(), font_weight, italic, ..sheet_css::ComputedStyle::root() };
+                let mut style = sheet_css::ComputedStyle::root();
+                style.font_family = family.as_str().into();
+                style.font_weight = font_weight;
+                style.italic = italic;
                 for text in ["x", &scripts] {
                     let Some((_, font)) = face(text, &style) else { continue };
                     if fonts.len() < MOST && bytes + font.len() <= MOST_BYTES && !fonts.contains(&font) {

@@ -7,6 +7,8 @@ mod saves;
 mod media;
 mod moves;
 mod navigation;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod inactive;
 mod selection_styles;
 mod text_range;
 #[cfg(test)]
@@ -151,7 +153,7 @@ pub struct PropField {
 const PAGE_CACHE_BYTES: usize = 20 * 1024 * 1024;
 
 fn layout_bytes(styled: &StyledTree, layout: &Layout) -> usize {
-    let node = size_of::<sheet_css::Styled>() + size_of::<sheet_css::ComputedStyle>();
+    let node = size_of::<sheet_css::Styled>() + size_of::<sheet_css::ComputedStyle>() + size_of::<sheet_css::style::StyleProperties>();
     let entry = size_of::<usize>() + size_of::<(NodeId, usize)>();
     styled.nodes.len() * (node + entry) + layout.boxes.len() * (size_of::<sheet_layout::LaidBox>() + entry)
 }
@@ -784,8 +786,13 @@ impl Editor {
     }
 
     pub fn open_with_collapsed(design: DesignSummary, doc: impl Into<Arc<Document>>, player: sheet_shaders::Player, images: sheet_render::Images, collapsed: HashSet<NodeId>) -> Editor {
-        let doc = doc.into();
-        let page = None;
+        let mut ed = Self::open_page(design, doc.into(), player, images, collapsed, None);
+        ed.sync_shaders();
+        ed.live_canvas = ed.has_playable_frames();
+        ed
+    }
+
+    fn open_page(design: DesignSummary, doc: Arc<Document>, player: sheet_shaders::Player, images: sheet_render::Images, collapsed: HashSet<NodeId>, page: PageId) -> Editor {
         // Read before laying out: an image finishing during layout still counts as news.
         let images_seen = images.generation();
         let external::PageLayout { styled, layout, lists, awaits: layout_awaits, .. } =
@@ -958,10 +965,8 @@ impl Editor {
             rules: Vec::new(),
             created_here: false,
         };
-        ed.sync_shaders();
         ed.refresh_rows();
         ed.sync_stage_fields();
-        ed.live_canvas = ed.has_playable_frames();
         ed
     }
 
@@ -2040,6 +2045,10 @@ impl Editor {
     /// Page-space edges with a quarter screen of overscan on each side.
     pub fn padded_view(&self) -> Option<[f32; 4]> {
         let [_, _, w, h] = self.viewport;
+        self.padded_view_in((w, h))
+    }
+
+    pub(crate) fn padded_view_in(&self, (w, h): (f32, f32)) -> Option<[f32; 4]> {
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
@@ -2218,7 +2227,8 @@ impl Editor {
 
     /// Every layer drawn at page point `p`, deepest first.
     pub fn hits_at(&self, p: [f32; 2]) -> Vec<NodeId> {
-        fn walk(l: &Layout, st: &StyledTree, i: usize, p: [f32; 2], out: &mut Vec<usize>) {
+        fn walk(ed: &Editor, i: usize, p: [f32; 2], out: &mut Vec<usize>) {
+            let (l, st) = (&ed.layout, &ed.styled);
             let b = &l.boxes[i];
             let [bx0, by0, bx1, by1] = b.hit_bounds;
             if p[0] < bx0 - 0.5 || p[0] > bx1 + 0.5 || p[1] < by0 - 0.5 || p[1] > by1 + 0.5 {
@@ -2236,19 +2246,24 @@ impl Editor {
             if inside && !b.anonymous && i != 0 {
                 out.push(i);
             }
-            for &c in &b.children {
-                walk(l, st, c, p, out);
+            // Use the same conservative bounds as a normal click, in the
+            // parent's local coordinates. Preserve the menu's sibling order.
+            let [x, y] = p;
+            let near = ed.frame_candidates(i, [x - 0.5, y - 0.5, x + 0.5, y + 0.5]);
+            for &c in near.as_deref().unwrap_or(&b.children) {
+                walk(ed, c, p, out);
             }
         }
         let mut boxes = Vec::new();
-        walk(&self.layout, &self.styled, 0, p, &mut boxes);
+        walk(self, 0, p, &mut boxes);
         let mut out: Vec<NodeId> = Vec::new();
+        let mut seen = HashSet::new();
         for &i in boxes.iter().rev() {
             let Some(id) = self.styled.nodes[self.layout.boxes[i].styled].node_id() else { continue };
             if self.page.as_deref() == Some(id) || self.doc.locked_by(id).is_some() {
                 continue;
             }
-            if !out.iter().any(|item| item == id) {
+            if seen.insert(id) {
                 out.push(id.to_owned());
             }
         }
@@ -2484,7 +2499,6 @@ impl Editor {
             }
         }
         self.refresh_common_styles();
-        self.rows_gen += 1;
     }
 
     fn focus_selection(&mut self) {
@@ -2765,13 +2779,30 @@ impl Editor {
     /// Reads what styles `target`: its matching rules, and the declarations that win at rest.
     fn sync_declared(&mut self, target: &str) {
         let viewport = sheet_render::page_box(&self.doc, &self.page);
-        let mut rules = sheet_css::rules::rules_for(&self.doc, viewport, target);
+        let sizes = sheet_render::container_sizes(&self.styled, &self.layout);
+        let targets = HashSet::from([target.to_owned()]);
+        let env = sheet_css::Env { viewport };
+        // The committed tree proves that this target is on the page. A
+        // sibling-independent inspection needs its path to the scope, even
+        // for inherited styles, variables and container queries.
+        let root = self.laid.as_ref()
+            .filter(|(doc, layout)| Arc::ptr_eq(doc, &self.doc) && Arc::ptr_eq(layout, &self.layout))
+            .filter(|_| self.page.is_none() && !self.styled.sibling_selectors && self.styled.by_id.contains_key(target))
+            .and_then(|_| self.doc.top_of(target));
+        let (mut rules, mut matched) = if let Some(root) = root {
+            let roots = [root.to_owned()];
+            (
+                sheet_css::rules::rules_for_roots(&self.doc, viewport, target, &roots),
+                StyledTree::inspect_roots(&self.doc, &roots, env, &targets, &sizes, Default::default(), None),
+            )
+        } else {
+            (
+                sheet_css::rules::rules_for(&self.doc, viewport, target),
+                StyledTree::inspect(&self.doc, &self.page, env, &targets, &sizes, Default::default()),
+            )
+        };
         // Tailwind's preflight resets every element it covers; listing it would bury the rest.
         rules.retain(|r| r.sheet != sheet_model::tailwind::BASE_STYLESHEET);
-        let sizes = sheet_render::container_sizes(&self.styled, &self.layout);
-        let mut matched = StyledTree::inspect(
-            &self.doc, &self.page, sheet_css::Env { viewport }, &HashSet::from([target.to_owned()]), &sizes, Default::default(),
-        );
         self.inspection = matched.remove(target).unwrap_or_default();
         self.rendered_fonts = sheet_render::fonts::for_element(&self.doc, target, &self.inspection);
         // The keyframes the animation plays sit with the rules, so the CSS list shows them.
@@ -4817,8 +4848,12 @@ impl Editor {
         } else {
             LayerTree::Flat
         };
-        self.rows = Rc::new(out);
-        self.rows_gen += 1;
+        if self.rows.as_ref() != &out {
+            self.rows = Rc::new(out);
+            // Unique across tabs, including a reopen at the same revision.
+            static NEXT_ROWS: AtomicU64 = AtomicU64::new(1);
+            self.rows_gen = NEXT_ROWS.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Moves layer `id` where a drop on the layers panel puts it, keeping a free-positioned
@@ -5710,7 +5745,7 @@ mod tests {
         let b = ed.selected.clone().expect("B");
         ed.add_frame(&db, 120.0, 80.0, "C");
         let c = ed.selected.clone().expect("C");
-        assert_eq!(ed.page_frames(), [a.clone(), b.clone(), c.clone()]);
+        assert_eq!(ed.page_frames().collect::<Vec<_>>(), [a.clone(), b.clone(), c.clone()]);
 
         ed.select(Some(a.clone()));
         ed.cycle_frame(false);
@@ -5733,7 +5768,7 @@ mod tests {
         assert_eq!(ed.selected.as_deref(), Some(c.as_str()), "prev with no selection starts at the last frame");
 
         ed.toggle_layer_state(&db, &b, false);
-        assert_eq!(ed.page_frames(), [a.clone(), c.clone()], "hidden frames are skipped");
+        assert_eq!(ed.page_frames().collect::<Vec<_>>(), [a.clone(), c.clone()], "hidden frames are skipped");
         ed.select(Some(a.clone()));
         ed.cycle_frame(false);
         assert_eq!(ed.selected.as_deref(), Some(c.as_str()));

@@ -1,0 +1,529 @@
+round,version,case,metric,unit,samples,p50_or_value,p95,max
+1,base,burst,0 setText,ms,200,6.295,11.304,23.614
+1,base,burst,1 getTreeSummary,ms,200,5.708,13.45,25.166
+1,base,burst,2 getComputedStyles,ms,200,6.028,13.768,26.811
+1,base,burst,3 getWebDocument,ms,200,5.338,10.231,13.931
+1,base,burst,4 listDesigns,ms,200,5.046,9.459,13.133
+1,base,burst,5 getComputedStyles,ms,200,6.361,14.25,22.509
+1,base,burst,6 getTreeSummary,ms,200,5.908,17.742,24.91
+1,base,burst,7 listPages,ms,200,5.156,9.765,17.154
+1,base,burst,CPU,s,1,6.811,,
+1,base,burst,all calls,ms,1600,5.77,12.32,26.811
+1,base,burst,client start lag,ms,1600,1.202,5.341,12.592
+1,base,burst,frame completion,ms,600,5.802,11.979,26.374
+1,base,burst,frame work,ms,600,5.553,11.364,26.272
+1,base,burst,missed 60 Hz,frames,600,7,,
+1,base,burst,peak RSS,MiB,1,210.6,,
+1,base,editing,commit,ms,100,11.533,13.723,29.564
+1,base,editing,commit action,ms,100,4.561,5.86,21.692
+1,base,editing,edit,ms,100,3.851,4.819,8.161
+1,base,editing,edit action,ms,100,0.012,0.02,0.021
+1,base,editing,hit,ms,100,4.421,5.089,5.812
+1,base,editing,hit action,ms,100,0.236,0.288,0.303
+1,base,editing,pan,ms,100,1.825,2.376,2.825
+1,base,editing,pan action,ms,100,0.009,0.013,0.021
+1,base,editing,redo,ms,100,10.666,12.898,33.16
+1,base,editing,redo action,ms,100,4.154,5.177,24.735
+1,base,editing,type,ms,100,3.194,4.14,6.571
+1,base,editing,type action,ms,100,0.006,0.008,0.023
+1,base,editing,undo,ms,100,10.992,12.992,13.974
+1,base,editing,undo action,ms,100,4.24,5.309,5.46
+1,base,editing,zoom,ms,100,1.733,2.137,3.367
+1,base,editing,zoom action,ms,100,0.014,0.019,0.042
+1,base,editor,0 setText,ms,200,2.979,5.647,35.926
+1,base,editor,1 getTreeSummary,ms,200,2.118,3.604,24.962
+1,base,editor,2 getComputedStyles,ms,200,2.087,4.518,19.502
+1,base,editor,3 getWebDocument,ms,200,1.398,3.667,7.903
+1,base,editor,4 listDesigns,ms,200,0.951,2.076,5.154
+1,base,editor,5 getComputedStyles,ms,200,1.939,3.435,5.318
+1,base,editor,6 getTreeSummary,ms,200,2.058,3.98,7.165
+1,base,editor,7 listPages,ms,200,1.043,2.442,3.808
+1,base,editor,CPU,s,1,6.515,,
+1,base,editor,all calls,ms,1600,1.912,4.032,35.926
+1,base,editor,client start lag,ms,1600,0.188,0.659,3.935
+1,base,editor,frame completion,ms,600,5.7,11.563,18.288
+1,base,editor,frame work,ms,600,5.575,11.357,18.243
+1,base,editor,missed 60 Hz,frames,600,2,,
+1,base,editor,peak RSS,MiB,1,148.9,,
+1,base,editor_latency,assets,ms,100,4.282,5.307,8.768
+1,base,editor_latency,assets action,ms,100,0.06,0.073,0.093
+1,base,editor_latency,layers,ms,100,4.143,5.045,9.365
+1,base,editor_latency,layers action,ms,100,0.04,0.059,0.155
+1,base,editor_latency,leave,ms,100,3.733,5.022,6.834
+1,base,editor_latency,leave action,ms,100,0.366,0.492,2.102
+1,base,editor_latency,reload,ms,100,9.257,12.476,15.584
+1,base,editor_latency,reload action,ms,100,1.85,3.031,4.433
+1,base,editor_latency,resize,ms,100,12.004,13.968,14.306
+1,base,editor_latency,resize action,ms,100,1.406,1.644,1.925
+1,base,editor_latency,return,ms,100,4.118,5.163,5.732
+1,base,editor_latency,return action,ms,100,0.243,0.342,0.52
+1,base,editor_latency,save,ms,100,19.776,25.924,35.356
+1,base,editor_latency,save action,ms,100,9.614,13.705,16.93
+1,base,editor_latency,select,ms,100,5.834,7.291,8.819
+1,base,editor_latency,select action,ms,100,0.23,0.312,0.85
+1,base,library,library,ms,100,1.604,1.93,2.316
+1,base,library,library action,ms,100,0.162,0.189,0.253
+1,base,library,palette,ms,100,3.545,3.955,4.914
+1,base,library,palette action,ms,100,0.103,0.13,0.155
+1,base,motion,CPU,s,1,64.193,,
+1,base,motion,pan,ms,120,4.646,7.445,8.336
+1,base,motion,peak RSS,MiB,1,383.5,,
+1,base,motion,zoom,ms,120,5.698,10.284,30.496
+1,base,server,0 setText,ms,200,3.495,12.531,58.986
+1,base,server,1 getTreeSummary,ms,200,2.265,7.915,45.642
+1,base,server,2 getComputedStyles,ms,200,2.075,10.229,39.022
+1,base,server,3 getWebDocument,ms,200,1.307,5.105,12.034
+1,base,server,4 listDesigns,ms,200,1.095,4.13,12.42
+1,base,server,5 getComputedStyles,ms,200,2.096,6.917,25.04
+1,base,server,6 getTreeSummary,ms,200,2.062,7.148,22.848
+1,base,server,7 listPages,ms,200,1.097,4.349,8.302
+1,base,server,CPU,s,1,2.475,,
+1,base,server,all calls,ms,1600,1.983,7.643,58.986
+1,base,server,client start lag,ms,1600,0.188,1.327,11.493
+1,base,server,peak RSS,MiB,1,120.8,,
+1,base,shader_frames,gallery,ms,100,34.444,51.145,58.961
+1,base,shader_frames,shader,ms,100,1.981,6.056,19.73
+1,base,writers,CPU,s,1,2.939,,
+1,base,writers,peak RSS,MiB,1,108.3,,
+1,base,writers,writers batch,ms,100,28.502,44.594,135.032
+1,base,writers,writers call,ms,800,17.112,35.53,135.032
+1,head,burst,0 setText,ms,200,5.607,10.166,28.704
+1,head,burst,1 getTreeSummary,ms,200,4.528,10.756,34.068
+1,head,burst,2 getComputedStyles,ms,200,5.41,12.065,27.565
+1,head,burst,3 getWebDocument,ms,200,4.324,9.387,16.282
+1,head,burst,4 listDesigns,ms,200,3.934,8.373,13.496
+1,head,burst,5 getComputedStyles,ms,200,5.361,13.212,27.487
+1,head,burst,6 getTreeSummary,ms,200,5.175,15.653,26.724
+1,head,burst,7 listPages,ms,200,3.994,8.851,19.455
+1,head,burst,CPU,s,1,6.289,,
+1,head,burst,all calls,ms,1600,4.805,10.756,34.068
+1,head,burst,client start lag,ms,1600,0.927,4.102,9.65
+1,head,burst,frame completion,ms,600,5.266,9.712,17.836
+1,head,burst,frame work,ms,600,5.124,9.544,17.716
+1,head,burst,missed 60 Hz,frames,600,2,,
+1,head,burst,peak RSS,MiB,1,205.1,,
+1,head,editing,commit,ms,100,12.657,14.726,28.623
+1,head,editing,commit action,ms,100,4.951,6.162,20.906
+1,head,editing,edit,ms,100,4.841,5.732,6.053
+1,head,editing,edit action,ms,100,0.019,0.025,0.039
+1,head,editing,hit,ms,100,5.111,6.007,7.486
+1,head,editing,hit action,ms,100,0.247,0.314,0.409
+1,head,editing,pan,ms,100,2.178,2.744,3.261
+1,head,editing,pan action,ms,100,0.012,0.016,0.019
+1,head,editing,redo,ms,100,12.281,13.757,33.345
+1,head,editing,redo action,ms,100,4.818,5.545,26.574
+1,head,editing,type,ms,100,3.979,5.106,6.523
+1,head,editing,type action,ms,100,0.008,0.011,0.015
+1,head,editing,undo,ms,100,12.346,13.812,14.567
+1,head,editing,undo action,ms,100,4.875,5.724,6.843
+1,head,editing,zoom,ms,100,2.033,2.969,3.057
+1,head,editing,zoom action,ms,100,0.018,0.025,0.038
+1,head,editor,0 setText,ms,200,3.029,5.861,25.503
+1,head,editor,1 getTreeSummary,ms,200,2.107,4.578,15.566
+1,head,editor,2 getComputedStyles,ms,200,1.973,4.198,11.093
+1,head,editor,3 getWebDocument,ms,200,1.282,3.934,13.207
+1,head,editor,4 listDesigns,ms,200,0.972,3.274,6.481
+1,head,editor,5 getComputedStyles,ms,200,1.842,4.252,24.238
+1,head,editor,6 getTreeSummary,ms,200,1.906,4.907,13.354
+1,head,editor,7 listPages,ms,200,0.982,3.787,12.886
+1,head,editor,CPU,s,1,6.354,,
+1,head,editor,all calls,ms,1600,1.855,4.669,25.503
+1,head,editor,client start lag,ms,1600,0.181,1.166,9.033
+1,head,editor,frame completion,ms,600,5.621,11.435,19.02
+1,head,editor,frame work,ms,600,5.491,11.103,18.952
+1,head,editor,missed 60 Hz,frames,600,3,,
+1,head,editor,peak RSS,MiB,1,148.0,,
+1,head,editor_latency,assets,ms,100,4.056,5.181,7.485
+1,head,editor_latency,assets action,ms,100,0.059,0.076,0.125
+1,head,editor_latency,layers,ms,100,4.054,5.297,7.64
+1,head,editor_latency,layers action,ms,100,0.039,0.065,0.42
+1,head,editor_latency,leave,ms,100,3.628,4.64,6.843
+1,head,editor_latency,leave action,ms,100,0.315,0.42,2.228
+1,head,editor_latency,reload,ms,100,8.961,12.895,15.883
+1,head,editor_latency,reload action,ms,100,1.784,2.615,5.185
+1,head,editor_latency,resize,ms,100,11.715,13.561,15.128
+1,head,editor_latency,resize action,ms,100,1.364,1.601,1.994
+1,head,editor_latency,return,ms,100,3.975,5.067,5.881
+1,head,editor_latency,return action,ms,100,0.223,0.304,0.422
+1,head,editor_latency,save,ms,100,19.841,27.749,56.512
+1,head,editor_latency,save action,ms,100,9.749,14.324,47.845
+1,head,editor_latency,select,ms,100,5.705,6.876,8.239
+1,head,editor_latency,select action,ms,100,0.205,0.25,0.545
+1,head,library,library,ms,100,2.826,3.635,4.177
+1,head,library,library action,ms,100,0.225,0.281,0.389
+1,head,library,palette,ms,100,5.678,6.56,6.944
+1,head,library,palette action,ms,100,0.155,0.222,0.286
+1,head,motion,CPU,s,1,65.096,,
+1,head,motion,pan,ms,120,4.856,9.487,29.297
+1,head,motion,peak RSS,MiB,1,381.6,,
+1,head,motion,zoom,ms,120,6.295,11.706,24.333
+1,head,server,0 setText,ms,200,2.785,12.662,28.961
+1,head,server,1 getTreeSummary,ms,200,1.74,7.79,51.308
+1,head,server,2 getComputedStyles,ms,200,1.804,9.473,43.906
+1,head,server,3 getWebDocument,ms,200,1.074,4.987,11.987
+1,head,server,4 listDesigns,ms,200,0.784,3.95,7.474
+1,head,server,5 getComputedStyles,ms,200,1.724,5.75,26.675
+1,head,server,6 getTreeSummary,ms,200,1.742,7.015,20.999
+1,head,server,7 listPages,ms,200,0.814,3.73,7.587
+1,head,server,CPU,s,1,2.201,,
+1,head,server,all calls,ms,1600,1.673,7.015,51.308
+1,head,server,client start lag,ms,1600,0.159,1.077,9.081
+1,head,server,peak RSS,MiB,1,123.4,,
+1,head,shader_frames,gallery,ms,100,39.854,76.787,161.782
+1,head,shader_frames,shader,ms,100,1.857,2.947,4.842
+1,head,writers,CPU,s,1,2.7,,
+1,head,writers,peak RSS,MiB,1,105.2,,
+1,head,writers,writers batch,ms,100,25.636,45.737,58.706
+1,head,writers,writers call,ms,800,16.491,37.917,58.706
+2,base,burst,0 setText,ms,200,8.29,20.479,46.165
+2,base,burst,1 getTreeSummary,ms,200,6.81,27.647,60.337
+2,base,burst,2 getComputedStyles,ms,200,8.134,27.688,38.792
+2,base,burst,3 getWebDocument,ms,200,5.834,15.763,23.917
+2,base,burst,4 listDesigns,ms,200,6.068,12.963,15.885
+2,base,burst,5 getComputedStyles,ms,200,7.327,23.788,38.873
+2,base,burst,6 getTreeSummary,ms,200,6.938,27.755,63.248
+2,base,burst,7 listPages,ms,200,5.88,14.429,32.055
+2,base,burst,CPU,s,1,7.005,,
+2,base,burst,all calls,ms,1600,6.906,21.679,63.248
+2,base,burst,client start lag,ms,1600,1.183,8.117,27.843
+2,base,burst,frame completion,ms,600,7.457,20.0,70.923
+2,base,burst,frame work,ms,600,6.939,17.061,50.15
+2,base,burst,missed 60 Hz,frames,600,51,,
+2,base,burst,peak RSS,MiB,1,210.5,,
+2,base,editing,commit,ms,100,10.821,12.427,27.303
+2,base,editing,commit action,ms,100,4.181,5.249,20.767
+2,base,editing,edit,ms,100,3.552,4.306,4.883
+2,base,editing,edit action,ms,100,0.01,0.016,0.019
+2,base,editing,hit,ms,100,4.265,5.007,5.782
+2,base,editing,hit action,ms,100,0.222,0.264,0.32
+2,base,editing,pan,ms,100,1.722,2.139,3.155
+2,base,editing,pan action,ms,100,0.009,0.011,0.019
+2,base,editing,redo,ms,100,10.263,11.946,23.588
+2,base,editing,redo action,ms,100,3.861,4.614,17.72
+2,base,editing,type,ms,100,2.939,3.743,4.818
+2,base,editing,type action,ms,100,0.005,0.007,0.008
+2,base,editing,undo,ms,100,10.392,11.676,12.996
+2,base,editing,undo action,ms,100,3.952,4.596,5.71
+2,base,editing,zoom,ms,100,1.623,1.978,2.399
+2,base,editing,zoom action,ms,100,0.013,0.017,0.024
+2,base,editor,0 setText,ms,200,4.747,23.442,95.318
+2,base,editor,1 getTreeSummary,ms,200,3.635,19.224,104.36
+2,base,editor,2 getComputedStyles,ms,200,2.956,18.51,80.113
+2,base,editor,3 getWebDocument,ms,200,2.401,14.821,42.178
+2,base,editor,4 listDesigns,ms,200,1.738,13.102,32.093
+2,base,editor,5 getComputedStyles,ms,200,3.39,17.254,64.797
+2,base,editor,6 getTreeSummary,ms,200,3.771,15.208,55.737
+2,base,editor,7 listPages,ms,200,1.199,11.005,30.574
+2,base,editor,CPU,s,1,7.389,,
+2,base,editor,all calls,ms,1600,3.042,16.818,104.36
+2,base,editor,client start lag,ms,1600,0.245,5.702,45.428
+2,base,editor,frame completion,ms,600,10.22,36.588,106.771
+2,base,editor,frame work,ms,600,8.393,22.987,58.755
+2,base,editor,missed 60 Hz,frames,600,126,,
+2,base,editor,peak RSS,MiB,1,194.3,,
+2,base,editor_latency,assets,ms,100,3.79,4.555,5.925
+2,base,editor_latency,assets action,ms,100,0.054,0.066,0.147
+2,base,editor_latency,layers,ms,100,3.694,4.571,5.772
+2,base,editor_latency,layers action,ms,100,0.034,0.051,0.129
+2,base,editor_latency,leave,ms,100,3.264,4.06,7.973
+2,base,editor_latency,leave action,ms,100,0.332,0.395,4.379
+2,base,editor_latency,reload,ms,100,8.452,10.143,12.567
+2,base,editor_latency,reload action,ms,100,1.653,2.335,3.226
+2,base,editor_latency,resize,ms,100,10.497,12.265,13.822
+2,base,editor_latency,resize action,ms,100,1.249,1.495,2.14
+2,base,editor_latency,return,ms,100,3.601,4.589,6.835
+2,base,editor_latency,return action,ms,100,0.201,0.292,0.331
+2,base,editor_latency,save,ms,100,17.461,21.42,23.183
+2,base,editor_latency,save action,ms,100,8.218,12.046,13.722
+2,base,editor_latency,select,ms,100,5.186,6.272,9.083
+2,base,editor_latency,select action,ms,100,0.202,0.264,0.516
+2,base,library,library,ms,100,1.606,2.007,2.331
+2,base,library,library action,ms,100,0.158,0.186,0.197
+2,base,library,palette,ms,100,3.545,4.167,16.717
+2,base,library,palette action,ms,100,0.1,0.126,0.284
+2,base,motion,CPU,s,1,62.076,,
+2,base,motion,pan,ms,120,4.564,7.215,10.982
+2,base,motion,peak RSS,MiB,1,383.3,,
+2,base,motion,zoom,ms,120,5.566,9.496,22.974
+2,base,server,0 setText,ms,200,3.356,10.59,48.103
+2,base,server,1 getTreeSummary,ms,200,2.251,10.083,40.032
+2,base,server,2 getComputedStyles,ms,200,1.926,13.299,37.315
+2,base,server,3 getWebDocument,ms,200,1.132,7.291,16.832
+2,base,server,4 listDesigns,ms,200,0.838,4.629,15.943
+2,base,server,5 getComputedStyles,ms,200,1.872,7.537,18.904
+2,base,server,6 getTreeSummary,ms,200,1.868,8.284,56.262
+2,base,server,7 listPages,ms,200,0.827,4.548,17.742
+2,base,server,CPU,s,1,2.264,,
+2,base,server,all calls,ms,1600,1.834,9.024,56.262
+2,base,server,client start lag,ms,1600,0.152,3.469,20.702
+2,base,server,peak RSS,MiB,1,137.9,,
+2,base,shader_frames,gallery,ms,100,120.855,152.753,201.483
+2,base,shader_frames,shader,ms,100,4.925,8.809,25.014
+2,base,writers,CPU,s,1,2.731,,
+2,base,writers,peak RSS,MiB,1,106.8,,
+2,base,writers,writers batch,ms,100,26.61,51.691,99.271
+2,base,writers,writers call,ms,800,16.189,39.808,99.271
+2,head,burst,0 setText,ms,200,6.011,13.377,30.396
+2,head,burst,1 getTreeSummary,ms,200,4.846,15.331,45.9
+2,head,burst,2 getComputedStyles,ms,200,5.617,15.584,46.628
+2,head,burst,3 getWebDocument,ms,200,4.714,9.324,11.783
+2,head,burst,4 listDesigns,ms,200,4.309,9.364,13.534
+2,head,burst,5 getComputedStyles,ms,200,5.642,16.79,47.061
+2,head,burst,6 getTreeSummary,ms,200,5.427,21.18,35.394
+2,head,burst,7 listPages,ms,200,4.444,10.035,15.044
+2,head,burst,CPU,s,1,6.559,,
+2,head,burst,all calls,ms,1600,5.206,13.534,47.061
+2,head,burst,client start lag,ms,1600,0.927,3.961,9.44
+2,head,burst,frame completion,ms,600,5.725,11.527,37.523
+2,head,burst,frame work,ms,600,5.216,10.456,30.587
+2,head,burst,missed 60 Hz,frames,600,11,,
+2,head,burst,peak RSS,MiB,1,208.2,,
+2,head,editing,commit,ms,100,9.69,11.539,25.432
+2,head,editing,commit action,ms,100,3.797,4.655,18.563
+2,head,editing,edit,ms,100,3.286,4.158,5.491
+2,head,editing,edit action,ms,100,0.009,0.015,0.016
+2,head,editing,hit,ms,100,3.896,4.656,6.181
+2,head,editing,hit action,ms,100,0.179,0.219,0.353
+2,head,editing,pan,ms,100,1.598,1.944,2.62
+2,head,editing,pan action,ms,100,0.008,0.01,0.018
+2,head,editing,redo,ms,100,9.456,11.187,31.731
+2,head,editing,redo action,ms,100,3.613,4.363,25.684
+2,head,editing,type,ms,100,2.716,3.34,3.743
+2,head,editing,type action,ms,100,0.004,0.007,0.029
+2,head,editing,undo,ms,100,9.386,10.906,11.733
+2,head,editing,undo action,ms,100,3.552,4.257,5.608
+2,head,editing,zoom,ms,100,1.483,1.776,3.48
+2,head,editing,zoom action,ms,100,0.012,0.016,0.045
+2,head,editor,0 setText,ms,200,3.458,11.174,66.87
+2,head,editor,1 getTreeSummary,ms,200,2.108,10.298,22.191
+2,head,editor,2 getComputedStyles,ms,200,1.99,8.648,15.034
+2,head,editor,3 getWebDocument,ms,200,1.191,7.413,29.054
+2,head,editor,4 listDesigns,ms,200,0.943,4.823,21.633
+2,head,editor,5 getComputedStyles,ms,200,2.011,10.026,45.586
+2,head,editor,6 getTreeSummary,ms,200,1.992,8.969,37.251
+2,head,editor,7 listPages,ms,200,0.975,4.702,18.783
+2,head,editor,CPU,s,1,6.17,,
+2,head,editor,all calls,ms,1600,1.931,9.175,66.87
+2,head,editor,client start lag,ms,1600,0.167,3.739,16.965
+2,head,editor,frame completion,ms,600,7.388,16.546,32.417
+2,head,editor,frame work,ms,600,6.732,13.752,32.029
+2,head,editor,missed 60 Hz,frames,600,29,,
+2,head,editor,peak RSS,MiB,1,180.2,,
+2,head,editor_latency,assets,ms,100,3.68,4.326,16.993
+2,head,editor_latency,assets action,ms,100,0.052,0.067,0.079
+2,head,editor_latency,layers,ms,100,3.613,4.164,10.311
+2,head,editor_latency,layers action,ms,100,0.033,0.045,0.081
+2,head,editor_latency,leave,ms,100,3.197,3.681,19.232
+2,head,editor_latency,leave action,ms,100,0.286,0.326,4.4
+2,head,editor_latency,reload,ms,100,8.222,9.526,23.559
+2,head,editor_latency,reload action,ms,100,1.523,2.265,7.253
+2,head,editor_latency,resize,ms,100,9.912,12.015,13.903
+2,head,editor_latency,resize action,ms,100,1.207,1.383,2.453
+2,head,editor_latency,return,ms,100,3.555,4.262,18.177
+2,head,editor_latency,return action,ms,100,0.188,0.272,4.326
+2,head,editor_latency,save,ms,100,16.675,29.163,37.487
+2,head,editor_latency,save action,ms,100,7.879,16.793,26.955
+2,head,editor_latency,select,ms,100,5.124,6.159,15.672
+2,head,editor_latency,select action,ms,100,0.176,0.238,0.317
+2,head,library,library,ms,100,1.624,1.933,2.376
+2,head,library,library action,ms,100,0.162,0.194,0.333
+2,head,library,palette,ms,100,3.609,4.008,4.233
+2,head,library,palette action,ms,100,0.101,0.12,0.152
+2,head,motion,CPU,s,1,61.574,,
+2,head,motion,pan,ms,120,4.268,6.243,7.694
+2,head,motion,peak RSS,MiB,1,382.6,,
+2,head,motion,zoom,ms,120,5.451,9.318,22.293
+2,head,server,0 setText,ms,200,3.299,10.76,48.265
+2,head,server,1 getTreeSummary,ms,200,2.2,9.969,34.889
+2,head,server,2 getComputedStyles,ms,200,1.993,11.08,28.024
+2,head,server,3 getWebDocument,ms,200,1.175,6.697,18.766
+2,head,server,4 listDesigns,ms,200,0.864,5.967,19.825
+2,head,server,5 getComputedStyles,ms,200,1.963,7.536,30.973
+2,head,server,6 getTreeSummary,ms,200,1.984,8.406,44.631
+2,head,server,7 listPages,ms,200,0.861,6.213,39.759
+2,head,server,CPU,s,1,2.162,,
+2,head,server,all calls,ms,1600,1.904,8.655,48.265
+2,head,server,client start lag,ms,1600,0.152,2.996,24.064
+2,head,server,peak RSS,MiB,1,135.8,,
+2,head,shader_frames,gallery,ms,100,107.465,157.465,198.818
+2,head,shader_frames,shader,ms,100,2.182,4.226,8.869
+2,head,writers,CPU,s,1,2.676,,
+2,head,writers,peak RSS,MiB,1,104.2,,
+2,head,writers,writers batch,ms,100,24.029,40.62,55.066
+2,head,writers,writers call,ms,800,15.339,30.898,55.066
+3,base,burst,0 setText,ms,200,6.947,12.933,35.697
+3,base,burst,1 getTreeSummary,ms,200,5.883,16.313,33.516
+3,base,burst,2 getComputedStyles,ms,200,6.743,17.658,32.52
+3,base,burst,3 getWebDocument,ms,200,5.12,10.523,21.966
+3,base,burst,4 listDesigns,ms,200,4.53,10.891,15.081
+3,base,burst,5 getComputedStyles,ms,200,6.333,16.431,31.248
+3,base,burst,6 getTreeSummary,ms,200,6.386,21.844,40.091
+3,base,burst,7 listPages,ms,200,4.734,10.243,26.792
+3,base,burst,CPU,s,1,6.768,,
+3,base,burst,all calls,ms,1600,5.961,14.809,40.091
+3,base,burst,client start lag,ms,1600,1.056,5.988,13.036
+3,base,burst,frame completion,ms,600,5.79,12.951,32.955
+3,base,burst,frame work,ms,600,5.403,11.998,32.7
+3,base,burst,missed 60 Hz,frames,600,14,,
+3,base,burst,peak RSS,MiB,1,208.6,,
+3,base,editing,commit,ms,100,9.898,11.516,24.457
+3,base,editing,commit action,ms,100,3.874,5.019,18.405
+3,base,editing,edit,ms,100,3.322,4.09,5.868
+3,base,editing,edit action,ms,100,0.009,0.014,0.021
+3,base,editing,hit,ms,100,3.978,4.625,11.511
+3,base,editing,hit action,ms,100,0.206,0.249,0.621
+3,base,editing,pan,ms,100,1.587,1.922,2.342
+3,base,editing,pan action,ms,100,0.007,0.009,0.011
+3,base,editing,redo,ms,100,9.459,11.516,28.215
+3,base,editing,redo action,ms,100,3.529,4.366,21.643
+3,base,editing,type,ms,100,2.667,3.614,4.377
+3,base,editing,type action,ms,100,0.004,0.007,0.013
+3,base,editing,undo,ms,100,9.416,11.364,23.789
+3,base,editing,undo action,ms,100,3.582,4.438,17.32
+3,base,editing,zoom,ms,100,1.497,1.762,3.096
+3,base,editing,zoom action,ms,100,0.011,0.014,0.021
+3,base,editor,0 setText,ms,200,4.918,11.588,55.854
+3,base,editor,1 getTreeSummary,ms,200,3.28,11.381,39.415
+3,base,editor,2 getComputedStyles,ms,200,3.72,12.203,33.423
+3,base,editor,3 getWebDocument,ms,200,2.669,8.308,25.622
+3,base,editor,4 listDesigns,ms,200,1.733,6.925,22.941
+3,base,editor,5 getComputedStyles,ms,200,3.898,10.315,25.741
+3,base,editor,6 getTreeSummary,ms,200,3.252,8.638,52.606
+3,base,editor,7 listPages,ms,200,1.691,7.305,12.032
+3,base,editor,CPU,s,1,6.607,,
+3,base,editor,all calls,ms,1600,3.016,10.593,55.854
+3,base,editor,client start lag,ms,1600,0.315,3.845,14.347
+3,base,editor,frame completion,ms,600,8.426,27.226,60.989
+3,base,editor,frame work,ms,600,7.513,18.986,39.239
+3,base,editor,missed 60 Hz,frames,600,80,,
+3,base,editor,peak RSS,MiB,1,180.2,,
+3,base,editor_latency,assets,ms,100,3.817,8.509,17.962
+3,base,editor_latency,assets action,ms,100,0.053,0.067,0.135
+3,base,editor_latency,layers,ms,100,3.71,8.932,16.823
+3,base,editor_latency,layers action,ms,100,0.034,0.053,0.061
+3,base,editor_latency,leave,ms,100,3.336,7.368,12.101
+3,base,editor_latency,leave action,ms,100,0.34,0.505,4.379
+3,base,editor_latency,reload,ms,100,8.527,17.624,31.296
+3,base,editor_latency,reload action,ms,100,1.593,2.464,6.235
+3,base,editor_latency,resize,ms,100,10.454,18.54,56.081
+3,base,editor_latency,resize action,ms,100,1.237,1.497,5.348
+3,base,editor_latency,return,ms,100,3.598,8.746,17.194
+3,base,editor_latency,return action,ms,100,0.202,0.304,8.591
+3,base,editor_latency,save,ms,100,18.242,47.472,87.404
+3,base,editor_latency,save action,ms,100,8.971,28.624,45.078
+3,base,editor_latency,select,ms,100,5.183,14.497,27.483
+3,base,editor_latency,select action,ms,100,0.2,0.267,0.286
+3,base,library,library,ms,100,1.709,2.503,7.72
+3,base,library,library action,ms,100,0.177,0.288,2.511
+3,base,library,palette,ms,100,3.813,7.036,15.063
+3,base,library,palette action,ms,100,0.113,0.154,0.247
+3,base,motion,CPU,s,1,63.109,,
+3,base,motion,pan,ms,120,4.628,6.634,8.534
+3,base,motion,peak RSS,MiB,1,388.0,,
+3,base,motion,zoom,ms,120,5.849,10.349,25.003
+3,base,server,0 setText,ms,200,4.943,13.444,80.27
+3,base,server,1 getTreeSummary,ms,200,3.647,16.076,55.961
+3,base,server,2 getComputedStyles,ms,200,3.827,13.834,42.013
+3,base,server,3 getWebDocument,ms,200,2.113,10.383,17.96
+3,base,server,4 listDesigns,ms,200,2.044,10.341,31.543
+3,base,server,5 getComputedStyles,ms,200,3.669,11.093,32.643
+3,base,server,6 getTreeSummary,ms,200,3.057,11.132,25.19
+3,base,server,7 listPages,ms,200,2.261,9.329,25.003
+3,base,server,CPU,s,1,2.413,,
+3,base,server,all calls,ms,1600,3.29,12.029,80.27
+3,base,server,client start lag,ms,1600,0.332,5.251,30.39
+3,base,server,peak RSS,MiB,1,154.7,,
+3,base,shader_frames,gallery,ms,100,96.321,159.238,182.043
+3,base,shader_frames,shader,ms,100,4.073,8.323,8.851
+3,base,writers,CPU,s,1,2.405,,
+3,base,writers,peak RSS,MiB,1,103.3,,
+3,base,writers,writers batch,ms,100,23.729,38.685,46.987
+3,base,writers,writers call,ms,800,14.663,29.814,46.987
+3,head,burst,0 setText,ms,200,5.92,12.278,49.002
+3,head,burst,1 getTreeSummary,ms,200,5.272,21.073,44.787
+3,head,burst,2 getComputedStyles,ms,200,6.198,23.083,36.408
+3,head,burst,3 getWebDocument,ms,200,4.642,11.454,29.206
+3,head,burst,4 listDesigns,ms,200,4.503,11.206,27.075
+3,head,burst,5 getComputedStyles,ms,200,5.676,22.742,61.247
+3,head,burst,6 getTreeSummary,ms,200,5.823,23.603,49.228
+3,head,burst,7 listPages,ms,200,4.291,10.73,23.125
+3,head,burst,CPU,s,1,6.862,,
+3,head,burst,all calls,ms,1600,5.383,16.453,61.247
+3,head,burst,client start lag,ms,1600,1.121,6.065,19.263
+3,head,burst,frame completion,ms,600,6.082,14.723,38.812
+3,head,burst,frame work,ms,600,5.642,12.31,34.335
+3,head,burst,missed 60 Hz,frames,600,17,,
+3,head,burst,peak RSS,MiB,1,207.3,,
+3,head,editing,commit,ms,100,9.644,14.792,30.867
+3,head,editing,commit action,ms,100,3.814,6.878,24.445
+3,head,editing,edit,ms,100,3.185,4.269,8.522
+3,head,editing,edit action,ms,100,0.008,0.018,0.066
+3,head,editing,hit,ms,100,3.828,4.77,10.272
+3,head,editing,hit action,ms,100,0.178,0.226,0.388
+3,head,editing,pan,ms,100,1.565,2.247,3.07
+3,head,editing,pan action,ms,100,0.007,0.011,0.017
+3,head,editing,redo,ms,100,9.202,13.95,34.337
+3,head,editing,redo action,ms,100,3.423,5.045,26.761
+3,head,editing,type,ms,100,2.671,3.605,7.228
+3,head,editing,type action,ms,100,0.004,0.008,0.01
+3,head,editing,undo,ms,100,9.142,12.891,22.88
+3,head,editing,undo action,ms,100,3.492,5.564,8.027
+3,head,editing,zoom,ms,100,1.468,1.949,10.94
+3,head,editing,zoom action,ms,100,0.011,0.019,0.025
+3,head,editor,0 setText,ms,200,3.748,14.381,58.797
+3,head,editor,1 getTreeSummary,ms,200,2.448,16.035,72.352
+3,head,editor,2 getComputedStyles,ms,200,3.092,12.21,65.123
+3,head,editor,3 getWebDocument,ms,200,1.604,8.131,41.728
+3,head,editor,4 listDesigns,ms,200,1.208,9.784,36.918
+3,head,editor,5 getComputedStyles,ms,200,2.492,13.295,45.669
+3,head,editor,6 getTreeSummary,ms,200,2.479,13.92,39.051
+3,head,editor,7 listPages,ms,200,1.438,9.658,32.849
+3,head,editor,CPU,s,1,6.208,,
+3,head,editor,all calls,ms,1600,2.501,12.21,72.352
+3,head,editor,client start lag,ms,1600,0.202,5.127,38.23
+3,head,editor,frame completion,ms,600,7.729,26.693,65.934
+3,head,editor,frame work,ms,600,6.863,17.671,36.63
+3,head,editor,missed 60 Hz,frames,600,65,,
+3,head,editor,peak RSS,MiB,1,182.1,,
+3,head,editor_latency,assets,ms,100,3.683,9.34,19.973
+3,head,editor_latency,assets action,ms,100,0.048,0.059,0.083
+3,head,editor_latency,layers,ms,100,3.677,10.499,15.497
+3,head,editor_latency,layers action,ms,100,0.032,0.054,0.093
+3,head,editor_latency,leave,ms,100,3.229,7.939,45.535
+3,head,editor_latency,leave action,ms,100,0.279,0.371,37.85
+3,head,editor_latency,reload,ms,100,8.194,21.283,65.786
+3,head,editor_latency,reload action,ms,100,1.496,3.391,29.779
+3,head,editor_latency,resize,ms,100,9.851,22.59,43.282
+3,head,editor_latency,resize action,ms,100,1.18,1.51,13.317
+3,head,editor_latency,return,ms,100,3.587,8.495,16.824
+3,head,editor_latency,return action,ms,100,0.191,0.279,0.387
+3,head,editor_latency,save,ms,100,16.653,44.193,68.426
+3,head,editor_latency,save action,ms,100,8.038,25.46,58.615
+3,head,editor_latency,select,ms,100,5.171,13.065,30.244
+3,head,editor_latency,select action,ms,100,0.169,0.236,4.208
+3,head,library,library,ms,100,1.581,1.975,2.177
+3,head,library,library action,ms,100,0.16,0.235,0.308
+3,head,library,palette,ms,100,3.488,4.377,8.24
+3,head,library,palette action,ms,100,0.097,0.136,0.207
+3,head,motion,CPU,s,1,62.114,,
+3,head,motion,pan,ms,120,4.162,6.481,19.823
+3,head,motion,peak RSS,MiB,1,384.0,,
+3,head,motion,zoom,ms,120,5.646,10.96,24.799
+3,head,server,0 setText,ms,200,7.781,34.94,64.656
+3,head,server,1 getTreeSummary,ms,200,5.64,46.283,113.175
+3,head,server,2 getComputedStyles,ms,200,5.538,43.816,114.984
+3,head,server,3 getWebDocument,ms,200,4.608,17.038,47.058
+3,head,server,4 listDesigns,ms,200,4.091,21.318,82.598
+3,head,server,5 getComputedStyles,ms,200,5.377,34.258,101.942
+3,head,server,6 getTreeSummary,ms,200,4.892,31.711,95.188
+3,head,server,7 listPages,ms,200,3.144,14.712,64.652
+3,head,server,CPU,s,1,3.359,,
+3,head,server,all calls,ms,1600,5.143,34.05,114.984
+3,head,server,client start lag,ms,1600,0.863,10.035,60.575
+3,head,server,peak RSS,MiB,1,164.4,,
+3,head,shader_frames,gallery,ms,100,183.137,305.536,450.627
+3,head,shader_frames,shader,ms,100,7.894,16.057,30.14
+3,head,writers,CPU,s,1,2.295,,
+3,head,writers,peak RSS,MiB,1,109.3,,
+3,head,writers,writers batch,ms,100,21.612,34.386,78.49
+3,head,writers,writers call,ms,800,13.193,25.924,78.49

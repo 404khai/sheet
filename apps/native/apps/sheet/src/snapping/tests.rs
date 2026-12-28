@@ -492,3 +492,48 @@ fn nested_layers_snap_to_the_enclosing_boards_whole_point_bands_on_any_page() {
         }
     });
 }
+
+#[test]
+fn indexed_snapping_and_context_hits_match_the_full_sibling_walk() {
+    use sheet_model::frames::{FrameSpec, frame_node};
+    use crate::{App, editor::Editor};
+    let mut app = App::init_at(":memory:".into(), true);
+    let db = app.db.as_ref().expect("db");
+    let id = db.create("Boards").expect("create").id;
+    let mut doc = db.get(&id).expect("document").document;
+    // Include a partial block and a partial group at the end of the page.
+    for i in 0..1_113 {
+        let node = frame_node(FrameSpec {
+            parent: None, name: "Card", order: i as f64, width: 120., height: 75.,
+            left: (i % 40 * 150) as f64, top: (i / 40 * 95) as f64,
+        });
+        doc.roots.push(node.id().to_owned());
+        doc.nodes.insert(node.id().to_owned(), node);
+    }
+    let frames = doc.roots.clone();
+    db.save(&id, &doc, 0).expect("save");
+    app.open(&id);
+    let ed = app.editor_mut().expect("editor");
+    ed.viewport = [0., 0., 500., 380.];
+    let direct = |ed: &Editor, skip: &str| {
+        let [l, t, r, b] = ed.padded_view().expect("viewport");
+        frames.iter().filter(|id| id.as_str() != skip)
+            .filter_map(|id| ed.displayed_rect(id))
+            .filter(|&[x, y, w, h]| x <= r && x + w >= l && y <= b && y + h >= t)
+            .collect::<Vec<_>>()
+    };
+    for index in [0, 15, 16, 511, 512, 730, 1_023, 1_112] {
+        let id = &frames[index];
+        let [x, y, ..] = ed.displayed_rect(id).expect("frame");
+        ed.set_camera([-x, -y], 1.);
+        assert!(ed.snap_candidates(None, ed.padded_view().expect("view")).is_some());
+        assert_eq!(ed.snapping(&[id]).siblings, direct(ed, id));
+        assert_eq!(ed.hits_at([x + 5., y + 5.]), std::slice::from_ref(id));
+        assert_eq!(ed.zoom_limit_at([x + 5., y + 5.]), (500_f32 / 120.).max(380. / 75.));
+    }
+    // A transform may project a distant frame into the same hit point.
+    app.with_editor(|ed, db| {
+        ed.patch_styles(db, &frames[0], [("transform".to_owned(), Some("translateX(150px)".to_owned()))].into(), "Transform");
+        assert_eq!(ed.hits_at([160., 10.]), [frames[1].clone(), frames[0].clone()]);
+    });
+}

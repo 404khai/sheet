@@ -130,7 +130,8 @@ pub(crate) fn switch_project(app: &mut App, to: Option<PathBuf>) {
     if app.editor().is_none() {
         return app.with_home(|h, db| h.refresh(db));
     }
-    match heads.iter().find(|h| app.tab_order.contains(&h.id)).or(heads.first()) {
+    let open: std::collections::HashSet<_> = app.tab_order.iter().collect();
+    match heads.iter().find(|h| open.contains(&h.id)).or(heads.first()) {
         Some(head) => app.open(&head.id),
         None => {
             app.go_home();
@@ -209,8 +210,11 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bo
         else { item }
     };
     let tabs: Vec<_> = app.tab_order.iter().enumerate().filter_map(|(n, id)| {
+        if let Some(tab) = app.inactive.get(id) {
+            return Some((n, &tab.design, tab.files.as_ref().map(|f| &f.root)));
+        }
         let ed = app.editor().into_iter().chain(app.background.iter().map(Box::as_ref)).find(|ed| ed.design.id == *id)?;
-        Some((n, ed))
+        Some((n, &ed.design, ed.files.as_ref().map(|f| &f.root)))
     }).collect();
 
     let files = active.files.clone();
@@ -244,20 +248,21 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bo
             if let Some(design) = id.strip_prefix("switch/") { s.open(design); }
         }
     }).item(Item::new("new", tr!("New Design")).icon(&solid::PLUS).keys(keys, Command::New)).separator();
-    for (n, ed) in tabs.iter().filter(|(_, ed)| root(ed) == here) {
-        menu = menu.item(tab(*n, &ed.design.id, &ed.design.name));
+    for (n, design, _) in tabs.iter().filter(|(_, _, folder)| *folder == here.as_ref()) {
+        menu = menu.item(tab(*n, &design.id, &design.name));
     }
-    let closed: Vec<_> = heads.iter().filter(|h| !app.tab_order.contains(&h.id)).collect();
-    for head in closed.iter().take(RECENT) {
+    let open: std::collections::HashSet<_> = app.tab_order.iter().collect();
+    let mut closed = heads.iter().filter(|h| !open.contains(&h.id));
+    for head in closed.by_ref().take(RECENT) {
         menu = menu.item(Item::new(format!("switch/{}", head.id), head.name.clone()).tab(&head.id, false).uncommitted(app.uncommitted.ids.contains(&head.id)));
     }
-    if closed.len() > RECENT {
+    if closed.next().is_some() {
         menu = menu.item(Item::new("all", tr!("Show All {{0}}…", heads.len())).icon(&solid::FILE));
     }
-    if tabs.iter().any(|(_, ed)| root(ed) != here) {
+    if tabs.iter().any(|(_, _, folder)| *folder != here.as_ref()) {
         menu = menu.separator().heading(tr!("Open from other projects"));
-        for (n, ed) in tabs.iter().filter(|(_, ed)| root(ed) != here) {
-            menu = menu.item(tab(*n, &ed.design.id, &ed.design.name));
+        for (n, design, _) in tabs.iter().filter(|(_, _, folder)| *folder != here.as_ref()) {
+            menu = menu.item(tab(*n, &design.id, &design.name));
         }
     }
     menu = menu.separator()

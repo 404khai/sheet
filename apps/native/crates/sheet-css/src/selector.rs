@@ -95,6 +95,18 @@ impl Selector {
         self.parts[0].0.pseudos.contains(&Pseudo::Element)
     }
 
+    /// Can pointer or keyboard input change the match? Structural pseudo
+    /// classes (including :root) alone don't require testing Play states.
+    pub fn uses_input(&self) -> bool {
+        self.parts.iter().any(|(compound, _)| compound.pseudos.iter().any(|pseudo| match pseudo {
+            Pseudo::Hover | Pseudo::Active | Pseudo::Focus | Pseudo::FocusVisible
+            | Pseudo::FocusWithin | Pseudo::Checked => true,
+            Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list)
+            | Pseudo::NthChild { of: Some(list), .. } => list.iter().any(Self::uses_input),
+            _ => false,
+        }))
+    }
+
     /// Whether matching can change when a sibling outside the subtree is omitted.
     pub(crate) fn uses_siblings(&self) -> bool {
         self.parts.iter().any(|(compound, link)| {

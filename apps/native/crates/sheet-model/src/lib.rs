@@ -288,8 +288,9 @@ impl std::error::Error for ParseError {}
 /// Children of every parent, ordered, built once per document revision.
 #[derive(Clone, Debug, Default)]
 pub struct Index {
-    /// All parentless nodes in order, including component template roots.
-    roots: Vec<NodeId>,
+    /// Ordered parentless nodes, including component template roots. Flat
+    /// pages can render directly from the authored roots without this copy.
+    roots: std::sync::OnceLock<Vec<NodeId>>,
     children: HashMap<NodeId, Vec<NodeId>>,
     too_deep: std::sync::OnceLock<bool>,
 }
@@ -410,7 +411,7 @@ impl Document {
             if index.children.len() < MAX_ELEMENT_DEPTH {
                 return false;
             }
-            let mut stack = vec![(index.roots.as_slice(), 1)];
+            let mut stack = vec![(index.ordered_roots(&self.nodes).as_slice(), 1)];
             while let Some((siblings, depth)) = stack.pop() {
                 for id in siblings {
                     if depth > MAX_ELEMENT_DEPTH && self.element(id).is_some() {
@@ -431,9 +432,18 @@ impl Document {
 
     /// Roots in document order (the `roots` list, which the TS engine keeps sorted).
     pub fn ordered_roots(&self) -> Vec<NodeId> {
-        let mut roots: Vec<NodeId> = self.roots.iter().filter(|id| self.nodes.contains_key(*id)).cloned().collect();
-        roots.sort_by(|a, b| self.nodes[a].order().total_cmp(&self.nodes[b].order()));
-        roots
+        self.sorted_roots(|_| true)
+    }
+
+    /// Fetch each order once. Use the authored roots, not all parentless
+    /// nodes (which include component templates). Ties keep authored order.
+    fn sorted_roots(&self, include: impl Fn(&Node) -> bool) -> Vec<NodeId> {
+        let mut roots: Vec<_> = self.roots.iter().filter_map(|id| {
+            let node = self.nodes.get(id)?;
+            include(node).then(|| (id, node.order()))
+        }).collect();
+        roots.sort_by(|a, b| a.1.total_cmp(&b.1));
+        roots.into_iter().map(|(id, _)| id.clone()).collect()
     }
 
     pub fn ordered_stylesheets(&self) -> Vec<&StyleSheet> {
