@@ -209,8 +209,11 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bo
         else { item }
     };
     let tabs: Vec<_> = app.tab_order.iter().enumerate().filter_map(|(n, id)| {
+        if let Some(tab) = app.inactive.get(id) {
+            return Some((n, &tab.design, tab.files.as_ref().map(|f| f.root.clone())));
+        }
         let ed = app.editor().into_iter().chain(app.background.iter().map(Box::as_ref)).find(|ed| ed.design.id == *id)?;
-        Some((n, ed))
+        Some((n, &ed.design, root(ed)))
     }).collect();
 
     let files = active.files.clone();
@@ -244,8 +247,8 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bo
             if let Some(design) = id.strip_prefix("switch/") { s.open(design); }
         }
     }).item(Item::new("new", tr!("New Design")).icon(&solid::PLUS).keys(keys, Command::New)).separator();
-    for (n, ed) in tabs.iter().filter(|(_, ed)| root(ed) == here) {
-        menu = menu.item(tab(*n, &ed.design.id, &ed.design.name));
+    for (n, design, _) in tabs.iter().filter(|(_, _, folder)| *folder == here) {
+        menu = menu.item(tab(*n, &design.id, &design.name));
     }
     let closed: Vec<_> = heads.iter().filter(|h| !app.tab_order.contains(&h.id)).collect();
     for head in closed.iter().take(RECENT) {
@@ -254,10 +257,10 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bo
     if closed.len() > RECENT {
         menu = menu.item(Item::new("all", tr!("Show All {{0}}…", heads.len())).icon(&solid::FILE));
     }
-    if tabs.iter().any(|(_, ed)| root(ed) != here) {
+    if tabs.iter().any(|(_, _, folder)| *folder != here) {
         menu = menu.separator().heading(tr!("Open from other projects"));
-        for (n, ed) in tabs.iter().filter(|(_, ed)| root(ed) != here) {
-            menu = menu.item(tab(*n, &ed.design.id, &ed.design.name));
+        for (n, design, _) in tabs.iter().filter(|(_, _, folder)| *folder != here) {
+            menu = menu.item(tab(*n, &design.id, &design.name));
         }
     }
     menu = menu.separator()

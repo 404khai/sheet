@@ -12,16 +12,26 @@ pub(super) struct FrameBounds {
 
 struct Siblings {
     blocks: Vec<[f32; 4]>,
+    groups: Vec<[f32; 4]>,
     widest: f32,
+    direct: bool,
 }
 
 impl Siblings {
-    const BLOCK: usize = 64;
+    const BLOCK: usize = 16;
+    const GROUP: usize = 32;
 
     fn new(ed: &Editor, parent: usize) -> Self {
         let boxes = &ed.layout.boxes;
+        // A flex reorder, anonymous line or display:contents can make the
+        // layout children differ from the document's direct children. Only
+        // substitute one for the other when their order and membership agree.
+        let children = &boxes[parent].children;
+        let direct = children.iter().map(|&i| boxes[i].styled)
+            .eq(ed.styled.nodes[boxes[parent].styled].children.iter().copied())
+            && children.iter().all(|&i| !boxes[i].anonymous);
         let mut widest = 0_f32;
-        let blocks = boxes[parent].children.chunks(Self::BLOCK).map(|indices| {
+        let blocks: Vec<_> = children.chunks(Self::BLOCK).map(|indices| {
             let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
             for &i in indices {
                 let b = &boxes[i];
@@ -42,17 +52,30 @@ impl Siblings {
             }
             bounds
         }).collect();
-        Self { blocks, widest }
+        let groups = blocks.chunks(Self::GROUP).map(|chunk| {
+            chunk.iter().copied().fold(chunk[0], |[l, t, r, b], [x, y, u, v]| {
+                [l.min(x), t.min(y), r.max(u), b.max(v)]
+            })
+        }).collect();
+        Self { blocks, groups, widest, direct }
     }
 
     /// Leave the original slice in place if nothing was excluded.
     fn filter(&self, frames: &[usize], include: impl Fn([f32; 4]) -> bool) -> Option<Vec<usize>> {
         let mut out: Option<Vec<usize>> = None;
-        for (i, (&bounds, block)) in self.blocks.iter().zip(frames.chunks(Self::BLOCK)).enumerate() {
+        for (group, &bounds) in self.groups.iter().enumerate() {
+            let first = group * Self::GROUP;
             if !include(bounds) {
-                out.get_or_insert_with(|| frames[..i * Self::BLOCK].to_vec());
-            } else if let Some(out) = &mut out {
-                out.extend_from_slice(block);
+                out.get_or_insert_with(|| frames[..first * Self::BLOCK].to_vec());
+                continue;
+            }
+            for (j, &block) in self.blocks[first..].iter().take(Self::GROUP).enumerate() {
+                let i = (first + j) * Self::BLOCK;
+                if !include(block) {
+                    out.get_or_insert_with(|| frames[..i].to_vec());
+                } else if let Some(out) = &mut out {
+                    out.extend_from_slice(&frames[i..frames.len().min(i + Self::BLOCK)]);
+                }
             }
         }
         out
@@ -85,6 +108,18 @@ impl Editor {
         })
     }
 
+    /// Candidates in layer order for snapping. Animated and Play previews
+    /// can move layers outside the bounds in the committed layout.
+    pub(crate) fn snap_candidates(&self, parent: Option<&str>, view: [f32; 4]) -> Option<Vec<usize>> {
+        if self.motion_frame.is_some() || self.prototype.is_some() { return None; }
+        let i = match parent {
+            Some(id) => *self.layout.by_node.get(id)?,
+            None => 0,
+        };
+        if !self.frame_blocks(i)?.direct { return None; }
+        self.frame_candidates(i, view)
+    }
+
     /// The closest frame in any one block bounds the distance we need to
     /// search. A screen-sized query would cover every frame at fit zoom.
     pub(super) fn zoom_candidates(&self, parent: usize, [x, y]: [f32; 2]) -> Option<Vec<usize>> {
@@ -95,8 +130,12 @@ impl Editor {
             let dy = (t - y).max(y - b).max(0.);
             dx * dx + dy * dy
         };
-        let (block, _) = index.blocks.iter().enumerate()
-            .min_by(|(_, a), (_, b)| distance(**a).total_cmp(&distance(**b)))?;
+        // A sample need only bound the distance. Prefer the nearest block
+        // in the nearest group, then filter all groups against that bound.
+        let closest = |items: &[[f32; 4]]| items.iter().enumerate()
+            .min_by(|(_, a), (_, b)| distance(**a).total_cmp(&distance(**b))).map(|(i, _)| i);
+        let first = closest(&index.groups)? * Siblings::GROUP;
+        let block = first + closest(&index.blocks[first..index.blocks.len().min(first + Siblings::GROUP)])?;
         let start = block * Siblings::BLOCK;
         let sample = &frames[start..frames.len().min(start + Siblings::BLOCK)];
         let (nearest, _) = self.nearest_zoom_limit([x, y], sample);
@@ -143,7 +182,6 @@ impl Editor {
         self.select(layers.next());
         self.additional_selection.extend(layers);
         self.refresh_common_styles();
-        self.rows_gen += 1;
     }
 
     pub fn fold_page_layers(&mut self, db: &Db, collapse: bool) {
@@ -230,48 +268,52 @@ impl Editor {
         results
     }
 
-    /// Top-level frames on the current page, in document (layer) order.
-    pub fn page_frames(&self) -> Vec<NodeId> {
-        let roots: Vec<NodeId> = match &self.page {
-            Some(page) => self.index.children(page).to_vec(),
-            None => self.doc.visible_roots(&None),
-        };
-        roots
-            .into_iter()
-            .filter(|id| self.doc.element(id).is_some() && !self.doc.is_page_node(id) && self.doc.hidden_by(id).is_none())
-            .collect()
+    // The cascade keeps visible layers in preorder, including display:none
+    // elements, with hidden layers omitted. During an open-page resize the
+    // page wrapper may be absent and its children are directly under scope.
+    fn frame_parent(&self) -> usize {
+        self.page.as_ref().and_then(|id| self.styled.by_id.get(id)).copied().unwrap_or(0)
     }
 
-    /// Which top-level frame contains the primary selection, when one does.
-    fn frame_index_of_selection(&self, frames: &[NodeId]) -> Option<usize> {
-        let mut at = self.selected.as_deref()?;
-        loop {
-            if let Some(i) = frames.iter().position(|frame| frame == at) {
-                return Some(i);
+    fn frame_id(&self, index: usize) -> Option<&str> {
+        let node = &self.styled.nodes[index];
+        node.tag()?;
+        node.node_id()
+    }
+
+    /// Top-level frames on the current page, in document (layer) order.
+    pub fn page_frames(&self) -> impl Iterator<Item = &str> {
+        self.styled.nodes[self.frame_parent()].children.iter().filter_map(|&i| self.frame_id(i))
+    }
+
+    fn selected_frame_index(&self, parent: usize) -> Option<usize> {
+        let mut i = *self.styled.by_id.get(self.selected.as_ref()?)?;
+        while let Some(p) = self.styled.nodes[i].parent {
+            if p == parent {
+                self.frame_id(i)?;
+                return self.styled.nodes[parent].children.binary_search(&i).ok();
             }
-            if self.page.as_deref() == Some(at) {
-                return None;
-            }
-            at = self.doc.nodes.get(at)?.parent_id()?;
+            i = p;
         }
+        None
     }
 
     /// Select the next or previous top-level frame and fit the viewport to it.
     /// Wraps around; does nothing when the page has no frames.
     pub fn cycle_frame(&mut self, previous: bool) {
-        let frames = self.page_frames();
-        if frames.is_empty() {
-            return;
-        }
-        let at = self.frame_index_of_selection(&frames);
-        let index = if previous {
-            at.map_or(frames.len() - 1, |i| (i + frames.len() - 1) % frames.len())
+        let parent = self.frame_parent();
+        let children = &self.styled.nodes[parent].children;
+        let at = self.selected_frame_index(parent);
+        let target = if previous {
+            let (before, after) = children.split_at(at.unwrap_or(children.len()));
+            before.iter().rev().chain(after.iter().rev()).find_map(|&i| self.frame_id(i))
         } else {
-            at.map_or(0, |i| (i + 1) % frames.len())
+            let (before, after) = children.split_at(at.map_or(0, |i| i + 1));
+            after.iter().chain(before).find_map(|&i| self.frame_id(i))
         };
-        let target = frames[index].clone();
-        self.select(Some(target.clone()));
-        self.expand_to(&target);
+        let Some(target) = target else { return };
+        // A top-level frame has no layer ancestors to unfold.
+        self.select(Some(target.to_owned()));
         self.zoom_to_selection();
     }
 }

@@ -561,7 +561,9 @@ fn layers(t: &Theme, ed: &Editor, keys: &Bindings, page_control: Option<El>) -> 
                             None => el(),
                         },
                     )
-                .virtual_rows_version((&ed.design.id, ed.revision(), ed.rows_gen, ed.version, &ed.selected)),
+                // This versions the keys, not row contents. Changing the
+                // selection repaints visible rows without rekeying every layer.
+                .virtual_rows_version(ed.rows_gen),
             )
             .child(el().w_full().h(2.0).radius(1.0).fill(if top_level { t.selection } else { Color::TRANSPARENT }))
     };
@@ -1056,11 +1058,11 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
         surface.retained(&ed.resize_region, |s: &App, cx| {
             s.editor().map_or_else(el, |e| {
                 let raster_allowed = cx.blur_allowed() && !cx.system_reduced_transparency();
-                canvas(&s.view_theme.get(), e, cx.env().scale, s.zoom_key.is_some(), s.zoom_alt, raster_allowed)
+                canvas(&s.view_theme.get(), e, cx.env().scale, s.zoom_key.is_some(), s.zoom_alt, raster_allowed, cx.window_size())
             })
         })
     } else {
-        surface.child(canvas(t, ed, cx.env().scale, zoom_held, zoom_out, blur_allowed(cx)))
+        surface.child(canvas(t, ed, cx.env().scale, zoom_held, zoom_out, blur_allowed(cx), cx.window_size()))
     };
     let mut center = el().key("canvas-card").grow(1.0).h_full().min_w(0.0).child(surface);
     if !playing {
@@ -2073,7 +2075,7 @@ fn zoom_changed(ed: &Editor, prev_zoom: f32, tx: &mut Tx) {
     }
 }
 
-fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, raster_allowed: bool) -> El {
+fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, raster_allowed: bool, window: (f32, f32)) -> El {
     ed.frame_grids.sync_tiles(ed, scale);
     let (doc, styled, layout) = ed.prototype.as_ref().and_then(|play| play.render.clone())
         .or_else(|| ed.motion_frame.clone()).unwrap_or_else(|| (ed.doc.clone(), ed.styled.clone(), ed.layout.clone()));
@@ -2120,7 +2122,10 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let lifted_root = lifted.and_then(frame_of);
     // Keep selected and lifted subtrees mounted throughout live drags. Prototype and
     // animation previews have their own transforms and may move without another view.
-    let view = if preview { ed.focus_bounds() } else { ed.padded_view() };
+    // The first layout has no measured canvas yet. The whole window is
+    // a conservative bound for this pass. on_layout runs the view again
+    // with the actual viewport and restored or fitted camera.
+    let view = if preview { ed.focus_bounds() } else { ed.padded_view().or_else(|| ed.padded_view_in(window)) };
     // The authoring spatial index uses the committed box indices. Opening a
     // dialog or changing display in Live can splice in boxes before a sibling.
     let mut near = view.filter(|_| ed.prototype.is_none()).and_then(|bounds| ed.frame_candidates(parent, bounds));

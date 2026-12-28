@@ -52,6 +52,8 @@ pub(crate) fn working_mark(app: &App, id: &str, surface: &str, reduced: bool) ->
     let working = app.presence.in_design(id, now).iter().any(|a| dither::working(a, now))
         || app.editor().into_iter().chain(app.background.iter().map(Box::as_ref))
             .any(|ed| ed.design.id == id && ed.recent_tab_activity(now));
+    #[cfg(not(target_arch = "wasm32"))]
+    let working = working || app.inactive.get(id).is_some_and(|tab| tab.active(now));
     working.then(|| dither::dots(&format!("{surface}/{id}"), 11., dither::frame(reduced)))
 }
 
@@ -101,8 +103,19 @@ pub(crate) fn name_field(t: &Theme, edit: &rune::TextEdit) -> El {
 
 #[cfg(not(target_os = "macos"))]
 fn tab_name<'a>(app: &'a App, id: &str) -> Option<&'a str> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(tab) = app.inactive.get(id) { return Some(&tab.design.name); }
     app.editor().into_iter().chain(app.background.iter().map(|ed| ed.as_ref()))
         .find(|ed| ed.design.id == id).map(|ed| ed.design.name.as_str())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn tab(t: &Theme, app: &App, id: &str, reduced: bool) -> El {
+    let active = app.editor().is_some_and(|e| e.design.id == id);
+    let Some(name) = tab_name(app, id) else { return el() };
+    design_tab(t, app, id, name, active, reduced)
+        .transition(rune::Transition::scale(0.94).combined(rune::Transition::opacity()))
+        .transition_motion(mo::ENTER, mo::EXIT)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -110,16 +123,55 @@ fn tab_name<'a>(app: &'a App, id: &str) -> Option<&'a str> {
 /// `new`, when given, closes the row right after the last tab.
 pub fn strip(t: &Theme, app: &App, new: Option<El>, reduced: bool) -> El {
     let mut strip = row().key("tabs").gap(2.0).py(2.0).items_center().animated_changes();
-    for id in &app.tab_order {
-        let active = app.editor().is_some_and(|e| &e.design.id == id);
-        let Some(name) = tab_name(app, id) else { continue };
-        strip = strip.child(design_tab(t, app, id, name, active, reduced)
-            .transition(rune::Transition::scale(0.94).combined(rune::Transition::opacity()))
-            .transition_motion(mo::ENTER, mo::EXIT));
+    if app.tab_order.len() > 32 {
+        // Keep the new-design button at the end of the scrollable content.
+        // Stable tab keys let Rune reveal a distant tab by shortcut even
+        // while it is outside the mounted range.
+        let theme = *t;
+        strip = strip.child(row().key("tabs/columns").h(28.).gap(2.).animated_changes()
+            .virtual_cols(
+                app.tab_order.len(), 180.,
+                |s: &App, i| s.tab_order.get(i).map_or_else(Default::default, |id| format!("tab/{id}").into()),
+                move |s: &App, i| s.tab_order.get(i).map_or_else(el, |id| tab(&theme, s, id, reduced)),
+            ));
+    } else {
+        for id in &app.tab_order {
+            strip = strip.child(tab(t, app, id, reduced));
+        }
     }
     el().key("tabs/scroll").grow(1.0).min_w(0.0)
         .scroll_x().scroll_x_wheel(true).scroll_edge_fade(16.0).scroll_margin(16.0)
         .child(match new { Some(new) => strip.child(new.ml(2.0)), None => strip })
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[test]
+fn a_shortcut_reveals_a_distant_tab_and_its_close_button() {
+    let mut app = App::init_at(":memory:".into(), true);
+    for i in 0..96 {
+        app.create_named(&format!("Design {i}"));
+    }
+    let first = app.tab_order[0].clone();
+    let last = app.tab_order.last().expect("last tab").clone();
+    let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+    rt.frame(0.);
+    rt.settle_all();
+    assert!(rt.find(&format!("tab/{first}")).is_some());
+    assert!(rt.find(&format!("tab/{last}")).is_none());
+    for (n, id) in [(1, &first), (9, &last)] {
+        rt.update(|app, tx| {
+            assert!(app.show_tab(n));
+            reveal_active(app, tx);
+        });
+        rt.frame(1. / 60.);
+        rt.settle_all();
+        assert_eq!(&rt.state.editor().expect("editor").design.id, id);
+        assert!(rt.find(&format!("tab/{id}")).is_some());
+    }
+    rt.click(&format!("tab/close/{last}"));
+    rt.frame(1. / 60.);
+    assert!(!rt.state.tab_order.contains(&last));
+    assert_eq!(rt.state.tab_order.len(), 95);
 }
 
 /// Where a step of `step` tabs from `at` lands among `len` tabs, wrapping at the ends. From the

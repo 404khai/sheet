@@ -6,6 +6,17 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use sheet_db::Db;
+#[cfg(target_os = "macos")]
+use sheet_appkit::FileWatch;
+#[cfg(target_os = "linux")]
+use sheet_db::watch::FileWatch;
+
+pub(crate) fn supported(_db: &Db) -> bool {
+    #[cfg(target_os = "macos")]
+    { Db::editor_session_start().is_some() }
+    #[cfg(target_os = "linux")]
+    { _db.database_path().is_some_and(sheet_db::watch::local) }
+}
 
 const QUIET: u8 = 0;
 const CHANGED: u8 = 1;
@@ -17,12 +28,14 @@ fn wal_path(path: &Path) -> PathBuf {
     wal.into()
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 pub(crate) struct ExistingReaders {
     processes: Vec<(i32, i64)>,
     next_check: f64,
 }
 
+#[cfg(target_os = "macos")]
 impl ExistingReaders {
     pub fn detect(path: &Path) -> Self {
         if !wal_path(path).is_file() || Db::editor_session_start().is_none() {
@@ -54,7 +67,7 @@ pub(crate) struct StoreWatch {
 impl StoreWatch {
     pub fn start(db: &Db, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let path = db.database_path().ok_or_else(|| io::Error::other("No database file."))?.to_owned();
-        let (mut watch, cancel) = sheet_appkit::FileWatch::new(&wal_path(&path))?;
+        let (mut watch, cancel) = FileWatch::new(&wal_path(&path))?;
         let state = Arc::new(AtomicU8::new(CHANGED));
         let signal = state.clone();
         std::thread::Builder::new().name("sheet-store-watch".into()).spawn(move || {
@@ -105,6 +118,7 @@ impl StoreWatch {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn the_compatibility_wake_stops_when_the_reader_identity_changes() {
     let db = Db::in_memory().expect("db");

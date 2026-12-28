@@ -510,24 +510,28 @@ impl Editor {
             .get(id)
             .and_then(Node::parent_id)
             .filter(|p| !self.doc.is_page_node(p));
-        let siblings = match parent.or(self.page.as_deref()) {
-            Some(parent) => self.index.children(parent).to_vec(),
-            None => self.doc.visible_roots(&None),
-        };
+        let container = parent.or(self.page.as_deref());
         let view = self.padded_view();
         // Only direct children can be targets, so nothing inside a moving subtree
         // can catch the selection. A selected layer left in the flow is not a target either.
         let selected: std::collections::HashSet<_> = ids.iter().copied().chain(self.selection().map(String::as_str)).collect();
-        let siblings = siblings
-            .iter()
-            .map(String::as_str)
-            .filter(|other| !selected.contains(other) && self.shows(other))
-            .filter_map(|other| self.displayed_rect(other))
-            .filter(|&[x, y, w, h]| {
-                view.is_none_or(|[left, top, right, bottom]| x <= right && x + w >= left && y <= bottom && y + h >= top)
-            })
-            .filter(|r| r[2] > 0.0 && r[3] > 0.0)
-            .collect();
+        let near_view = |[x, y, w, h]: Rect| {
+            view.is_none_or(|[l, t, r, b]| x <= r && x + w >= l && y <= b && y + h >= t)
+        };
+        let target = |other: &str| {
+            if selected.contains(other) || !self.shows(other) { return None; }
+            let r = self.displayed_rect(other)?;
+            (near_view(r) && r[2] > 0. && r[3] > 0.).then_some(r)
+        };
+        let siblings = if let Some(near) = view.and_then(|v| self.snap_candidates(container, v)) {
+            near.into_iter().filter(|&i| near_view(self.layout.boxes[i].rect))
+                .filter_map(|i| self.styled.nodes[self.layout.boxes[i].styled].node_id())
+                .filter_map(target).collect()
+        } else if let Some(parent) = container {
+            self.index.children(parent).iter().filter_map(|id| target(id)).collect()
+        } else {
+            self.doc.visible_roots(&None).iter().filter_map(|id| target(id)).collect()
+        };
         // The parent contributes alignment lines, never a sibling gap.
         let parent = parent.and_then(|p| self.displayed_rect(p)).filter(|r| r[2] > 0.0 && r[3] > 0.0);
         Snapping { rect, siblings, parent, extra: self.snap_lines(id), ..Default::default() }

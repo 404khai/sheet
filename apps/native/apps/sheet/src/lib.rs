@@ -65,7 +65,7 @@ mod background;
 mod pairing;
 mod shortcuts;
 use shortcuts::Command;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod store_watch;
 #[cfg_attr(target_arch = "wasm32", path = "updates_web.rs")]
 mod updates;
@@ -125,7 +125,7 @@ pub struct App {
     store_poll_at: f64,
     refresh_pending: bool,
     agent_working: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     store_watch: Option<store_watch::StoreWatch>,
     #[cfg(target_os = "macos")]
     existing_readers: store_watch::ExistingReaders,
@@ -142,8 +142,8 @@ pub struct App {
     /// Rebuilds the menu bar in the current language.
     #[cfg(target_os = "macos")]
     pub refresh_menu_bar: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
-    /// Syncs project folders while the app runs.
-    _projects: Option<sheet_db::repository::projects::SyncWorker>,
+    /// With a reliable WAL watch the worker can sleep until a project opens.
+    project_sync: Option<sheet_db::repository::projects::SyncWorker>,
     last_press_haptic: Option<f64>,
     pan_key: Option<rune::PhysicalKeyCode>,
     zoom_key: Option<rune::PhysicalKeyCode>,
@@ -196,6 +196,8 @@ pub struct App {
     pub last_canvas_size: [f32; 2],
     /// Designs open in tabs but not on screen. `tab_order` holds the strip's order.
     pub background: Vec<Box<Editor>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    inactive: std::collections::HashMap<String, editor::inactive::Tab>,
     /// The open tabs' design ids, in the order the strip shows them.
     pub tab_order: Vec<String>,
     /// The ⌘K palette, while it is open.
@@ -288,7 +290,7 @@ impl App {
             Err(e) => home.error = Some(e.clone()),
         }
         let presence = sheet_server::Presence::default();
-        let projects = (!headless && db.is_ok()).then(|| sheet_db::repository::projects::SyncWorker::start(&path)).and_then(|started| {
+        let projects = (!headless && db.is_ok() && !home.projects.is_empty()).then(|| sheet_db::repository::projects::SyncWorker::start(&path)).and_then(|started| {
             started.inspect_err(|e| home.error = Some(format!("Project folders are not syncing ({e}). Reopen Sheet to try again."))).ok()
         });
         #[cfg(target_arch = "wasm32")]
@@ -311,7 +313,7 @@ impl App {
             store_poll_at: 0.0,
             refresh_pending: true,
             agent_working: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             store_watch: None,
             #[cfg(target_os = "macos")]
             existing_readers: startup.existing_readers,
@@ -326,7 +328,7 @@ impl App {
             save_dialog_open: false,
             #[cfg(target_os = "macos")]
             refresh_menu_bar: None,
-            _projects: projects,
+            project_sync: projects,
             last_press_haptic: None,
             pan_key: None,
             zoom_key: None,
@@ -360,6 +362,8 @@ impl App {
             view_theme: std::cell::Cell::new(Theme::dark()),
             last_canvas_size: [0.0, 0.0],
             background: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            inactive: Default::default(),
             tab_order: Vec::new(),
             palette: None,
             onboarding,
@@ -502,6 +506,11 @@ impl App {
         }
         #[cfg(target_arch = "wasm32")]
         if !web::arrived(self, id) { return; }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(error) = self.restore_tab(id) {
+            self.show_error(format!("That design could not be opened ({error}). This one is unchanged."));
+            return;
+        }
         self.with_editor(|e, db| e.save_cameras(db));
         let App { db, background, images, player, last_db_stamp, .. } = self;
         let Ok(db) = db else { return };
@@ -511,7 +520,11 @@ impl App {
                 ed.reactivated();
                 // It missed agents' writes and its shaders while it was behind.
                 ed.observe_agents(&self.presence, sheet_db::now_ms());
-                ed.reload_external(db);
+                // A long-parked tab may no longer be in the shared cache.
+                // Its own snapshot is valid until either field changes.
+                if !db.design_version(id).is_ok_and(|(revision, name)| revision == ed.revision() && name == ed.doc.name) {
+                    ed.reload_external(db);
+                }
                 ed.load_canvas_guides(db);
                 // The player drew another screen meanwhile: hand it this one's plan again.
                 ed.sync_shaders();
@@ -581,6 +594,8 @@ impl App {
                 Screen::Editor(ed) => ed.status = Some(format!("That design could not be opened ({e}). This one is unchanged.")),
             },
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.trim_tabs();
         self.publish_play();
     }
 
@@ -605,6 +620,8 @@ impl App {
             ed.park();
             self.background.push(ed);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.trim_tabs();
         self.publish_play();
     }
 
@@ -656,6 +673,10 @@ impl App {
             let current = match next {
                 Some(n) => {
                     self.open(&n);
+                    if self.editor().is_some_and(|e| e.design.id == id) {
+                        self.tab_order.insert(at, id.to_owned());
+                        return;
+                    }
                     self.background.iter().position(|e| e.design.id == id).map(|k| self.background.remove(k))
                 }
                 None => {
@@ -677,9 +698,11 @@ impl App {
         if self.tab_order.is_empty() && matches!(self.screen, Screen::Home(_)) {
             self.images.release_originals();
         }
-        if let (Some(ed), Ok(db)) = (closed, &self.db)
-            && ed.created_here
-            && ed.design.revision == 0
+        let untouched = closed.is_some_and(|ed| ed.created_here && ed.design.revision == 0);
+        #[cfg(not(target_arch = "wasm32"))]
+        let untouched = self.inactive.remove(id).is_some_and(|tab| tab.created_here && tab.design.revision == 0) || untouched;
+        if let Ok(db) = &self.db
+            && untouched
             // A confirmed delete owns its entire transaction, including for a blank tab.
             && !matches!(&self.screen, Screen::Home(h) if h.confirm_delete.as_ref().is_some_and(|c| c.id == id))
         {
@@ -808,9 +831,9 @@ impl App {
 /// new, renamed and removed designs.
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     use std::time::Duration;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let event = s.store_watch.as_ref().and_then(store_watch::StoreWatch::changed);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let event: Option<bool> = None;
     if event.is_none() && !s.headless && s.db.is_ok() {
         // A gesture can poll once per input frame. Keep one fallback check
@@ -896,6 +919,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     };
     let mut refresh_ok = true;
     if pending_stamp.is_some() {
+        #[cfg(not(target_arch = "wasm32"))]
+        { refresh_ok &= editor::inactive::refresh(&mut s.inactive, db, now, &mut changed); }
         for ed in background.iter_mut() {
             refresh_ok &= ed.refresh_name(db, &mut changed);
             if let Err(error) = ed.refresh_tab_activity(db, now) {
@@ -937,6 +962,12 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             }
             #[cfg(target_os = "macos")]
             s.existing_readers.poll(db, clock, tx);
+            // Readers on Linux expire focus after 30 seconds. Keep one
+            // heartbeat when WAL notifications replace the polling timer.
+            #[cfg(target_os = "linux")]
+            if event.is_some() {
+                tx.wake_at_key(rune::WakeKey::new(2), clock + 10.);
+            }
             // Agent comments and asset uploads can change without a canvas edit.
             if pending_stamp.is_some() {
                 refresh_ok &= e.refresh_name(db, &mut changed);
@@ -993,6 +1024,30 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     if let Some(stamp) = pending_stamp {
+        // A newly linked folder changes the same database stamp as a design
+        // edit. Keep the periodic worker on platforms without a WAL watch.
+        if !LINKED && !s.headless && let Some(path) = db.database_path() {
+            let needed = if event.is_none() { Ok(true) } else { db.projects().map(|p| !p.is_empty()) };
+            match needed {
+                Ok(false) => s.project_sync = None,
+                Ok(true) if s.project_sync.is_none() => {
+                    match sheet_db::repository::projects::SyncWorker::start(path) {
+                        Ok(worker) => s.project_sync = Some(worker),
+                        Err(error) => {
+                            let message = format!("Project folders are not syncing ({error}). Reopen Sheet to try again.");
+                            match screen {
+                                Screen::Home(h) => h.error = Some(message),
+                                Screen::Editor(ed) => ed.status = Some(message),
+                            }
+                            changed = true;
+                            refresh_ok &= !error.is_busy();
+                        }
+                    }
+                }
+                Ok(true) => {}
+                Err(_) => refresh_ok = false,
+            }
+        }
         if refresh_ok && stamp.1 != 0 {
             *last_db_stamp = Some(stamp);
         } else {
@@ -1003,9 +1058,13 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     // Include writes that finished between two display frames. Schedule the
     // next working mark only while a visible tab can show one.
+    #[cfg(not(target_arch = "wasm32"))]
+    s.trim_tabs();
     let dithering = presence.any_matching(&s.tab_order, now, |a| agent_motion::dither::working(a, now))
         || s.editor().is_some_and(|ed| ed.recent_tab_activity(now))
         || s.background.iter().any(|ed| ed.recent_tab_activity(now));
+    #[cfg(not(target_arch = "wasm32"))]
+    let dithering = dithering || s.inactive.values().any(|tab| tab.active(now));
     changed |= std::mem::replace(&mut s.agent_working, dithering) != dithering;
     if dithering && !navigating {
         tx.wake_after(Duration::from_millis(agent_motion::dither::STEP_MS));
@@ -1775,9 +1834,9 @@ pub fn main() {
         let mut state = App::from_startup(opened, rune::is_headless(), images);
         if !state.headless {
             state.updates = updates::Updates::start(state.prefs.automatic_updates, handle.clone());
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
-                if let Ok(db) = &state.db && Db::editor_session_start().is_some() {
+                if let Ok(db) = &state.db && store_watch::supported(db) {
                     let store = handle.clone();
                     match store_watch::StoreWatch::start(db, move || store.wake()) {
                         Ok(watch) => state.store_watch = Some(watch),

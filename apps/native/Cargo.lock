@@ -3734,6 +3734,7 @@ name = "sheet"
 version = "1.7.1"
 dependencies = [
  "embed-resource",
+ "flate2",
  "futures-channel",
  "image",
  "objc2",
