@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { t } from './i18n'
 import { Icon } from './icons'
 import { GitHubMark } from './marks'
-import { githubHandle, minimumCents, readProfile, xHandle, type Profile, type PurchaseStatus, type Sponsor, type SponsorFeed } from './sponsors'
+import { githubHandle, readProfile, xHandle, type Profile, type PurchaseStatus, type Sponsor, type SponsorFeed } from './sponsors'
 import './sponsor.css'
 
 function useSponsors() {
@@ -80,12 +80,12 @@ function Heart() {
 }
 
 export function SponsorButton() {
-  const feed = useSponsors()
   const [dialog, setDialog] = useState(() => location.hash.match(/^#sponsor=([a-f0-9-]{36}|cancelled)$/)?.[1])
+  const feed = useSponsors()
   useEffect(() => {
     if (location.hash.startsWith('#sponsor=')) history.replaceState(null, '', location.pathname + location.search)
   }, [])
-  if (!dialog && !feed?.enabled && !feed?.test) return null
+  if (!dialog && feed && !feed.enabled && !feed.test) return null
   return (
     <>
       <button className="sponsor-button" aria-label={t('Sponsor Sheet')} aria-haspopup="dialog" onClick={() => setDialog('form')}>
@@ -161,14 +161,35 @@ function Receipt({ receipt, close }: { receipt: string; close: () => void }) {
   )
 }
 
+const defaultCents = 1000
+const dollars = (cents: number) => '$' + (cents / 100).toFixed(cents % 100 ? 2 : 0)
+
 function SponsorDialog({ onClose, receipt, feed }: { onClose: () => void; receipt: string; feed?: SponsorFeed }) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const [amount, setAmount] = useState('10')
+  const [quote, setQuote] = useState<{ minimumCents: number; test: boolean }>()
+  const [amount, setAmount] = useState<string>()
   const [custom, setCustom] = useState(false)
   const [person, setPerson] = useState<Profile>({ name: '', github: '', x: '' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const cents = Math.round(Number(amount) * 100)
+  const minimum = quote?.minimumCents ?? defaultCents
+  const presets = [minimum, ...[1000, 2500, 5000, 10000].filter(value => value > minimum)].slice(0, 3)
+  const cents = amount === undefined ? Math.max(minimum, defaultCents) : Math.round(Number(amount) * 100)
+  const enabled = feed?.enabled ?? !!quote
+  const test = feed?.test ?? quote?.test
+  const tooLow = amount !== '' && cents < minimum
+
+  useEffect(() => {
+    if (receipt !== 'form') return
+    const controller = new AbortController()
+    // Opening the form never waits for the live avatar connection. The Worker
+    // also checks the product price again when creating the hosted checkout.
+    fetch('/api/sponsors/pricing', { signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => { if (data) setQuote(current => current ?? data) })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [receipt])
 
   useEffect(() => {
     const element = dialog.current
@@ -181,7 +202,7 @@ function SponsorDialog({ onClose, receipt, feed }: { onClose: () => void; receip
 
   async function checkout(event: FormEvent) {
     event.preventDefault()
-    if (busy || !feed?.enabled) return
+    if (busy || !enabled || tooLow) return
     const profile = readProfile(person)
     if (!profile) return setError(t('Check your display name and handles.'))
     setBusy(true)
@@ -193,6 +214,14 @@ function SponsorDialog({ onClose, receipt, feed }: { onClose: () => void; receip
         body: JSON.stringify({ profile, cents }),
         signal: AbortSignal.timeout(18_000),
       })
+      if (response.status === 422) {
+        const { minimumCents } = await response.json()
+        setCustom(true)
+        setAmount(String(cents / 100))
+        setQuote({ minimumCents, test: !!test })
+        setBusy(false)
+        return
+      }
       if (!response.ok) throw new Error()
       const { url } = await response.json()
       if (dialog.current?.open) location.assign(url)
@@ -220,20 +249,21 @@ function SponsorDialog({ onClose, receipt, feed }: { onClose: () => void; receip
             <fieldset>
               <legend>{t('One-time amount')}</legend>
               <div className="sponsor-amounts">
-                {[5, 10, 25].map(value => (
+                {presets.map(value => (
                   <button
-                    key={value} type="button" aria-pressed={!custom && value === Number(amount)}
-                    onClick={() => { setCustom(false); setAmount(String(value)) }}
-                  >${value}</button>
+                    key={value} type="button" aria-pressed={!custom && value === cents}
+                    onClick={() => { setCustom(false); setAmount(String(value / 100)) }}
+                  >{dollars(value)}</button>
                 ))}
                 <label data-selected={custom}>
                   {custom && '$'}
                   <input aria-label={t('Custom amount in USD')} type="number" inputMode="decimal"
-                    min={minimumCents / 100} max={Number.MAX_SAFE_INTEGER / 100} step="0.01"
+                    min={minimum / 100} max={Number.MAX_SAFE_INTEGER / 100} step="0.01"
                     placeholder={t('Other')} required={custom} value={custom ? amount : ''}
                     onChange={event => { setCustom(true); setAmount(event.target.value) }} />
                 </label>
               </div>
+              {tooLow && <p className="sponsor-note" role="alert">{t('Choose at least {0}.', dollars(minimum))}</p>}
             </fieldset>
             <label>
               {t('Display name')}
@@ -255,11 +285,12 @@ function SponsorDialog({ onClose, receipt, feed }: { onClose: () => void; receip
               </label>
             </div>
             <p className="sponsor-note">{t('Your name, avatar and handles will be public on Sheet.')}</p>
-            <button type="submit" className="button primary" disabled={!feed?.enabled || busy}>
-              {busy ? t('Opening checkout…') : t('Continue to Dodo Payments')} <Icon name="arrow" />
+            <button type="submit" className="button checkout-continue" disabled={!enabled || busy || tooLow}>
+              {busy ? t('Opening checkout…') : t('Continue')}
+              <span aria-hidden="true"><Icon name="arrow" /></span>
             </button>
             {error && <p role="alert">{error}</p>}
-            {feed?.test && <p className="sponsor-note checkout-note">{feed.enabled
+            {(test || feed?.enabled === false) && <p className="sponsor-note checkout-note">{enabled
               ? t('Dodo test mode. No real charges or Pro access.')
               : t('Checkout is unavailable until Dodo Payments is configured.')}</p>}
           </form>}

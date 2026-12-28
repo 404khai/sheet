@@ -5,6 +5,7 @@
   --rim: #f9fcff;
   display: flex;
   align-items: center;
+  min-height: 40px;
   gap: 9px;
   margin: 0 auto 23px;
   padding: 6px 15px 6px 7px;
@@ -16,7 +17,7 @@
   transition: background-color 200ms ease, box-shadow 200ms ease, transform 180ms var(--ease-out);
 }
 
-.sponsor-button:not(:has(.sponsor-faces)) { padding: 9px 13px 9px 15px; }
+.sponsor-button:not(:has(.sponsor-faces)) { padding-inline: 15px 13px; }
 .sponsor-button .glyph { font-size: .85em; opacity: .62; transition: transform 230ms var(--ease-out); }
 .sponsor-button:hover .glyph { transform: translateX(2px); }
 
@@ -70,6 +71,7 @@
 }
 .sponsor-heart {
   width: 1.26em;
+  aspect-ratio: 320 / 278;
   position: relative;
   display: inline-block;
   transform: rotate(9deg);
@@ -184,6 +186,31 @@
 .sponsor-socials input { padding-left: 36px; }
 .sponsor-dialog .button { margin-top: 22px; width: 100%; min-height: 46px; font-size: 1rem; }
 .sponsor-dialog .button:disabled { opacity: .65; }
+.sponsor-dialog .checkout-continue {
+  --cap-face: linear-gradient(#ffffff59, #ffffff0f 19%, transparent 42%, #003fb72b),
+    linear-gradient(#235dff, #005af4);
+  --cap-edge: inset 0 1.5px 1px #ffffffa6, inset 0 0 0 1px #ffffff38,
+    inset 0 -1px 1px #00249147, 0 0 0 1px #013dab66, 0 4px 10px -3px #085dff55;
+  justify-content: space-between;
+  padding: 7px 8px 7px 16px;
+  border-radius: 14px;
+  background-color: #0757f8;
+  color: white;
+  font-weight: 650;
+  text-shadow: 0 1px 1px #0030804d;
+}
+.checkout-continue > span {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  background: #ffffff21;
+  border-radius: 9px;
+  transition: background-color 160ms ease;
+}
+.checkout-continue .glyph { font-size: 1.125rem; transition: transform 200ms var(--ease-out); }
+.checkout-continue:enabled:hover > span { background: #ffffff36; }
+.checkout-continue:enabled:hover .glyph { transform: translateX(2px); }
 .sponsor-thanks { text-align: center; }
 .sponsor-thanks .sponsor-heart { width: 56px; margin: 10px auto 16px; animation: stick 500ms; }
 .sponsor-thanks .sponsor-heart svg { animation: click-lines 820ms 120ms var(--ease-out); }

@@ -32,24 +32,41 @@ function dodo(env: Env) {
   })
 }
 
+// A fixed-price product ignores the cart amount. Only offer variable one-time USD prices.
+async function productMinimum(client: DodoPayments, productId: string) {
+  const { price } = await client.products.retrieve(productId)
+  if (price.type !== 'one_time_price' || !price.pay_what_you_want || price.currency !== 'USD'
+    || !Number.isSafeInteger(price.price) || price.discount_bps || price.discount || price.purchasing_power_parity) {
+    console.error('Use a USD one-time Pay What You Want product without discounts for Sheet.')
+    return null
+  }
+  return Math.max(minimumCents, price.price)
+}
+
+async function pricing(env: Env) {
+  const productId = env.DODO_SPONSOR_PRODUCT_ID
+  if (!productId || !configured(env)) return reply(503)
+  const minimum = await productMinimum(dodo(env), productId)
+  if (minimum === null) return reply(503)
+  // Reopening the dialog can reuse the quote. Checkout always checks the latest price.
+  return Response.json({ minimumCents: minimum, test: !live(env) }, {
+    headers: { 'Cache-Control': 'private, max-age=60' },
+  })
+}
+
 async function checkout(request: Request, env: Env, store: DurableObjectStub<Sponsors>) {
   if (request.headers.get('Content-Type')?.split(';')[0] !== 'application/json') return reply(415)
   if (!request.headers.has('Content-Length') || Number(request.headers.get('Content-Length')) > 1024) return reply(413)
   const order = await request.json<{ profile: unknown; cents: number }>().catch(() => null)
   const profile = readProfile(order?.profile)
-  if (!profile || !order || !Number.isSafeInteger(order.cents) || order.cents < minimumCents) return reply(400)
+  if (!profile || !order || !Number.isSafeInteger(order.cents) || order.cents <= 0) return reply(400)
 
   const productId = env.DODO_SPONSOR_PRODUCT_ID
   if (!productId || !configured(env)) return reply(503)
   const client = dodo(env)
-  // Dodo silently ignores an amount on fixed-price products. Never send a buyer
-  // to a checkout for a different price or a recurring plan.
-  const { price } = await client.products.retrieve(productId)
-  if (price.type !== 'one_time_price' || !price.pay_what_you_want || price.currency !== 'USD'
-    || price.price > minimumCents || price.discount_bps || price.discount || price.purchasing_power_parity) {
-    console.error('Use a USD one-time Pay What You Want product with a $5 minimum and no discounts.')
-    return reply(503)
-  }
+  const minimum = await productMinimum(client, productId)
+  if (minimum === null) return reply(503)
+  if (order.cents < minimum) return reply(422, { minimumCents: minimum })
 
   const ref = crypto.randomUUID()
   const origin = new URL(request.url).origin
@@ -118,10 +135,11 @@ export default {
 
       if ((source && source !== origin) || (post && !source)) return reply(403)
       if (get && pathname === '/api/sponsors') return await store.fetch(request)
-      if (post && pathname === '/api/sponsors/checkout') {
-        const key = request.headers.get('CF-Connecting-IP') ?? 'local'
+      const quote = get && pathname === '/api/sponsors/pricing'
+      if (quote || (post && pathname === '/api/sponsors/checkout')) {
+        const key = (quote ? 'pricing:' : 'checkout:') + (request.headers.get('CF-Connecting-IP') ?? 'local')
         if (!(await env.CHECKOUT_LIMIT.limit({ key })).success) return reply(429)
-        return await checkout(request, env, store)
+        return quote ? await pricing(env) : await checkout(request, env, store)
       }
       const status = pathname.match(/^\/api\/sponsors\/status\/([a-f0-9-]{36})$/)
       if (get && status) return reply(200, { status: await store.status(status[1]) })

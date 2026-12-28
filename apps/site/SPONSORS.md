@@ -4,7 +4,7 @@ The hero opens a one-time Dodo Payments checkout for Murmur Pro. The proceeds fu
 
 ## Connect Dodo Payments
 
-Use a separate product for Sheet so the existing Murmur checkout stays unchanged. In each Dodo environment, set up a **one-time USD product** with [Pay What You Want](https://docs.dodopayments.com/developer-resources/dynamic-pricing-checkout) enabled, a **$5 minimum**, and no discounts or purchasing power parity. Describe the lifetime Murmur Pro access and its manual delivery by email. Confirm the offer and selling domain with Dodo under its [merchant policy](https://docs.dodopayments.com/miscellaneous/merchant-acceptance) before accepting real payments.
+Use a separate product for Sheet so the existing Murmur checkout stays unchanged. In each Dodo environment, set up a **one-time USD product** with [Pay What You Want](https://docs.dodopayments.com/developer-resources/dynamic-pricing-checkout) enabled and no discounts or purchasing power parity. The form reads the product minimum when opened and enforces a floor of $5. A $10 product minimum gives $10, $25 and $50 presets plus a custom amount. Describe the lifetime Murmur Pro access and its manual delivery by email. Confirm the offer and selling domain with Dodo under its [merchant policy](https://docs.dodopayments.com/miscellaneous/merchant-acceptance) before accepting real payments.
 
 Create a [webhook](https://docs.dodopayments.com/api-reference/webhooks/create-webhook) in the matching Dodo environment. Subscribe to these events.
 

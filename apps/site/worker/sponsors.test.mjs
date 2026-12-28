@@ -79,7 +79,7 @@ test('checkout validates the profile and amount and fails closed on misconfigura
   const { get, checkout, state } = setup(t)
   assert.equal((await get('/mock')).status, 404)
   assert.equal((await checkout({}, 'https://other.invalid')).status, 403)
-  for (const invalid of [{ cents: 499 }, { cents: 500.5 }, { profile: { name: ' ' } },
+  for (const invalid of [{ cents: 0 }, { cents: 500.5 }, { profile: { name: ' ' } },
     { profile: { ...profile, github: 'bad--handle' } }, { profile: { ...profile, x: 'x.io/path' } }]) {
     assert.equal((await checkout(invalid)).status, 400)
   }
@@ -89,6 +89,33 @@ test('checkout validates the profile and amount and fails closed on misconfigura
   const unconfigured = setup(t, { DODO_PAYMENTS_WEBHOOK_KEY: '' })
   assert.equal((await unconfigured.feed()).enabled, false)
   assert.equal((await unconfigured.checkout()).status, 503)
+})
+
+test('a $10 Dodo minimum allows $10 and higher orders and rejects only smaller amounts', async t => {
+  const { get, checkout, state } = setup(t)
+  state.price.price = 1000
+  assert.deepEqual(await (await get('/pricing')).json(), { minimumCents: 1000, test: true })
+  const low = await checkout({ cents: 999 })
+  assert.equal(low.status, 422)
+  assert.deepEqual(await low.json(), { minimumCents: 1000 })
+  assert.equal(state.cart, undefined)
+  assert.equal((await checkout({ cents: 1000 })).status, 200)
+  assert.equal(state.cart.product_cart[0].amount, 1000)
+  const second = setup(t)
+  second.state.price.price = 1000
+  assert.equal((await second.checkout({ cents: 2500 })).status, 200)
+  assert.equal(second.state.cart.product_cart[0].amount, 2500)
+})
+
+test('checkout rechecks a changed price and never increases the selected amount', async t => {
+  const { get, checkout, state } = setup(t)
+  state.price.price = 100
+  assert.equal((await (await get('/pricing')).json()).minimumCents, 500)
+  state.price.price = 1250
+  const response = await checkout({ cents: 1000 })
+  assert.equal(response.status, 422)
+  assert.deepEqual(await response.json(), { minimumCents: 1250 })
+  assert.equal(state.cart, undefined)
 })
 
 test('verified payments alone publish, duplicate and reordered events cannot restore a refund', { timeout: 15000 }, async t => {
