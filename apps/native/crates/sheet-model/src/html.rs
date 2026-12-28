@@ -1077,13 +1077,18 @@ impl Builder<'_> {
                 let first = self.nodes.len();
                 let first_later = self.later.len();
                 let namespace = if svg { Namespace::Svg } else { Namespace::Html };
-                let pre = !svg && tag_name == "pre";
+                let pre_tag = !svg && tag_name == "pre";
+                let white_space_pre = !svg && styles.get("white-space").is_some_and(|v| {
+                    let v = v.split("!important").next().unwrap_or(v).trim();
+                    matches!(v.to_ascii_lowercase().as_str(), "pre" | "pre-wrap" | "break-spaces")
+                });
+                let pre = pre_tag || white_space_pre;
                 self.nodes.push(Node::Element(ElementNode { id: id.clone(), parent_id: parent, order, namespace, tag: tag_name, attributes, styles }));
                 let mut n = 0.0;
                 for (i, child) in children.iter().enumerate() {
                     n += 1.0;
                     let verbatim = if pre {
-                        Verbatim { inside: true, leading: i == 0 }
+                        Verbatim { inside: true, leading: pre_tag && i == 0 }
                     } else {
                         Verbatim { inside: verbatim.inside, leading: false }
                     };
