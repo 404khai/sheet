@@ -211,11 +211,40 @@ pub(crate) fn decorations(run: &TextRun, w: f32, tint: Option<Color>) -> Vec<Tex
             }
         }
     };
-    add(0..run.text.len(), run.underline, run.line_through, run.detail.as_ref(), run.base.color);
+    // A paragraph decoration crosses style changes, but stops wherever the ink is hidden.
+    for range in visible_ranges(run) {
+        add(range, run.underline, run.line_through, run.detail.as_ref(), run.base.color);
+    }
     for s in &run.spans {
-        add(s.start..s.end, s.underline.is_some(), s.line_through, s.detail.as_ref().or(run.detail.as_ref()), s.underline.or(s.color).unwrap_or(run.base.color));
+        if span_visible(run, s) {
+            add(s.start..s.end, s.underline.is_some(), s.line_through, s.detail.as_ref().or(run.detail.as_ref()), s.underline.or(s.color).unwrap_or(run.base.color));
+        }
     }
     out
+}
+
+/// Whether text styled by `span` paints, inheriting the paragraph's visibility.
+pub(crate) fn span_visible(run: &TextRun, span: &sheet_layout::TextSpan) -> bool {
+    span.visible.unwrap_or(run.base.visible)
+}
+
+/// Contiguous visible byte ranges. Layout emits disjoint spans in order, and only records
+/// visibility when it differs from the paragraph's. Ink color (even transparent) is independent.
+pub(crate) fn visible_ranges(run: &TextRun) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut at = 0;
+    for s in run.spans.iter().filter(|s| s.visible.is_some()) {
+        if run.base.visible {
+            if at < s.start { ranges.push(at..s.start); }
+        } else if let Some(last) = ranges.last_mut().filter(|last| last.end == s.start) {
+            last.end = s.end;
+        } else {
+            ranges.push(s.start..s.end);
+        }
+        at = s.end;
+    }
+    if run.base.visible && at < run.text.len() { ranges.push(at..run.text.len()); }
+    ranges
 }
 
 /// How far vertical text stands from the right edge of its `w`×`h` box.
@@ -240,17 +269,41 @@ pub fn spans(run: &TextRun) -> Vec<Span> {
                 || s.color.is_some()
                 || s.italic
                 || s.underline.is_some()
+                || s.visible.is_some()
         })
         .map(|s| {
+            let shown = span_visible(run, s);
+            let inherited = !run.base.visible && run.underline;
             let mut out = Span::new(s.start, s.end);
             out.size = s.size;
             out.weight = s.weight;
-            out.color = s.color.map(color);
+            out.color = if !shown {
+                Some(color(Rgba::TRANSPARENT))
+            } else if !run.base.visible {
+                Some(color(s.color.unwrap_or(run.base.color)))
+            } else {
+                s.color.map(color)
+            };
             out.italic = s.italic;
-            out.underline = s.underline.map(color);
+            if shown {
+                out.underline = s.underline.or_else(|| inherited.then_some(run.base.color)).map(color);
+            }
             out
         })
         .collect()
+}
+
+/// Raster and vector drawing use the same fallback when Rune can draw plain underlines.
+pub(crate) fn marked_spans(run: &TextRun, lines: &[TextDecoration]) -> Vec<Span> {
+    let mut marked = spans(run);
+    if !lines.is_empty() {
+        // The explicit decorations draw every line.
+        marked.iter_mut().for_each(|span| span.underline = None);
+    } else if run.underline && run.base.visible {
+        let ink = color(run.base.color);
+        marked.extend(visible_ranges(run).into_iter().map(|r| Span::new(r.start, r.end).underline(ink)));
+    }
+    marked
 }
 
 pub(crate) fn span_styles(run: &TextRun) -> Vec<SpanStyle> {
@@ -309,6 +362,8 @@ fn box_runs(run: &TextRun) -> Cow<'_, [InlineBox]> {
         b.end = *end;
         b.pad_left = Length::px(leading);
         b.pad_right = Length::px(*trailing);
+        // A hidden inner box still contributes padding. Its background must not obscure the
+        // nearest visible owner's, and its own border keeps the inner box's visibility.
         b.background = active.iter().rev().find_map(|b| b.background);
         // All rings in an overlapping run use their original box and padding.
         b.border = None;
@@ -345,7 +400,7 @@ pub fn span_boxes(run: &TextRun, decorations: bool) -> Vec<(std::ops::Range<usiz
             if decorations && let Some(bg) = b.background {
                 sb = sb.bg(color(bg));
             }
-            if decorations && let Some((c, w)) = b.border {
+            if decorations && b.visible && let Some((c, w)) = b.border {
                 sb = sb.border(color(c), w);
             }
             (b.start..b.end, sb)
@@ -485,6 +540,7 @@ pub(crate) fn box_fragments(run: &TextRun, size: [f32; 2]) -> Vec<Fragment<'_>> 
 pub(crate) fn nested_borders(run: &TextRun, width: f32) -> Vec<([f32; 4], [f32; 4], Color, [f32; 4])> {
     if !nests(run) { return Vec::new(); }
     fragments(run, width, |b| b.border.is_some()).into_iter().filter_map(|part| {
+        if !part.inline.visible { return None; }
         let (ink, _) = part.inline.border?;
         Some((part.rect, part.corners.map(|[x, y]| x.min(y)), color(ink), part.border))
     }).collect()
@@ -638,12 +694,7 @@ pub(crate) fn rules(run: &TextRun, length: f32, origin: [f32; 2], scale: f32) ->
         start: range.start as u32, end: range.end as u32, style,
     }).collect();
     let styled = decorations(run, length, None);
-    let mut marked = spans(run);
-    if run.underline {
-        let mut whole = Span::new(0, run.text.len());
-        whole.underline = Some(color(run.base.color));
-        marked.push(whole);
-    }
+    let marked = marked_spans(run, &styled);
     with_scaled_layout(run, &spans(run), style(run), &boxes, Some(length), alignment(run), scale, |system, layout| {
         let lines = 0..visible_lines(run, layout.len());
         let mut out = Vec::new();
