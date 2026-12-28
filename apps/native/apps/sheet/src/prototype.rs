@@ -412,10 +412,16 @@ impl Prototype {
     /// Refresh the authored cascade and layout after input or a saved design update.
     fn refresh(&mut self, ed: &Editor, clock: f64) {
         let base = self.set_stage(ed);
-        let doc = self.runtime_doc(ed, &base, &self.current);
-        let state = self.state();
+        let mut doc = self.runtime_doc(ed, &base, &self.current);
         let viewport = self.viewport(ed);
-        let (styled, layout) = sheet_render::lay_out_live_in(&doc, &ed.page, viewport, &ed.images, state);
+        let (mut styled, mut layout) = sheet_render::lay_out_live_in(&doc, &ed.page, viewport, &ed.images, self.state());
+        // Maximized, no other frame shows.
+        if self.isolated && self.inline && !stage::keeps_place(ed, &styled, &self.current) {
+            let page = self.run_whole(ed);
+            doc = self.runtime_doc(ed, &page, &self.current);
+            (styled, layout) = sheet_render::lay_out_live_in(&doc, &ed.page, viewport, &ed.images, self.state());
+        }
+        let state = self.state();
         let env = sheet_css::Env { viewport };
         let sizes = sheet_render::container_sizes(&styled, &layout);
         let elements = tree_ids(&doc, &self.current);

@@ -1896,3 +1896,19 @@ fn part_of_a_page_keeps_what_the_whole_page_decides() {
     let part = crate::StyledTree::build_part(&doc, &doc.roots, Some(&frames[..1]), crate::Env { viewport: (400., 400.) }, &sheets, &Default::default());
     assert_eq!(part.nodes[1].style.opacity, 1., "another part holds the page's visible frame");
 }
+
+#[test]
+fn input_inside_a_list_reaches_the_page_only_when_the_page_could_match() {
+    let doc = sheet_model::Document::empty("d", "D", 0.);
+    let plan = doc.import_html("<main class='page'></main>", sheet_model::html::Target::Append { parent: None }).expect("html");
+    let doc = doc.apply(&sheet_model::Transaction::new("Page", plan.operations)).expect("apply").document;
+    let page = doc.element(&doc.roots[0]);
+    for (selector, reaches) in [
+        (".button:hover", false), (".button:is(:hover)", false), (".button:not(:is(:hover))", false),
+        (".page:is(:hover) p", true), (":is(:hover) p", true), (".button:is(:hover p)", true), (".button:is(.page:hover p)", true),
+        (".button:is(.card:hover p)", false),
+    ] {
+        let list = crate::selector::parse_list(selector).expect(selector);
+        assert_eq!(list[0].input_reaches_page(page), reaches, "{selector}");
+    }
+}

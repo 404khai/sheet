@@ -42,6 +42,8 @@ pub struct Thumb {
     stale: bool,
     /// The last drawing failed. It is tried again the next time the list is read.
     failed: bool,
+    /// The library's asset stamp when it was drawn, if known.
+    stamp: Option<i64>,
     /// `None` for a file that could not be read or drawn.
     pub preview: Option<Rc<Preview>>,
 }
@@ -99,11 +101,13 @@ pub struct Home {
     preview_range: std::ops::Range<usize>,
     grid_version: u64,
     loader: previews::Loader,
+    /// The asset stamp thumbnails were last checked against.
+    asset_stamp: Option<i64>,
 }
 
 impl Home {
     pub fn new(images: sheet_render::Images, player: sheet_shaders::Player, thumbs: Option<PathBuf>) -> Home {
-        Home { designs: Vec::new(), projects: Vec::new(), branch: None, branch_checked: None, by_name: false, list_view: false, previews: HashMap::new(), error: None, images, player, hovered: None, confirm_delete: None, thumbs, by_name_order: Default::default(), preview_range: 0..0, grid_version: 0, loader: Default::default() }
+        Home { designs: Vec::new(), projects: Vec::new(), branch: None, branch_checked: None, by_name: false, list_view: false, previews: HashMap::new(), error: None, images, player, hovered: None, confirm_delete: None, thumbs, by_name_order: Default::default(), preview_range: 0..0, grid_version: 0, loader: Default::default(), asset_stamp: None }
     }
 
     fn design_at(&self, i: usize) -> Option<&DesignHead> {
@@ -183,6 +187,17 @@ impl Home {
             self.previews.retain(|id, _| revisions.contains_key(id));
         }
         for thumb in self.previews.values_mut().filter(|t| t.failed) { thumb.stale = true; }
+        self.follow_assets(db);
+    }
+
+    /// Draws thumbnails again when an asset changed, which moves no design's revision. The
+    /// worker passes over designs that show none.
+    pub fn follow_assets(&mut self, db: &sheet_db::Db) -> bool {
+        let now = db.asset_stamp().ok();
+        if now.is_none() || now == self.asset_stamp { return false; }
+        self.asset_stamp = now;
+        for thumb in self.previews.values_mut().filter(|t| t.stamp.is_some() && t.stamp != now) { thumb.stale = true; }
+        true
     }
 
     /// Drop the preview only after the confirmed deletion commits.
@@ -1037,7 +1052,30 @@ mod tests {
         let (dir, _db, ids) = kept_library(3);
         let (path, thumbs) = (dir.path().join("sheet.db"), dir.path().join("thumbnails"));
         assert_eq!(first_screen_within(&path, &thumbs, Duration::from_secs(10)).len(), ids.len());
-        assert!(first_screen_within(&path, &thumbs, Duration::ZERO).is_empty());
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        let late = previews::within(Duration::from_millis(20), move || { let _ = stalled.recv(); vec![1] });
+        assert!(late.is_empty());
+        drop(release);
+    }
+
+    #[test]
+    fn a_replaced_asset_draws_an_unchanged_design_again() {
+        let (dir, db, ids) = kept_library(2);
+        let dot = |c: u8| sheet_render::capture::encode_png(&rune::Pixels::from_rgba(1, 1, vec![c, c, c, 255])).expect("png");
+        let asset = db.create_asset(None, "dot.png", "image/png", &dot(1)).expect("asset");
+        let doc = db.get(&ids[0]).expect("record").document;
+        let html = format!("<img src='/api/asset/{asset}' style='width:40px;height:40px'>");
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("html");
+        let doc = doc.apply(&sheet_model::Transaction::new("Dot", plan.operations)).expect("apply").document;
+        db.save(&ids[0], &doc, 0).expect("save");
+        let (mut home, _) = live_home(&db, dir.path());
+        home.loader = Default::default();
+        while home.previews_pending() { home.build_previews(&db, Duration::MAX); }
+        db.create_asset(None, "other.png", "image/png", &dot(2)).expect("asset");
+        assert!(home.follow_assets(&db) && home.previews_pending());
+        assert!(matches!(home.previews[&ids[0]].preview.as_deref(), Some(Preview::Image(_))), "the old picture stays up");
+        while home.previews_pending() { home.build_previews(&db, Duration::MAX); }
+        assert!(!home.follow_assets(&db) && !home.previews_pending());
     }
 
     #[test]

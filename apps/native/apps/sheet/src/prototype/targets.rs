@@ -103,7 +103,7 @@ impl Editor {
         value
     }
 
-    /// A frame in a phone or tablet casing, or one of a phone's shape. These are
+    /// A frame in a phone or tablet casing, or one of their shape. These are
     /// app screens, so Live is offered before anything in them responds.
     fn is_mobile_screen(&self, frame: &str) -> bool {
         use sheet_model::frames::{DeviceFrame, DeviceKind::*};
@@ -115,7 +115,10 @@ impl Editor {
             return !matches!(device.kind, Watch | Ultra | MacBookAir | MacBookPro | IMac | StudioDisplay | Monitor);
         }
         let [_, _, w, h] = b.rect;
+        // A phone's content can run past its screen. Without a limit, any tall section
+        // of a tablet's width would count.
         (300. ..=500.).contains(&w) && h >= w * 1.5
+            || Device::of(w, h) == Some(Device::Tablet) && (1.2..=1.7).contains(&(h / w))
     }
 
     fn committed(&self) -> (&Document, &StyledTree, &Layout) {

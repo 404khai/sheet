@@ -127,11 +127,18 @@ impl Selector {
     /// `page`, or the document's scope. Only `:hover`, `:active` and `:focus-within`
     /// match the ancestors of what is pointed at or focused.
     pub(crate) fn input_reaches_page(&self, page: Option<&sheet_model::ElementNode>) -> bool {
-        self.parts.iter().any(|(compound, _)| {
+        self.input_reaches(page, true)
+    }
+
+    /// `subject`: whether what surrounds this selector lets its subject be the page.
+    /// `.button:is(:hover)` does not, while the ancestors in `.button:is(:hover p)` are free.
+    fn input_reaches(&self, page: Option<&sheet_model::ElementNode>, subject: bool) -> bool {
+        self.parts.iter().enumerate().any(|(i, (compound, _))| {
             let bare = compound.tag.as_deref().is_none_or(|tag| tag == "*")
                 && compound.id.is_none() && compound.classes.is_empty() && compound.attrs.is_empty();
-            compound.takes_path_input() && (bare || page.is_some_and(|page| compound.could_match(page)))
-                || compound.lists().any(|list| list.iter().any(|s| s.input_reaches_page(page)))
+            let could = (i > 0 || subject) && (bare || page.is_some_and(|page| compound.could_match(page)));
+            could && compound.takes_path_input()
+                || compound.lists().any(|list| list.iter().any(|s| s.input_reaches(page, could)))
         })
     }
 }

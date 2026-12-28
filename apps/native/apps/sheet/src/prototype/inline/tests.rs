@@ -675,3 +675,63 @@ fn a_still_phone_screen_offers_live_but_opens_in_design() {
     rt.frame(0.8);
     assert!(!editor(&rt).live_canvas && editor(&rt).prototype.is_none());
 }
+
+/// Two overlapping frames where a button in the first, `under`, toggles `class` on it.
+fn overlapping(css: &str) -> (Runtime<App>, String, [String; 2]) {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let mut found = None;
+    app.with_editor(|ed, db| {
+        let html = format!("<style>.on{{{css}}}</style>
+            <main style='position:absolute;left:0;top:0;z-index:0;width:400px;height:400px;background:#fff'><button style='width:80px;height:40px'>Go</button></main>
+            <main style='position:absolute;left:200px;top:0;z-index:1;width:400px;height:400px;background:#eee'></main>");
+        let plan = ed.doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("html");
+        ed.transact(db, sheet_model::Transaction::new("Frames", plan.operations));
+        let frames: [String; 2] = ed.doc.visible_roots(&None).try_into().expect("two");
+        let button = ed.index.children(&frames[0])[0].clone();
+        ed.transact(db, sheet_model::Transaction::new("Toggle", vec![sheet_model::Operation::InteractionSet { id: button.clone(), interactions: vec![
+            sheet_model::interactions::Interaction {
+                id: "go".into(),
+                trigger: sheet_model::interactions::Trigger::Click,
+                action: sheet_model::interactions::Action::ToggleClass { target: frames[0].clone(), class: "on".into() },
+            },
+        ] }]));
+        found = Some((button, frames));
+    });
+    let (button, frames) = found.expect("frames");
+    let mut rt = Runtime::new(app, crate::view, (1540., 960.), rune::Env::default());
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    rt.settle_all();
+    if !editor(&rt).live_canvas { rt.click("canvas/mode/live"); rt.frame(0.4); }
+    rt.settle_all();
+    (rt, button, frames)
+}
+
+#[test]
+fn a_frame_that_changes_its_place_runs_with_the_page() {
+    let (mut rt, button, frames) = overlapping("z-index:2 !important");
+    assert_eq!(editor(&rt).frame_at([300., 200.]).as_ref(), Some(&frames[1]));
+    click(&mut rt, &button);
+    assert!(session(&rt).whole_page().is_some());
+    assert_eq!(editor(&rt).frame_at([300., 200.]).as_ref(), Some(&frames[0]), "it is in front now");
+    click(&mut rt, &button);
+    assert!(session(&rt).whole_page().is_none(), "back in place, it runs alone");
+    assert_eq!(editor(&rt).frame_at([300., 200.]).as_ref(), Some(&frames[1]));
+
+    let (mut rt, button, _) = overlapping("position:static !important");
+    click(&mut rt, &button);
+    assert!(session(&rt).whole_page().is_some());
+
+    let (mut rt, button, _) = overlapping("background:#f00 !important");
+    click(&mut rt, &button);
+    assert!(session(&rt).whole_page().is_none());
+}
+
+#[test]
+fn a_still_tablet_screen_offers_live_but_opens_in_design() {
+    for (size, offered) in [((744., 1133.), true), ((1024., 1366.), true), ((800., 3000.), false), ((1440., 900.), false)] {
+        let (rt, _) = control_scene("<div style='height:140px'>Still</div>", size);
+        assert_eq!((editor(&rt).has_playable_frames(), editor(&rt).opens_live()), (offered, false), "{size:?}");
+    }
+}

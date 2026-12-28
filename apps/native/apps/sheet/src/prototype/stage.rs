@@ -118,6 +118,16 @@ fn same(page: (&StyledTree, &Layout, usize), alone: (&StyledTree, &Layout, usize
     true
 }
 
+/// Whether `frame` still stands among the page's other frames as committed: out of
+/// their flow, and as far to the front. `styled` holds it as it is now.
+pub(super) fn keeps_place(ed: &Editor, styled: &StyledTree, frame: &str) -> bool {
+    let style = |tree: &StyledTree| tree.by_id.get(frame).map(|&i| tree.nodes[i].style.clone());
+    let (Some(was), Some(now)) = (style(&ed.styled), style(styled)) else { return true };
+    let parent = ed.page.as_ref().map_or(Some(0), |page| ed.layout.by_node.get(page).copied());
+    let alone = parent.is_some_and(|i| ed.layout.boxes[i].children.len() < 2);
+    alone || was.position == now.position && was.z_index == now.z_index && sheet_render::anchored_root(&now)
+}
+
 impl Prototype {
     /// Whether what the session changed on `frame` itself could matter beside it, or
     /// make what stands beside it matter.
@@ -153,10 +163,7 @@ impl Prototype {
             .filter(|_| !page_touched && !tied && touched.iter().all(|f| self.stage.scope(ed, f).is_some()));
         let was = std::mem::replace(&mut self.isolated, scope.is_some());
         self.repaint |= self.render.is_some() && self.isolated && !was;
-        let Some(scope) = scope else {
-            self.stage.rested.clear();
-            return self.stage.page(ed);
-        };
+        let Some(scope) = scope else { return self.run_whole(ed) };
         self.stage.rested.retain(|frame, _| touched.contains(frame));
         for frame in touched {
             if self.stage.rested.contains_key(&frame) { continue; }
@@ -164,11 +171,19 @@ impl Prototype {
             let doc = self.runtime_doc(ed, &doc, &frame);
             let size = sheet_render::page_box(&doc, &ed.page);
             let (styled, layout) = sheet_render::lay_out_live_in(&doc, &ed.page, size, &ed.images, Default::default());
+            if !keeps_place(ed, &styled, &frame) { return self.run_whole(ed); }
             let mut rest = (Arc::new(doc), Arc::new(styled), Arc::new(layout));
             scroll_boxes(&mut rest, &self.scroll);
             self.stage.rested.insert(frame, (crate::editor::next_frame_gen(), rest));
         }
         scope
+    }
+
+    /// Runs the whole page, for a frame that cannot stand alone.
+    pub(super) fn run_whole(&mut self, ed: &Editor) -> Arc<Document> {
+        self.isolated = false;
+        self.stage.rested.clear();
+        self.stage.page(ed)
     }
 
     /// The live version of `frame`, when it differs from the committed page.

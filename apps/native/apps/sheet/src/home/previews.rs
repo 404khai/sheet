@@ -48,6 +48,8 @@ pub(crate) struct Finished {
     revision: i64,
     awaiting: Option<(u64, Images)>,
     stale: bool,
+    /// The library's asset stamp when it was drawn, if known.
+    stamp: Option<i64>,
     preview: Option<Preview>,
 }
 
@@ -68,7 +70,7 @@ fn read_kept(db: &Db, dir: &Path, jobs: Vec<Job>) -> (Vec<Finished>, Vec<Job>) {
             job.shown = true;
             let mut preview = Some(preview);
             share_cover(&mut previous, &mut preview);
-            finished.push(Finished { id: job.id.clone(), revision: job.revision, awaiting: None, stale: !current, preview });
+            finished.push(Finished { id: job.id.clone(), revision: job.revision, awaiting: None, stale: !current, stamp: Some(stamp), preview });
         }
         if !current { left.push(job); }
     }
@@ -87,13 +89,18 @@ pub(crate) fn first_screen(db: &Db, dir: &Path) -> Vec<Finished> {
 /// `first_screen`, given up after `wait`: a slow disk must not hold the window back, and
 /// the grid's own batch reads whatever is missing.
 pub(crate) fn first_screen_within(path: &Path, dir: &Path, wait: Duration) -> Vec<Finished> {
-    let (send, kept) = mpsc::sync_channel(1);
     let (path, dir) = (path.to_owned(), dir.to_owned());
+    within(wait, move || Db::open_worker(&path).map(|db| first_screen(&db, &dir)).unwrap_or_default())
+}
+
+/// What `read` returns on a thread of its own, or nothing when it takes longer than `wait`.
+pub(super) fn within<T: Default + Send + 'static>(wait: Duration, read: impl FnOnce() -> T + Send + 'static) -> T {
+    let (send, kept) = mpsc::sync_channel(1);
     let reader = std::thread::Builder::new().name("sheet-first-thumbnails".into()).spawn(move || {
         sheet_render::workers::interactive_thread();
-        if let Ok(db) = Db::open_worker(&path) { let _ = send.send(first_screen(&db, &dir)); }
+        let _ = send.send(read());
     });
-    if reader.is_err() { return Vec::new(); }
+    if reader.is_err() { return T::default(); }
     kept.recv_timeout(wait).unwrap_or_default()
 }
 
@@ -123,7 +130,8 @@ impl Job {
             resume,
             ..
         } = self;
-        let kept = dir.and_then(|dir| db.asset_stamp().ok().map(|s| (dir, s)));
+        let stamp = db.asset_stamp().ok();
+        let kept = dir.zip(stamp);
         if resume.is_none()
             && let Some(preview) = kept.and_then(|(dir, stamp)| {
                 let path = thumb_path(dir, &id, revision, stamp)?;
@@ -143,6 +151,7 @@ impl Job {
                 revision,
                 awaiting: None,
                 stale: false,
+                stamp,
                 preview: Some(preview),
             };
         }
@@ -194,6 +203,7 @@ impl Job {
             revision,
             awaiting: awaiting.then(|| (generation, remote.clone())),
             stale: false,
+            stamp,
             preview,
         }
     }
@@ -279,7 +289,7 @@ impl Home {
 
     #[cfg(target_arch = "wasm32")]
     pub fn supply(&mut self, id: String, revision: i64, preview: Option<Preview>) {
-        self.install(Finished { id, revision, awaiting: None, stale: false, preview });
+        self.install(Finished { id, revision, awaiting: None, stale: false, stamp: None, preview });
         self.redraw_rows();
     }
 
@@ -361,7 +371,9 @@ impl Home {
             Thumb {
                 revision: thumb.revision,
                 awaiting: thumb.awaiting,
-                stale: thumb.stale,
+                // Drawn while assets were changing.
+                stale: thumb.stale || thumb.stamp.zip(self.asset_stamp).is_some_and(|(drawn, now)| drawn < now),
+                stamp: thumb.stamp,
                 failed,
                 preview,
             },
@@ -370,7 +382,7 @@ impl Home {
 
     #[cfg(test)]
     pub(super) fn show_failed(&mut self, id: &str, revision: i64) {
-        self.install(Finished { id: id.to_owned(), revision, awaiting: None, stale: false, preview: None });
+        self.install(Finished { id: id.to_owned(), revision, awaiting: None, stale: false, stamp: None, preview: None });
     }
 
     fn receive_previews(&mut self) -> bool {
