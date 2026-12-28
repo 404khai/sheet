@@ -719,6 +719,15 @@ fn a_frame_that_changes_its_place_runs_with_the_page() {
     assert!(session(&rt).whole_page().is_none(), "back in place, it runs alone");
     assert_eq!(editor(&rt).frame_at([300., 200.]).as_ref(), Some(&frames[1]));
 
+    let (mut rt, button, frames) = overlapping("animation:raised 2s infinite}@keyframes raised{from,to{z-index:2}");
+    click(&mut rt, &button);
+    rt.frame(0.2);
+    assert!(session(&rt).whole_page().is_some());
+    assert_eq!(editor(&rt).frame_at([300., 200.]).as_ref(), Some(&frames[0]), "its animation raises it");
+    let started: Vec<f64> = session(&rt).animations.values().map(|track| track.start).collect();
+    rt.frame(0.2);
+    assert_eq!(session(&rt).animations.values().map(|track| track.start).collect::<Vec<_>>(), started);
+
     let (mut rt, button, _) = overlapping("position:static !important");
     click(&mut rt, &button);
     assert!(session(&rt).whole_page().is_some());
@@ -734,4 +743,36 @@ fn a_still_tablet_screen_offers_live_but_opens_in_design() {
         let (rt, _) = control_scene("<div style='height:140px'>Still</div>", size);
         assert_eq!((editor(&rt).has_playable_frames(), editor(&rt).opens_live()), (offered, false), "{size:?}");
     }
+}
+
+#[test]
+fn a_scrolled_phone_stays_clipped_while_the_page_runs_whole() {
+    let (mut rt, frames, _) = screens();
+    rt.state.with_editor(|ed, db| {
+        let html = "<div style='height:2000px;flex-shrink:0'>Long</div>";
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: Some(&frames[1]) }).expect("html");
+        ed.transact(db, sheet_model::Transaction::new("Long", plan.operations));
+    });
+    rt.frame(0.016);
+    let checkbox = |rt: &Runtime<App>, frame: &str| editor(rt).index.children(&editor(rt).index.children(frame)[0])[1].clone();
+    let second = checkbox(&rt, &frames[1]);
+    click(&mut rt, &second);
+    rt.state.with_editor(|ed, _| {
+        let mut play = ed.prototype.take().expect("session");
+        play.scroll.insert(frames[1].clone(), [0., 120.]);
+        play.refresh(ed, 1.);
+        ed.prototype = Some(play);
+    });
+    let first = checkbox(&rt, &frames[0]);
+    click(&mut rt, &first);
+    rt.state.with_editor(|ed, _| {
+        let mut play = ed.prototype.take().expect("session");
+        assert!(play.whole_page().is_none());
+        play.placed.insert(frames[0].clone(), vec![("z-index", "9".into())]);
+        play.refresh(ed, 2.);
+        let (_, styled, _) = play.whole_page().expect("it moved in front");
+        assert_eq!(styled.nodes[styled.by_id[&frames[1]]].style.overflow_y, sheet_css::style::Overflow::Scroll);
+        assert_eq!(play.scroll[&frames[1]], [0., 120.]);
+        ed.prototype = Some(play);
+    });
 }

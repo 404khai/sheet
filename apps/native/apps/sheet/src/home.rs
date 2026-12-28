@@ -187,17 +187,18 @@ impl Home {
             self.previews.retain(|id, _| revisions.contains_key(id));
         }
         for thumb in self.previews.values_mut().filter(|t| t.failed) { thumb.stale = true; }
-        self.follow_assets(db);
+        // Checked again with the next change to the library.
+        let _ = self.follow_assets(db);
     }
 
     /// Draws thumbnails again when an asset changed, which moves no design's revision. The
     /// worker passes over designs that show none.
-    pub fn follow_assets(&mut self, db: &sheet_db::Db) -> bool {
-        let now = db.asset_stamp().ok();
-        if now.is_none() || now == self.asset_stamp { return false; }
+    pub fn follow_assets(&mut self, db: &sheet_db::Db) -> Result<bool, sheet_db::DbError> {
+        let now = Some(db.asset_stamp()?);
+        if now == self.asset_stamp { return Ok(false); }
         self.asset_stamp = now;
         for thumb in self.previews.values_mut().filter(|t| t.stamp.is_some() && t.stamp != now) { thumb.stale = true; }
-        true
+        Ok(true)
     }
 
     /// Drop the preview only after the confirmed deletion commits.
@@ -1072,10 +1073,10 @@ mod tests {
         home.loader = Default::default();
         while home.previews_pending() { home.build_previews(&db, Duration::MAX); }
         db.create_asset(None, "other.png", "image/png", &dot(2)).expect("asset");
-        assert!(home.follow_assets(&db) && home.previews_pending());
+        assert!(home.follow_assets(&db).expect("stamp") && home.previews_pending());
         assert!(matches!(home.previews[&ids[0]].preview.as_deref(), Some(Preview::Image(_))), "the old picture stays up");
         while home.previews_pending() { home.build_previews(&db, Duration::MAX); }
-        assert!(!home.follow_assets(&db) && !home.previews_pending());
+        assert!(!home.follow_assets(&db).expect("stamp") && !home.previews_pending());
     }
 
     #[test]

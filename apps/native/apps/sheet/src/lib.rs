@@ -1028,7 +1028,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                         h.replace_designs(db, heads);
                         changed = true;
                     }
-                    h.follow_assets(db);
+                    refresh_ok &= h.follow_assets(db).is_ok();
                 } else {
                     refresh_ok = false;
                 }

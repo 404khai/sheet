@@ -110,12 +110,36 @@ pub fn spawn_background(work: impl FnOnce() + Send + 'static) -> io::Result<()> 
     Ok(())
 }
 
-/// Runs `work` on each of `items` across this thread's cores, keeping their order.
+/// Runs `work` on each of `items` across a few threads, keeping their order. It may wait
+/// for the disk, so the threads are its own: a slow file never takes a core from layout.
 pub fn each<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    match LANE.get().pool() {
-        Ok(pool) if items.len() > 1 => pool.install(|| items.par_iter().map(&work).collect()),
-        _ => items.iter().map(work).collect(),
-    }
+    let lane = LANE.get();
+    let threads = lane.width().min(8).min(items.len());
+    if threads < 2 { return items.iter().map(work).collect(); }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let run = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(item) = items.get(i) else { return done };
+            done.push((i, work(item)));
+        }
+    };
+    let mut done = std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..threads).filter_map(|_| {
+            std::thread::Builder::new().name("sheet-read".into()).spawn_scoped(scope, || { lane.enter(); run() }).ok()
+        }).collect();
+        let mut done = run();
+        for helper in helpers {
+            match helper.join() {
+                Ok(part) => done.extend(part),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, result)| result).collect()
 }
 
 #[cfg(test)]

@@ -338,11 +338,16 @@ impl Prototype {
                 .entry(sheet_model::frames::DEVICE_ATTRIBUTE.into())
                 .or_insert_with(|| device.id.into());
             PreviewDevice::Phone.apply_viewport(root, size);
-        } else if (self.inline || !current) && ed.screen_device(frame) == Some(Device::Phone)
-            && let Some(Node::Element(root)) = live.nodes.get_mut(frame)
-        {
-            // Enable the same phone scrolling without adding a casing or changing its size.
-            root.styles.insert("overflow-y".into(), "scroll !important".into());
+        }
+        // Enable the same phone scrolling without adding a casing or changing its size. When
+        // the page runs whole, phones scrolled earlier are in it too.
+        for id in std::iter::once(frame).chain(self.scroll.keys().map(String::as_str)) {
+            if (self.inline || id != self.current) && frame_for(doc, id).as_deref() == Some(id)
+                && ed.screen_device(id) == Some(Device::Phone)
+                && let Some(Node::Element(root)) = live.nodes.get_mut(id)
+            {
+                root.styles.insert("overflow-y".into(), "scroll !important".into());
+            }
         }
         for (id, attrs) in &self.attrs {
             let Some(Node::Element(node)) = live.nodes.get_mut(id) else {
@@ -585,6 +590,14 @@ impl Prototype {
                 let state = self.state();
                 let (styled, layout) = sheet_render::lay_out_live_in(&next, &ed.page, viewport, &ed.images, state);
                 render = (Arc::new(next), Arc::new(styled), Arc::new(layout));
+            }
+            // The motion can raise the frame over others, or move it into their flow.
+            if changed && self.isolated && self.inline && !stage::keeps_place(ed, &render.1, &self.current) {
+                let page = self.run_whole(ed);
+                let doc = self.runtime_doc(ed, &page, &self.current);
+                let (styled, layout) = sheet_render::lay_out_live_in(&doc, &ed.page, self.viewport(ed), &ed.images, self.state());
+                self.basis = Some((Arc::new(doc), Arc::new(styled), Arc::new(layout)));
+                return self.sample(ed, clock);
             }
             self.transitions.retain(|_, track| track.running(clock));
         }
