@@ -103,11 +103,15 @@ pub struct Home {
     loader: previews::Loader,
     /// The asset stamp thumbnails were last checked against.
     asset_stamp: Option<i64>,
+    /// The last asset check could not read the library.
+    assets_unread: bool,
+    /// How often what failed was tried again, and when it is next.
+    retry: (u32, Option<f64>),
 }
 
 impl Home {
     pub fn new(images: sheet_render::Images, player: sheet_shaders::Player, thumbs: Option<PathBuf>) -> Home {
-        Home { designs: Vec::new(), projects: Vec::new(), branch: None, branch_checked: None, by_name: false, list_view: false, previews: HashMap::new(), error: None, images, player, hovered: None, confirm_delete: None, thumbs, by_name_order: Default::default(), preview_range: 0..0, grid_version: 0, loader: Default::default(), asset_stamp: None }
+        Home { designs: Vec::new(), projects: Vec::new(), branch: None, branch_checked: None, by_name: false, list_view: false, previews: HashMap::new(), error: None, images, player, hovered: None, confirm_delete: None, thumbs, by_name_order: Default::default(), preview_range: 0..0, grid_version: 0, loader: Default::default(), asset_stamp: None, assets_unread: false, retry: (0, None) }
     }
 
     fn design_at(&self, i: usize) -> Option<&DesignHead> {
@@ -187,14 +191,37 @@ impl Home {
             self.previews.retain(|id, _| revisions.contains_key(id));
         }
         for thumb in self.previews.values_mut().filter(|t| t.failed) { thumb.stale = true; }
-        // Checked again with the next change to the library.
+        // `retry_failed` reads it again.
         let _ = self.follow_assets(db);
+    }
+
+    /// Tries again what failed while Home stays open: after 2 s, then less and less often,
+    /// so a design that can never be drawn costs nothing for long. Returns when to call next.
+    pub fn retry_failed(&mut self, db: &sheet_db::Db, clock: f64) -> Option<f64> {
+        const TRIES: u32 = 6;
+        if !self.assets_unread && !self.preview_designs().any(|d| self.previews.get(&d.id).is_some_and(|t| t.failed)) {
+            self.retry = (0, None);
+            return None;
+        }
+        let (tries, due) = &mut self.retry;
+        if *tries >= TRIES { return None; }
+        let at = *due.get_or_insert(clock + 2. * f64::from(1 << *tries));
+        if clock < at { return Some(at); }
+        *tries += 1;
+        let next = clock + 2. * f64::from(1 << *tries);
+        *due = Some(next);
+        for thumb in self.previews.values_mut().filter(|t| t.failed) { thumb.stale = true; }
+        // Still unread, it stays due.
+        let _ = self.follow_assets(db);
+        Some(next)
     }
 
     /// Draws thumbnails again when an asset changed, which moves no design's revision. The
     /// worker passes over designs that show none.
     pub fn follow_assets(&mut self, db: &sheet_db::Db) -> Result<bool, sheet_db::DbError> {
-        let now = Some(db.asset_stamp()?);
+        let read = db.asset_stamp();
+        self.assets_unread = read.is_err();
+        let now = Some(read?);
         if now == self.asset_stamp { return Ok(false); }
         self.asset_stamp = now;
         for thumb in self.previews.values_mut().filter(|t| t.stamp.is_some() && t.stamp != now) { thumb.stale = true; }
@@ -1042,6 +1069,18 @@ mod tests {
             home.refresh(&db);
             assert!(shows_picture(&home) && home.previews_pending());
         }
+        // With Home left open it is tried again too, but not forever.
+        home.show_failed(&ids[0], 0);
+        let (mut clock, mut tries) = (0., 0);
+        while let Some(at) = home.retry_failed(&db, clock) {
+            clock = at;
+            if home.previews_pending() {
+                tries += 1;
+                home.show_failed(&ids[0], 0);
+            }
+        }
+        assert!(tries == 6 && clock < 300., "{tries} tries in {clock} s");
+        home.refresh(&db);
         home.loader = Default::default();
         while home.previews_pending() { home.build_previews(&db, Duration::MAX); }
         home.refresh(&db);

@@ -1033,6 +1033,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                     refresh_ok = false;
                 }
             }
+            if let Some(at) = h.retry_failed(db, clock) { tx.wake_at(at); }
             // A completed thumbnail wakes Rune. Only headless and synchronous
             // fallbacks use the time budget here.
             changed |= h.build_previews(db, std::time::Duration::from_millis(8));
