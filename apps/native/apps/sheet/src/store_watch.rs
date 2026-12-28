@@ -28,25 +28,18 @@ fn wal_path(path: &Path) -> PathBuf {
     wal.into()
 }
 
+/// Older MCP servers drop a selection 30s after its last timestamp. macOS renews
+/// it for the ones already running at launch. Linux always renews it: a server
+/// can start after the window, and one small write every 10s is cheaper than
+/// looking for it.
 #[derive(Default)]
 pub(crate) struct ExistingReaders {
     #[cfg(target_os = "macos")]
     processes: Vec<(i32, i64)>,
-    #[cfg(target_os = "linux")]
-    possible: bool,
     next_check: f64,
 }
 
 impl ExistingReaders {
-    #[cfg(target_os = "linux")]
-    pub fn detect(path: &Path) -> Self {
-        // Check before SQLite opens this window. A pre-existing WAL may
-        // belong to an older MCP server that still expires focus after 30s.
-        // Err on the side of renewing, without enumerating other processes.
-        let possible = wal_path(path).try_exists().unwrap_or(true) || Db::editor_session_start().is_none();
-        Self { possible, next_check: 0. }
-    }
-
     #[cfg(target_os = "macos")]
     pub fn detect(path: &Path) -> Self {
         if !wal_path(path).is_file() || Db::editor_session_start().is_none() {
@@ -60,8 +53,9 @@ impl ExistingReaders {
     }
 
     pub fn poll(&mut self, db: &Db, clock: f64, tx: &mut rune::Tx) {
+        // No other process can open a library that has no file.
         #[cfg(target_os = "linux")]
-        if !self.possible { return; }
+        if db.database_path().is_none() { return; }
         #[cfg(target_os = "macos")]
         if self.processes.is_empty() { return; }
         if clock >= self.next_check {
@@ -78,17 +72,17 @@ impl ExistingReaders {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn an_older_reader_keeps_the_compatibility_wake() {
+fn the_selection_is_renewed_for_readers_started_after_the_window() {
     let dir = tempfile::tempdir().expect("library");
-    let path = dir.path().join("sheet.db");
-    let mut first = ExistingReaders::detect(&path);
-    let db = Db::open(&path).expect("first window");
-    let mut tx = rune::Tx::default();
-    first.poll(&db, 0., &mut tx);
-    assert_eq!(tx.wakes.is_empty(), Db::editor_session_start().is_some());
-    let mut tx = rune::Tx::default();
-    ExistingReaders::detect(&path).poll(&db, 0., &mut tx);
-    assert_eq!(tx.wakes, [Duration::from_secs(10)]);
+    // A new library: nothing else had it open at launch.
+    let mut app = crate::App::init_at(dir.path().join("sheet.db"), true);
+    app.create();
+    let _late = Db::open_worker(app.db.as_ref().expect("db").database_path().expect("path")).expect("late reader");
+    for clock in [0., 10., 20.] {
+        let mut tx = rune::Tx { clock, ..Default::default() };
+        crate::poll(&mut app, clock, &mut tx);
+        assert!(tx.wakes.contains(&Duration::from_secs(10)), "{:?}", tx.wakes);
+    }
 }
 
 pub(crate) struct StoreWatch {

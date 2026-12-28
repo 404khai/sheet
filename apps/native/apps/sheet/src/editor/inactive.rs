@@ -4,10 +4,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
-use sheet_db::{Db, DesignSummary, Listing, repository::projects::DesignFiles};
+use sheet_db::{Db, DesignSummary, repository::projects::DesignFiles};
 use sheet_model::{Document, NodeId, PageId};
 
 use super::Editor;
@@ -80,7 +80,8 @@ pub(crate) struct Tab {
     page: PageId,
     collapsed: HashSet<NodeId>,
     snapshot: Arc<Mutex<Stored>>,
-    restore: Box<dyn FnOnce(&mut Editor)>,
+    /// Takes the unpacked snapshot, before any rename made while it was parked.
+    restore: Box<dyn FnOnce(&mut Editor, Weak<Document>)>,
 }
 
 impl Tab {
@@ -110,6 +111,10 @@ impl Tab {
     }
 
     fn park(ed: Editor) -> Self {
+        // Unpacking allocates a new document. Previews of this one stay valid;
+        // any that were already out of date must not come back.
+        let image_current = ed.export_preview.as_ref().is_some_and(|p| p.shows(&ed.doc));
+        let code_current = ed.export_code_preview.as_ref().is_some_and(|p| p.shows(&ed.doc));
         // A dormant tab rarely has a pending edit. Keep the actual fields
         // (including caret and composition) without reserving the full size
         // of a text editor, picker, or preview for every absent one.
@@ -150,8 +155,14 @@ impl Tab {
             page: ed.page,
             collapsed: ed.collapsed,
             snapshot: Stored::keep(ed.doc, (ed.styled, ed.layout)),
-            restore: Box::new(move |next| {
+            restore: Box::new(move |next, snapshot| {
                 restore_inputs(next);
+                if image_current && let Some(preview) = &mut next.export_preview {
+                    preview.doc = snapshot.clone();
+                }
+                if code_current && let Some(preview) = &mut next.export_code_preview {
+                    preview.rebind(snapshot);
+                }
                 next.undo = ed.undo;
                 next.redo = ed.redo;
                 next.viewport = ed.viewport;
@@ -262,6 +273,7 @@ impl App {
             return Ok(());
         };
         let mut doc = tab.snapshot.lock().unwrap_or_else(|e| e.into_inner()).read()?;
+        let snapshot = Arc::downgrade(&doc);
         if doc.name != tab.design.name {
             Arc::make_mut(&mut doc).name.clone_from(&tab.design.name);
         }
@@ -277,7 +289,7 @@ impl App {
             .images
             .sweep(|| Editor::open_page(tab.design, doc, self.player.clone(), images, tab.collapsed, tab.page));
         ed.parked = true;
-        (tab.restore)(&mut ed);
+        (tab.restore)(&mut ed, snapshot);
         ed.files = tab.files;
         ed.created_here = tab.created_here;
         ed.agent_motion = tab.motion;
@@ -290,19 +302,19 @@ pub(crate) fn refresh(tabs: &mut HashMap<String, Tab>, db: &Db, now: i64, change
     if tabs.is_empty() {
         return true;
     }
-    let Ok(heads) = db.design_heads(Listing::Active) else {
+    let Ok(heads) = db.active_names(tabs.keys().map(String::as_str)) else {
         return false;
     };
     let mut ok = true;
-    for head in heads {
-        let Some(tab) = tabs.get_mut(&head.id) else { continue };
-        if tab.design.name != head.name {
-            tab.design.name = head.name;
+    for (id, name, revision) in heads {
+        let Some(tab) = tabs.get_mut(&id) else { continue };
+        if tab.design.name != name {
+            tab.design.name = name;
             *changed = true;
         }
         ok &= tab
             .motion
-            .note_tab_revision(db, &tab.design, head.revision, now)
+            .note_tab_revision(db, &tab.design, revision, now)
             .is_ok();
     }
     ok

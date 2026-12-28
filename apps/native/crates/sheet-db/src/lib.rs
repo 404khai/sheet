@@ -515,6 +515,17 @@ impl Db {
         rows.collect::<Result<Vec<_>, _>>().map_err(sql("read design heads"))
     }
 
+    /// The id, name and revision of the active designs among `ids`. The work grows
+    /// with the ids asked for, not with the library.
+    pub fn active_names<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Result<Vec<(String, String, i64)>, DbError> {
+        let ids = serde_json::Value::from_iter(ids).to_string();
+        let mut stmt = self.conn.prepare_cached("SELECT d.id, d.name, d.revision FROM json_each(?1) AS wanted
+            CROSS JOIN design AS d INDEXED BY design_head_idx ON d.user_id = ?2 AND d.id = wanted.value
+            WHERE d.archived_at IS NULL").map_err(sql("look up open designs"))?;
+        let rows = stmt.query_map(params![ids, LOCAL_USER], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql("look up open designs"))?;
+        rows.collect::<Result<_, _>>().map_err(sql("read open designs"))
+    }
+
     /// Resolve the name and load the document in one SQLite snapshot. A rename or
     /// archive can change which design matches without advancing its revision.
     pub fn lookup_design(&self, name: &str) -> Result<DesignLookup, DbError> {
@@ -1641,6 +1652,21 @@ mod tests {
         let cameras = [(None, ([1., 2.], 2.)), (Some("second".to_owned()), ([0., 1.], f32::NAN))].into();
         assert!(db.set_page_cameras(&id, &cameras).is_err());
         assert_eq!(db.page_cameras(&id).expect("read"), vec![(None, [9., 2.], 1.5)]);
+    }
+
+    #[test]
+    fn active_names_only_reads_the_requested_designs() {
+        let db = Db::in_memory().expect("db");
+        let [a, b, archived] = ["A", "B", "Old"].map(|name| db.create(name).expect("design").id);
+        db.set_archived(&archived, true).expect("archive");
+        let read = |ids: &[&str]| db.active_names(ids.iter().copied()).expect("names");
+        assert_eq!(read(&[&b, &archived, "missing"]), [(b.clone(), "B".to_owned(), db.revision(&b).expect("read").expect("revision"))]);
+        assert_eq!(read(&[&a, &b]).len(), 2);
+        assert!(read(&[]).is_empty());
+        let plan: Vec<String> = db.conn.prepare("EXPLAIN QUERY PLAN SELECT d.name FROM json_each('[]') AS wanted
+            CROSS JOIN design AS d INDEXED BY design_head_idx ON d.user_id = 'x' AND d.id = wanted.value WHERE d.archived_at IS NULL")
+            .expect("plan").query_map([], |r| r.get(3)).expect("plan").collect::<Result<_, _>>().expect("plan");
+        assert!(plan.iter().any(|step| step.contains("COVERING INDEX design_head_idx (user_id=? AND id=?")), "{plan:?}");
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

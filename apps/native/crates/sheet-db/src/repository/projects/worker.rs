@@ -32,6 +32,9 @@ impl Drop for SyncWorker {
 fn stamp(roots: &[PathBuf], mut watch: impl FnMut(&Path)) -> u64 {
     fn visit(dir: &Path, depth: u8, hash: &mut DefaultHasher, watch: &mut impl FnMut(&Path)) {
         watch(dir);
+        // Identical trees under different roots are different projects, and a
+        // folder can move between two open roots.
+        dir.hash(hash);
         let Ok(entries) = fs::read_dir(dir) else { return };
         let mut files = Vec::new();
         for entry in entries.flatten() {
@@ -211,6 +214,20 @@ fn run(db: &Db, stop: &AtomicBool) {
         let wait = if again || Instant::now() < busy_until { ACTIVE } else { IDLE };
         db.wait_for_edit(generation, wait);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn moving_designs_between_open_roots_changes_the_stamp() {
+    let dir = tempfile::tempdir().expect("projects");
+    let roots = vec![dir.path().join("a"), dir.path().join("b")];
+    fs::create_dir_all(roots[0].join(FOLDER).join("board/frames")).expect("design");
+    fs::create_dir_all(&roots[1]).expect("empty project");
+    fs::write(roots[0].join(FOLDER).join("board/frames/a.json"), b"frame").expect("frame");
+    let before = stamp(&roots, |_| {});
+    assert_eq!(stamp(&roots, |_| {}), before);
+    fs::rename(roots[0].join(FOLDER), roots[1].join(FOLDER)).expect("move");
+    assert_ne!(stamp(&roots, |_| {}), before);
 }
 
 #[cfg(all(test, target_os = "macos"))]

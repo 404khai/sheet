@@ -247,7 +247,7 @@ impl Startup {
 
     fn open(self) -> (Self, Result<Db, String>) {
         let startup = self;
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         let startup = Self { existing_readers: store_watch::ExistingReaders::detect(&startup.path), ..startup };
         let db = Db::open(&startup.path).map_err(|e| e.to_string());
         (startup, db)

@@ -155,3 +155,42 @@ fn unfinished_text_and_play_are_not_evicted_and_inactive_scratch_tabs_close_norm
             .any(|n| matches!(n, Node::Text(t) if t.text == "typed"))
     );
 }
+
+#[test]
+fn a_packed_tab_keeps_current_export_previews_and_leaves_old_ones_out_of_date() {
+    use crate::panels::{CodePreview, ExportPreview, ImagesShown};
+    for (stale, renamed) in [(false, false), (true, false), (false, true)] {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create_named("Work");
+        let id = app.editor().expect("work").design.id.clone();
+        app.with_editor(|ed, db| {
+            ed.add_frame(db, 320., 180., "First");
+            ed.export_format = crate::editor::ExportFormat::Png;
+            ed.export_preview = Some(ExportPreview {
+                doc: Arc::downgrade(&ed.doc),
+                scope: ed.export_scope(crate::export::Source::Panel),
+                svg: None,
+                pixels: rune::Pixels::from_rgba(1, 1, vec![255; 4]),
+                images: ImagesShown::All,
+            });
+            ed.export_code_preview = Some(CodePreview::blank(ed));
+            assert!(ed.export_preview.as_ref().expect("image").current(ed));
+            if stale {
+                ed.add_frame(db, 100., 100., "Second");
+            }
+        });
+        let packed = Stored::pack(&app.editor().expect("work").doc).expect("round trip");
+        move_away(&mut app);
+        let tab = app.inactive.get_mut(&id).expect("moved to inactive tabs");
+        *tab.snapshot.lock().expect("snapshot") = Stored::Packed(packed);
+        if renamed {
+            tab.design.name = "Renamed".into();
+        }
+        app.open(&id);
+        let ed = app.editor().expect("restored editor");
+        let shown = !stale && !renamed;
+        assert_eq!(ed.export_preview.as_ref().expect("image").shows(&ed.doc), shown);
+        assert_eq!(ed.export_code_preview.as_ref().expect("code").shows(&ed.doc), shown);
+        assert_eq!(ed.export_preview.as_ref().expect("image").current(ed), shown);
+    }
+}
