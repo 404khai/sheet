@@ -194,3 +194,36 @@ fn a_packed_tab_keeps_current_export_previews_and_leaves_old_ones_out_of_date() 
         assert_eq!(ed.export_preview.as_ref().expect("image").current(ed), shown);
     }
 }
+
+#[test]
+fn a_loading_export_preview_is_redrawn_when_its_image_arrived_while_the_tab_was_parked() {
+    use crate::panels::{ExportPreview, ImagesShown};
+    const SRC: &str = "https://example.com/photo.png";
+    let mut app = App::init_at(":memory:".into(), true);
+    app.images = sheet_render::Images::supplied(|_| {});
+    app.create_named("Work");
+    let id = app.editor().expect("work").design.id.clone();
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 320., 180., "First");
+        assert!(ed.paste_html(db, &format!("<img src='{SRC}' style='width:16px;height:16px'>")));
+        ed.export_format = crate::editor::ExportFormat::Png;
+        ed.export_preview = Some(ExportPreview {
+            doc: Arc::downgrade(&ed.doc),
+            scope: ed.export_scope(crate::export::Source::Panel),
+            svg: None,
+            pixels: rune::Pixels::from_rgba(1, 1, vec![255; 4]),
+            images: ImagesShown::Loading,
+        });
+        // The layout and any canvas or preview paint ask for the picture.
+        let _ = ed.images.preview().get(SRC);
+    });
+    move_away(&mut app);
+    assert!(app.inactive.contains_key(&id));
+    let before = app.images.generation();
+    app.images.supply(SRC, Some((rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]), (1., 1.))));
+    assert!(app.images.generation() > before, "the picture arrived");
+    app.open(&id);
+    crate::poll(&mut app, 1., &mut rune::Tx { clock: 1., ..Default::default() });
+    let preview = app.editor().expect("restored editor").export_preview.as_ref().expect("preview");
+    assert_eq!(preview.images, ImagesShown::All);
+}

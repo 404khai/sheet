@@ -95,24 +95,26 @@ python3 scripts/bench-scale.py "$out/builds" "$out/results" --build --rounds 4 -
 
 The primary catalog has 1,000 different cover colors. A second catalog holds 1,000 designs with identical covers. Window runs check the number of distinct PNGs and compare the saved images across builds. The scale suite also checks editor selection, camera centering, tab identity, computed style sources and the frame written by every project edit. Linux window runs check the persisted camera after real wheel input and confirm that a frame replaced on disk reaches the editor's library after the idle interval.
 
-To repeat the accompanying control workloads, keep the same build directories. Both commands run one workload at a time and alternate which build goes first. The second keeps each round’s log in `$out/controls/<round>-<build>-<case>.log`.
+To repeat the accompanying control workloads, keep the same build directories. Both commands run one workload at a time and alternate which build goes first. The second keeps each round’s log in `$out/controls/<round>-<build>-<case>.log` and returns a failure status if any run failed.
 
 ```sh
 python3 scripts/bench-native.py "$out/builds/base" "$out/builds/head" "$out/native" --rounds 3 \
   --only editor_latency editing library motion shader_frames server editor burst writers play thumbnails
 mkdir -p "$out/controls"
-n=0
+n=0 failed=0
 for round in 1 2 3 4; do
   for case in zoomed_out_500_frames added_page_500_frames grouped_500_frames material_page_500_frames \
               flat_page_navigation scale_10k play_hover corner_resize; do
     if [ $(((round + n) % 2)) -eq 1 ]; then first=base second=head; else first=head second=base; fi
     for side in "$first" "$second"; do
       SHEET_BENCH_SAMPLES=100 "$out/builds/$side/sheet-test" --test-threads=1 --ignored --exact --nocapture \
-        "benchmarks::$case" > "$out/controls/$round-$side-$case.log" 2>&1 || echo "$round $side $case failed"
+        "benchmarks::$case" > "$out/controls/$round-$side-$case.log" 2>&1 ||
+        { echo "$round $side $case failed" >&2; failed=$((failed + 1)); }
     done
     n=$((n + 1))
   done
 done
+[ "$failed" -eq 0 ]
 ```
 
 ## Reproduce the December 12 comparison

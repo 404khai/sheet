@@ -11,7 +11,7 @@ use sheet_db::{Db, DesignSummary, repository::projects::DesignFiles};
 use sheet_model::{Document, NodeId, PageId};
 
 use super::Editor;
-use crate::{App, agent_motion::AgentMotion};
+use crate::{App, agent_motion::AgentMotion, panels::ImagesShown};
 
 /// Keep the previous tab immediately available. Two more can stay ready
 /// when their combined layouts fit in the inactive page budget.
@@ -159,6 +159,11 @@ impl Tab {
                 restore_inputs(next);
                 if image_current && let Some(preview) = &mut next.export_preview {
                     preview.doc = snapshot.clone();
+                    // Opening the page counts every image so far as seen. One this
+                    // preview waited on may have arrived while the tab was away.
+                    if preview.images == ImagesShown::Loading {
+                        next.images_seen = ed.images_seen;
+                    }
                 }
                 if code_current && let Some(preview) = &mut next.export_code_preview {
                     preview.rebind(snapshot);
