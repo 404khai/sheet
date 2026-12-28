@@ -26,10 +26,10 @@ Sheet is a native desktop design app for macOS, Windows, and Linux built in Rust
 
 - **Design with real web layout and CSS.** Arrange frames, pages, text, vector paths, and nested boxes on an infinite canvas powered by a CSS cascade engine and [Taffy](https://github.com/DioxusLabs/taffy) layout (block, flexbox, grid, `calc()`, `min()`, `max()`, `clamp()`, `@container` queries, CSS custom properties, and variable modes).
 - **Build reusable components and sync with JSX/TSX.** Author components with props, variants, and slots; paste a named JSX or TSX function directly onto the canvas without executing JavaScript; or use an agent to import project components and review scoped code sync patches.
-- **Test interactions and motion in Play.** Select any interactive layer or frame and launch **Play** (`⌘↩` on macOS) to exercise navigation flows, native controls, combined CSS states (`:hover`, `:focus`), `@container` resizes, and `transition`/`@keyframes` animations on the canvas — or open a live-refreshing loopback browser preview with side-by-side **Compare**.
+- **Try designs on the canvas.** Playable designs open in **Live**. Click controls in any frame, scroll lists and type into fields while comparing screens side by side. Use the expand arrows to focus one frame or open a browser comparison. Switch to **Design** to edit layers.
 - **Import existing designs and websites.** Choose [Import](./docs/images/home-import.png) on Home for Figma, Paper, Sketch or Penpot. Paste a public Paper link or a Figma Design URL with a personal access token, or choose a local `.fig`, `.sketch` or `.penpot` file. You can also paste layers from Paper or Figma, import HTML, or capture websites as editable layers with the Chrome extension or the `captureWebsite` MCP tool.
 - **Browse components.** Search your design and component libraries together in the **Components** tab. Start with shadcn/ui or add a library from the directory or a registry link.
-- **Build [Three.js scenes](./docs/mcp-and-agents.md#build-a-threejs-scene).** Have an agent write a scene, arrange it on the canvas, then press Play to orbit and zoom. Export it as an editable TypeScript module.
+- **Build [Three.js scenes](./docs/mcp-and-agents.md#build-a-threejs-scene).** Have an agent write a scene, arrange it on the canvas, then drag to orbit and scroll to zoom in **Live**. Export it as an editable TypeScript module.
 - **Use built-in icons, GPU shaders, and local assets.** Search 6,990 Hugeicons, 2,100 Lucide and 1,512 Phosphor icons (in all six weights), drop in 30 live GPU Paper shaders, and manage per-design or shared image assets locally.
 - **Review with comments.** Pin comments, regions, markup, and image attachments to the canvas and assign threads to an agent, which fixes the design and resolves them.
 - **[Version designs with Git](./docs/git.md).** Open your project folder and Sheet keeps each design in `designs/` as readable files, always in sync. Commit them with your code, see and restore those commits in History, and compare changed frames in a pull request.
@@ -100,7 +100,7 @@ cargo run -p sheet-server --bin sheet-mcp -- --stdio # MCP over stdio
 
 1. **Create a design.** Open Sheet and click **New design** from the Home grid (or press `⌘K` / `Ctrl+K` to search existing designs).
 2. **Add a frame and layers.** Press **F** to place a frame from the device preset list (Phone, Tablet, Desktop, Slide, Smartwatch, Paper, Social media), then use **R** (Rectangle), **T** (Text), **P** (Pen), or the **Icons**, **Shaders**, and **Assets** tabs. Use the right-hand inspector for flex/grid layout, CSS rules, variables, and motion.
-3. **Preview with Play.** Add a hover rule, animation, or prototype interaction, select the interactive layer or frame, and press **Play** (`⌘↩`) to test it on the canvas or in a live browser window. Press `Esc` to return to editing.
+3. **Try the interaction.** Add a hover rule, animation or prototype interaction and switch to **Live**. Click the frame to use it in place. The expand arrows above it open a focused preview (`⌘↩` on macOS, `Ctrl+Enter` on Windows and Linux). Press `Esc` to return to the canvas.
 4. **Collaborate or export.** Press **C** to pin a review comment for a connected AI agent, or open **Export** to save PNG, JPG, WebP, SVG, PDF, HTML, or JSON.
 
 ## Connect an AI agent (MCP)
@@ -167,7 +167,7 @@ The native desktop app (`apps/native`) does not depend on `apps/site`; the websi
 
 ## Troubleshooting
 
-- **Play button does not appear:** Play only appears when the selected layer or frame contains interactive controls, prototype interactions, interactive CSS states, or playable animations.
+- **Missing Design / Live switch?** It appears on pages with a working interaction, such as a checkbox, a link, a scrollable list or a CSS hover state. [Check what makes a frame playable.](./docs/troubleshooting.md#i-cant-find-live-or-maximize-a-frame)
 - **Port `4100` already in use:** Set `SHEET_MCP_ADDR=127.0.0.1:<port>` before starting `sheet` or `sheet-mcp`, then repair agent configs from **Settings → Agents**.
 - **`captureWebsite` cannot find Chrome:** Install Chrome/Chromium or set `SHEET_CHROME` to the browser executable path.
 - **Linux compile errors:** Ensure the X11/Wayland/Vulkan/Fontconfig/D-Bus `-dev` packages listed under [Prerequisites](#prerequisites) are installed.

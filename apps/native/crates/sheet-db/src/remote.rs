@@ -350,7 +350,7 @@ fn named(conn: &Connection, src: &str, except: Option<&str>) -> rusqlite::Result
     let mut found = conn.prepare("SELECT canvas_document FROM design WHERE id IS NOT ?2 AND instr(canvas_document, ?1)")?;
     let mut rows = found.query((&quoted[1..quoted.len() - 1], except))?;
     while let Some(row) = rows.next()? {
-        if Document::parse(&row.get::<_, String>(0)?).is_ok_and(|doc| assets::outside(&doc).contains(src)) { return Ok(true); }
+        if Document::parse(row.get::<_, String>(0)?).is_ok_and(|doc| assets::outside(&doc).contains(src)) { return Ok(true); }
     }
     Ok(false)
 }
@@ -425,10 +425,9 @@ impl Db {
             }
             Edit::DeleteAsset { id } => {
                 none()?;
-                match self.asset_owner(id)? {
-                    Some(owner) if owner.as_deref() == Some(design) => self.delete_asset(id),
-                    Some(_) => Err(DbError::Invalid("This picture is shared with other designs. Delete it in Sheet on the desktop.".into())),
-                    None => Ok(()),
+                let deleted = self.delete_asset_if(id, |db| Ok(db.asset_owner(id)?.flatten().as_deref() == Some(design) && db.designs_using(id, design)?.is_empty()))?;
+                if deleted || self.asset_owner(id)?.is_none() { Ok(()) } else {
+                    Err(DbError::Invalid("This picture is shared with other designs. Delete it in Sheet on the desktop.".into()))
                 }
             }
             Edit::Rename { name } => {

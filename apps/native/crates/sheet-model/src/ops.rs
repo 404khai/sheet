@@ -19,8 +19,8 @@ pub enum NodePatch {
         tag: Option<String>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         attributes: BTreeMap<String, Option<String>>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        styles: BTreeMap<String, Option<String>>,
+        #[serde(default, skip_serializing_if = "crate::PropsPatch::is_empty")]
+        styles: crate::PropsPatch,
     },
     Text {
         text: String,
@@ -40,7 +40,7 @@ pub struct RulePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub declarations: Option<BTreeMap<String, Option<String>>>,
+    pub declarations: Option<crate::PropsPatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conditions: Option<Vec<crate::Condition>>,
 }
@@ -233,6 +233,36 @@ impl std::fmt::Display for ApplyError {
 }
 
 impl std::error::Error for ApplyError {}
+
+/// Applies a declaration patch in the order it lists; setting a name moves it to the end, so
+/// the last write wins. Returns a patch that restores the previous values and their order.
+fn merge_props(target: &mut crate::Props, patch: &crate::PropsPatch) -> crate::PropsPatch {
+    let before = target.clone();
+    for (key, value) in patch.iter() {
+        match value {
+            Some(v) => {
+                target.remove(key.as_str());
+                target.insert(key.clone(), v.clone());
+            }
+            None => {
+                target.remove(key.as_str());
+            }
+        }
+    }
+    let mut previous = crate::PropsPatch::new();
+    if *target == before {
+        return previous;
+    }
+    for key in target.keys() {
+        if !before.contains_key(key.as_str()) {
+            previous.insert(key.clone(), None);
+        }
+    }
+    for (key, value) in before.iter() {
+        previous.insert(key.clone(), Some(value.clone()));
+    }
+    previous
+}
 
 fn merge(target: &mut crate::Props, patch: &BTreeMap<String, Option<String>>) -> BTreeMap<String, Option<String>> {
     let mut previous = BTreeMap::new();
@@ -472,7 +502,11 @@ impl Document {
                         && let Some(owner) = doc.template_owner(parent)
                         && !slot_content_parent(&doc, parent)
                     {
-                        for outer in doc.materialized_instances(&owner) {
+                        let instances = doc.materialized_instances(&owner);
+                        if instances.len() > crate::MAX_NODES - doc.nodes.len() {
+                            return Err(ApplyError::TooManyNodes);
+                        }
+                        for outer in instances {
                             let live_parent = doc.bound_clone(&outer, parent).ok_or_else(|| comp(format!("instance {outer} is missing its template content")))?;
                             let mut clone = node.clone();
                             let nid = doc.instances.get(&outer).map(|o| components::copy_id(&doc, &o.root_id, node)).ok_or_else(|| comp(format!("instance {outer} is missing")))?;
@@ -499,7 +533,7 @@ impl Document {
                             inverse.push(Operation::NodePatch {
                                 id: id.clone(),
                                 patch: NodePatch::Element {
-                                    tag: None, attributes: [(key.into(), replaced)].into(), styles: BTreeMap::new(),
+                                    tag: None, attributes: [(key.into(), replaced)].into(), styles: Default::default(),
                                 },
                             });
                         }
@@ -514,7 +548,7 @@ impl Document {
                             check_attribute_patch(attributes)?;
                             let prev_tag = tag.as_ref().map(|t| std::mem::replace(&mut e.tag, t.clone()));
                             let mut prev_attrs = merge(&mut e.attributes, attributes);
-                            let prev_styles = merge(&mut e.styles, styles);
+                            let prev_styles = merge_props(&mut e.styles, styles);
                             // Keep valid edits on the ordinary inverse path. Only an old
                             // malformed scene needs the restore operation reserved for undo.
                             if let Some(Some(old)) = prev_attrs.get(crate::three::ATTRIBUTE)
@@ -599,7 +633,7 @@ impl Document {
                         patch: NodePatch::Element {
                             tag: None,
                             attributes: BTreeMap::from([(interactions::ATTRIBUTE.into(), old)]),
-                            styles: BTreeMap::new(),
+                            styles: Default::default(),
                         },
                     });
                     changed.insert(id.clone());
@@ -718,7 +752,7 @@ impl Document {
                     let rule = sheet.rules.get_mut(id).ok_or_else(|| ApplyError::MissingRule { stylesheet: stylesheet_id.clone(), id: id.clone() })?;
                     let prev = RulePatch {
                         selector: patch.selector.as_ref().map(|s| std::mem::replace(&mut rule.selector, s.clone())),
-                        declarations: patch.declarations.as_ref().map(|d| merge(&mut rule.declarations, d)),
+                        declarations: patch.declarations.as_ref().map(|d| merge_props(&mut rule.declarations, d)),
                         conditions: patch.conditions.as_ref().map(|c| std::mem::replace(&mut rule.conditions, c.clone())),
                     };
                     inverse.push(Operation::RulePatch { stylesheet_id: stylesheet_id.clone(), id: id.clone(), patch: prev });

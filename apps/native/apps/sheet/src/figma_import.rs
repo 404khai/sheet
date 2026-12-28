@@ -1471,7 +1471,7 @@ mod tests {
             eprintln!("{} instance records after relink", document.instances.len());
             assert_eq!(document.nodes, before.nodes);
             assert_eq!(document.components, before.components);
-            assert_eq!(sheet_model::Document::parse(&document.to_json()).unwrap(), *document);
+            assert_eq!(sheet_model::Document::parse(document.to_json()).unwrap(), *document);
             let undo = document.apply(&inverse).unwrap();
             assert_eq!(undo.document.instances, before.instances);
             assert_eq!(undo.document.nodes, before.nodes);

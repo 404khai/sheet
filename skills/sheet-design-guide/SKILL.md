@@ -90,7 +90,9 @@ Show progress on the canvas without burning turns on tiny fragments or ID lookup
 3. Keep markup compact and editable: use `data-name`, semantic tags, flex/grid,
    shared classes, `<sheet-icon name='search'/>` for editable library icons and
    `data-sheet-repeat` for repeated marks. Check warnings and revision after
-   each call.
+   each call. For macOS or iOS glass, use [native materials](references/web-authoring.md#native-materials)
+   on a box over artwork, e.g. `-sheet-material: liquid-glass` on a toolbar or
+   `-sheet-material: vibrancy-sidebar dark` on a sidebar. Check it on the canvas.
 4. Pass `preview:"final"` on the last `writeHtml` call to receive the rendered
    frame PNG and end presence in one step. Inspect the PNG critically; if a real
    visual issue stands out, fix it in one targeted call (`writeHtml` with

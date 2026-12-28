@@ -122,6 +122,7 @@ pub struct App {
     /// Where agents reach Sheet, or why the server isn't running here.
     pub server: Result<std::net::SocketAddr, String>,
     last_home_poll: f64,
+    store_poll_at: f64,
     refresh_pending: bool,
     agent_working: bool,
     #[cfg(target_os = "macos")]
@@ -307,6 +308,7 @@ impl App {
             presence,
             server,
             last_home_poll: 0.0,
+            store_poll_at: 0.0,
             refresh_pending: true,
             agent_working: false,
             #[cfg(target_os = "macos")]
@@ -617,9 +619,26 @@ impl App {
     }
 
     /// Closes design `id`'s tab, freeing its document, layout and history.
-    /// Closing the tab shows the next one, or the files.
+    /// Closing the tab shows the next one, or the files. Text still being typed is saved
+    /// first; if it can't be, the tab stays open and says why.
     pub fn close_tab(&mut self, id: &str) {
+        if self.figma_import.is_importing() || !self.save_typed_text(id) { return; }
         self.close_tab_inner(id, None);
+    }
+
+    /// Saves the text being typed in design `id`. False, showing the design with the
+    /// reason, when it could not be saved.
+    fn save_typed_text(&mut self, id: &str) -> bool {
+        let App { db: Ok(db), screen, background, .. } = self else { return true };
+        let shown = match screen { Screen::Editor(ed) => Some(ed), Screen::Home(_) => None };
+        let Some(ed) = shown.into_iter().chain(background).find(|ed| ed.design.id == id && ed.canvas_text.is_some()) else { return true };
+        ed.status = None;
+        ed.commit_canvas_text(db);
+        if ed.canvas_text.is_none() { return true; }
+        ed.status.get_or_insert_with(|| "Finish or discard the unsaved text edit before closing this tab.".into());
+        ed.status_seen = None;
+        if self.editor().is_none_or(|ed| ed.design.id != id) { self.open(id); }
+        false
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -794,8 +813,15 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     #[cfg(not(target_os = "macos"))]
     let event: Option<bool> = None;
     if event.is_none() && !s.headless && s.db.is_ok() {
-        let every = if matches!(s.screen, Screen::Editor(_)) { 400 } else { 1000 };
-        tx.wake_after(Duration::from_millis(every));
+        // A gesture can poll once per input frame. Keep one fallback check
+        // on its original cadence instead of perpetuating each of those
+        // frames as a separate timer after the camera stops.
+        const STORE_POLL: rune::WakeKey = rune::WakeKey::new(1);
+        let every = if matches!(s.screen, Screen::Editor(_)) { 0.4 } else { 1.0 };
+        if s.store_poll_at <= clock || s.store_poll_at > clock + every {
+            s.store_poll_at = clock + every;
+        }
+        tx.wake_at_key(STORE_POLL, s.store_poll_at);
     }
     if event == Some(true) {
         s.external_edits.invalidate();
@@ -901,6 +927,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             }
             changed |= e.poll_comment_pictures(tx);
             changed |= e.step_motion(clock);
+            changed |= e.step_focus(clock, tx);
             changed |= e.step_prototype(clock, tx);
             if let Some(play) = &e.playing {
                 tx.wake_after(play.next_wake(clock));
@@ -1102,7 +1129,7 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.new_branch.is_some() || s.kits.dialog_open() || s.figma_import.link_dialog.is_some() || s.figma_import.review.as_ref().is_some_and(relink::Dialog::visible)
-        || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some() || e.svg_draft.is_some() || e.frame_picker.is_some())
+        || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some() || e.asset_deletion.is_some() || e.svg_draft.is_some() || e.frame_picker.is_some())
     {
         return false;
     }
@@ -1115,7 +1142,8 @@ fn on_modifiers(s: &mut App, mods: rune::Mods, _: &mut Tx) {
 }
 
 fn with_window_input(app: rune::App<App>) -> rune::App<App> {
-    app.on_open_url(App::open_design_link)
+    app.compositor(sheet_render::glass::GlassCompositor::default())
+        .on_open_url(App::open_design_link)
         .on_key_capture(on_key_capture)
         .on_key_up_capture(|s, ev, tx| {
             if s.pan_key.is_some_and(|key| shortcuts::shortcut(ev, tx).is_some_and(|k| k.physical_key() == key)) {
@@ -1181,6 +1209,13 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(ed) = s.editor_mut() && ed.reset_preview.is_some() {
         if ev.key == Key::Escape {
             ed.reset_preview = None;
+            return true;
+        }
+        return false;
+    }
+    if let Some(ed) = s.editor_mut() && ed.asset_deletion.is_some() {
+        if ev.key == Key::Escape {
+            ed.asset_deletion = None;
             return true;
         }
         return false;
@@ -1253,7 +1288,29 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if ev.key == Key::Escape { s.pairing.close(); }
         return ev.key == Key::Escape;
     }
-    if s.editor().is_some_and(|e| e.prototype.is_some()) {
+    if s.editor().is_some_and(|e| e.live_canvas && !e.presenting()) && !in_field {
+        if ev.key == Key::Escape {
+            if let Some(e) = s.editor_mut() { e.leave_live_canvas(); }
+            tx.blur();
+            return true;
+        }
+        if command == Some(Command::Play) { return Command::Play.run(s, tx); }
+        // A focused control owns text, Tab and activation keys. Keep workspace
+        // and camera shortcuts available without sending edits to hidden layers.
+        let focused = s.editor().and_then(|e| e.prototype.as_ref()).is_some_and(|p| p.focused.is_some());
+        let workspace = matches!(command, Some(Command::Search | Command::Close | Command::Save | Command::New
+            | Command::Home | Command::ZoomIn | Command::ZoomOut | Command::Fit | Command::ActualSize
+            | Command::ZoomSelection | Command::ToggleUi | Command::ToggleLayers | Command::ToggleInspector
+            | Command::NextFrame | Command::PrevFrame | Command::NextTab | Command::PreviousTab))
+            || command.is_some_and(|c| Command::TABS.contains(&c));
+        let tool = !focused && matches!(command, Some(Command::Select | Command::Hand | Command::Rectangle
+            | Command::Text | Command::Pen | Command::Comment | Command::Frame | Command::Pan | Command::Zoom));
+        if !tool && !(workspace && (!focused || shortcuts::field_chord(ev))) {
+            if tx.focused().is_some() { return false; }
+            return s.editor_mut().is_some_and(|e| e.prototype_key(ev, tx));
+        }
+    }
+    if s.editor().is_some_and(|e| e.presenting()) {
         if ev.key != Key::Escape && tx.focused().is_some_and(|key| key.starts_with("prototype/")) {
             return false;
         }
@@ -1697,12 +1754,6 @@ pub fn main() {
         .max_native_materials(12);
     #[cfg(target_os = "linux")]
     let app = app.app_id(if cfg!(debug_assertions) { "design.sheet.dev" } else { "design.sheet" });
-    // On macOS, chrome over Sheet's own content is liquid glass drawn in the window.
-    let app = if lens::ON && settings::LIQUID_GLASS_SETTING {
-        app.compositor(lens::GlassCompositor::default())
-    } else {
-        app
-    };
     #[cfg(target_os = "macos")]
     let app = menu::install_file_menu(app);
     #[cfg(target_os = "macos")]
@@ -1797,6 +1848,15 @@ fn save_cameras_on_quit(app: &mut App, _: &mut Tx) {
 fn save_on_quit(app: &mut App) {
     let App { db, screen, background, .. } = app;
     let Ok(db) = db else { return };
+    let shown = match screen { Screen::Editor(ed) => Some(ed), Screen::Home(_) => None };
+    for ed in shown.into_iter().chain(background.iter_mut()) {
+        // An input method may still be composing. Keep what it shows, as a field losing its window does.
+        if let Some(ct) = &mut ed.canvas_text && ct.edit.finish_composition() { ct.update_runs(); }
+        ed.commit_canvas_text(db);
+        if ed.canvas_text.is_some() {
+            eprintln!("sheet: could not save the text being typed in “{}” on quit ({}).", ed.design.name, ed.status.as_deref().unwrap_or("the design did not accept it"));
+        }
+    }
     if let Err(e) = db.clear_editor_focus() {
         eprintln!("sheet: could not clear editor selection on quit ({e}). It will expire automatically.");
     }
@@ -1901,7 +1961,7 @@ fn prototype_play_uses_live_css_and_restores_the_authored_document() {
     let revision = app.editor().expect("editor").revision();
     let mut rt = rune::Runtime::new(app, view, (1100.0, 760.0), rune::Env::default());
     rt.frame(0.0);
-    assert!(rt.find("titlebar/play").is_some(), "the titlebar has the one Play control");
+    assert!(rt.find("canvas/maximize").is_some(), "the selected frame has a maximize control");
     rt.update(|app, tx| assert!(on_key(app, &KeyEvent { key: Key::Enter, mods: rune::Mods { cmd: true, ..Default::default() } }, tx)));
     rt.frame(0.016);
     rt.update(|app, tx| {

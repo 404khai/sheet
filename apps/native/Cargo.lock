@@ -3655,6 +3655,8 @@ version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -3729,7 +3731,7 @@ dependencies = [
 
 [[package]]
 name = "sheet"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "embed-resource",
  "futures-channel",
@@ -3737,7 +3739,6 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "rune",
- "rune-fx",
  "rune-host",
  "rune-i18n",
  "rune-kit-core",
@@ -3775,7 +3776,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-appkit"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "libc",
  "objc2",
@@ -3784,7 +3785,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-css"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "sheet-model",
  "unicode-bidi",
@@ -3792,7 +3793,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-db"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "base64 0.22.1",
  "rusqlite",
@@ -3808,7 +3809,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-figma"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -3825,7 +3826,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-icons"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "miniz_oxide 0.8.9",
  "serde_json",
@@ -3834,7 +3835,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-jsx"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "html-escape",
  "serde",
@@ -3845,7 +3846,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-kits"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "futures-util",
  "miniz_oxide 0.8.9",
@@ -3865,7 +3866,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-layout"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "sheet-css",
  "sheet-model",
@@ -3874,11 +3875,11 @@ dependencies = [
 
 [[package]]
 name = "sheet-mcp-launcher"
-version = "1.0.7"
+version = "1.7.1"
 
 [[package]]
 name = "sheet-model"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "js-sys",
  "serde",
@@ -3891,7 +3892,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-paper"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "boa_engine",
  "rustls",
@@ -3904,7 +3905,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-penpot"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3914,16 +3915,18 @@ dependencies = [
 
 [[package]]
 name = "sheet-render"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "glam",
  "image",
+ "naga",
  "objc2",
  "rayon",
  "resvg",
  "roxmltree",
  "rune",
  "rune-font",
+ "rune-fx",
  "rune-host",
  "rune-image",
  "rune-staging",
@@ -3941,7 +3944,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-server"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "base64 0.22.1",
  "brotli-decompressor",
@@ -3970,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-setup"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "jsonc-parser",
  "serde_json",
@@ -3980,7 +3983,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-shaders"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "image",
  "naga",
@@ -3995,7 +3998,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-sketch"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4005,7 +4008,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-updates"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "base64 0.22.1",
  "minisign",
@@ -4019,7 +4022,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-web"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "js-sys",
  "rune",
@@ -4032,7 +4035,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-web-editor"
-version = "1.0.7"
+version = "1.7.1"
 dependencies = [
  "sheet",
  "wasm-bindgen",

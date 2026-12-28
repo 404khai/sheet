@@ -302,10 +302,11 @@ pub(crate) fn insert(
         let users = doc.materialized_instances(&owner);
         if users.is_empty() { continue }
         let layers = Layers::capture(doc, &[root.into()]);
-        if doc.nodes.len() + layers.nodes.len() * users.len() > crate::MAX_NODES {
+        // Check the space per copy. The total can overflow usize in the web editor.
+        if layers.nodes.len() > crate::MAX_NODES.saturating_sub(doc.nodes.len()) / users.len() {
             return Err(ApplyError::TooManyNodes);
         }
-        if doc.instances.len() + layers.instances.len() * users.len() > MAX_INSTANCES {
+        if layers.instances.len() > MAX_INSTANCES.saturating_sub(doc.instances.len()) / users.len() {
             return Err(invalid("The design has too many instances"));
         }
         for user in users {
@@ -333,6 +334,22 @@ pub(crate) fn insert(
         }
     }
     Ok(())
+}
+
+/// A live layer and its rendered template match when their names and values match; property
+/// maps may be ordered differently once placement overrides are applied.
+fn same_rendered(a: &Node, b: &Node) -> bool {
+    match (a, b) {
+        (Node::Element(x), Node::Element(y)) => {
+            x.id == y.id && x.parent_id == y.parent_id && x.order == y.order && x.namespace == y.namespace && x.tag == y.tag
+                && x.attributes.len() == y.attributes.len()
+                && x.attributes.iter().all(|(k, v)| y.attributes.get(k.as_str()) == Some(v))
+                && x.styles.len() == y.styles.len()
+                && x.styles.iter().all(|(k, v)| y.styles.get(k.as_str()) == Some(v))
+        }
+        (Node::Text(x), Node::Text(y)) => x == y,
+        _ => false,
+    }
 }
 
 fn check_instance(doc: &Document, inst: &Instance, records: &HashMap<&str, &Instance>) -> Result<(), ApplyError> {
@@ -371,7 +388,7 @@ fn check_instance(doc: &Document, inst: &Instance, records: &HashMap<&str, &Inst
             return Err(mismatch());
         }
         let rendered = doc.render_part(&rendered_instance, live, &effects).map_err(invalid)?.ok_or_else(mismatch)?;
-        if doc.nodes.get(live) != Some(&rendered) {
+        if !doc.nodes.get(live).is_some_and(|node| same_rendered(node, &rendered)) {
             return Err(mismatch());
         }
         if component.slot_targets().any(|slot| slot == template) {

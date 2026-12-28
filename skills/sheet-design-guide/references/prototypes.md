@@ -85,17 +85,19 @@ source element, while the changes they make in Play are temporary.
 
 ## Try the result
 
-- In Sheet, select one interactive layer or frame and use the titlebar **Play**.
-  A nested control plays in its own frame. There is no fallback to another
-  screen when the selection cannot play. Try pointer input, Tab traversal,
+- In Sheet, use **Live** to try any playable frame directly on the canvas.
+  Click a control or the frame label. Use the expand arrows above the active
+  frame to focus it. In **Design**, select an interactive layer or frame to
+  reveal the same arrows. Try pointer input, Tab traversal,
   focus, disabled states, timed actions, back navigation, and scroll triggers.
   Check the supplied frame size and relevant preview sizes. Phone uses the
   selected preset’s proportions at the frame width and scrolls vertically.
   Check that the first controls clear the status bar and the last action is
   reachable. For a phone-sized frame without a preset, Play uses iPhone
   proportions. Tablet is 820 × 1180 and Desktop is 1440 × 900.
-  Press Escape to return to the editing camera and selection.
-- In Play, open **Browser previews** for **Open in browser** or
+  Press Escape to return from a maximized frame. Switch to Design to end
+  the session and resume editing.
+- In a maximized frame, open **Browser previews** for **Open in browser** or
   **Compare**. Compare puts a native capture next to the browser rendering.
   Browser Play uses a signed loopback URL and refreshes as the design is saved.
   Don't publish that URL. Share the design ID or `openUrl` when returned.

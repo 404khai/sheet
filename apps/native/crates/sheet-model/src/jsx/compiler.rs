@@ -137,7 +137,7 @@ fn box_node(id: &str, parent: Option<&str>, order: f64, tag: &str, svg: bool) ->
     ElementNode {
         id: id.into(), parent_id: parent.map(str::to_owned), order,
         tag: tag.into(), namespace: if svg { Namespace::Svg } else { Namespace::Html },
-        attributes: BTreeMap::new(), styles: BTreeMap::new(),
+        attributes: Default::default(), styles: Default::default(),
     }
 }
 
@@ -257,7 +257,9 @@ impl Compiler<'_> {
                         if matches!(key.as_str(), "key" | "data-sheet-key") {
                             continue;
                         }
-                        let name = html_name(key, svg);
+                        let name = if !svg && e.tag == "input" && key == "defaultChecked" && matches!(expr, Expr::Literal(_)) {
+                            "checked".into()
+                        } else { html_name(key, svg) };
                         check_attr(&name)?;
                         if let Expr::Literal(value) = expr {
                             if let Some(v) = attr_value(&name, value.clone())? {

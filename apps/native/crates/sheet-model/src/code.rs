@@ -124,7 +124,7 @@ pub(crate) fn jsx_attr(name: &str, svg: bool) -> String {
     }
 }
 
-pub(crate) fn style_object<K: AsRef<str>>(styles: &BTreeMap<K, String>) -> String {
+pub(crate) fn style_object(styles: &crate::Props) -> String {
     let pairs: Vec<String> = styles
         .iter()
         .map(|(k, v)| {
@@ -203,7 +203,14 @@ impl<'d> Writer<'d> {
             if k == crate::tailwind::MARK && self.styling == Styling::Tailwind {
                 continue;
             }
-            let key = jsx_attr(k, svg);
+            // A static checked attribute describes the initial state. Passing
+            // checked to React would make the control read-only. Expressions
+            // from the component program still use checked in the loop below.
+            let key = if !svg && e.tag == "input" && k == "checked" {
+                "defaultChecked".to_owned()
+            } else {
+                jsx_attr(k, svg)
+            };
             if !svg && matches!(k.as_str(), "disabled" | "readonly" | "checked" | "required" | "hidden" | "multiple" | "selected"
                 | "autofocus" | "autoplay" | "controls" | "loop" | "muted" | "playsinline" | "open" | "reversed") {
                 parts.push(key);
@@ -220,7 +227,7 @@ impl<'d> Writer<'d> {
                 parts.push(format!("{}={{{expr}}}", jsx_attr(k, svg)));
             }
         }
-        let styling = if self.patched.contains(&e.id) { Styling::Inline } else { self.styling };
+        let styling = if self.patched.contains(&e.id) || crate::tailwind::ambiguous(&e.styles) { Styling::Inline } else { self.styling };
         let style = match styling {
             Styling::Tailwind if !e.styles.is_empty() => {
                 let tw = crate::tailwind::classes(&e.styles);

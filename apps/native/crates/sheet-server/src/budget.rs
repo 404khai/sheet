@@ -93,6 +93,7 @@ impl Serialize for ScopedMetadata<'_> {
         if let Some(v) = &m.page { map.serialize_entry("page", v)?; }
         if let Some(v) = &m.page_one_name { map.serialize_entry("pageOneName", v)?; }
         if let Some(v) = &m.stage_colors { map.serialize_entry("stageColors", v)?; }
+        if m.declarations_ordered { map.serialize_entry("declarationsOrdered", &true)?; }
         if has_layer_states {
             map.serialize_entry("layerStates", &FilteredLayerStates { meta: m, ids })?;
         }

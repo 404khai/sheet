@@ -1,6 +1,30 @@
 //! Exercise the same laid-out controls and pointer targets as the native editor.
 use crate::{App, editor::Tool};
 
+#[test]
+fn navigation_does_not_leave_a_poll_timer_for_each_input_frame() {
+    const POLL_INTERVAL: f64 = 0.4;
+
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.headless = false;
+    let mut rt = rune::Runtime::new(app, |_, _| rune::el(), (800., 600.), rune::Env::default());
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    let due = rt.wake_deadline().expect("store timer");
+    assert_eq!(due, rt.clock() + POLL_INTERVAL);
+    for _ in 0..19 {
+        rt.frame(0.02);
+        assert_eq!(rt.wake_deadline(), Some(due), "input must not postpone the check");
+    }
+
+    // Rune can poll partway through a headless frame. End this frame exactly at the wake.
+    rt.frame(due - rt.clock());
+    let next = rt.clock() + POLL_INTERVAL;
+    assert_eq!(rt.state.store_poll_at, next, "the due store poll must run");
+    assert_eq!(rt.wake_deadline(), Some(next), "an input frame left a trailing timer");
+}
+
 /// Reach the file and layer controls through the same Mac corner as the user.
 pub(crate) fn show_layers(rt: &mut rune::Runtime<App>) {
     if cfg!(target_os = "macos") && rt.find("left-island").is_none() {
@@ -597,6 +621,86 @@ fn a_wal_change_wakes_a_quiet_window_and_survives_the_refresh_throttle() {
 }
 
 #[test]
+fn live_canvas_detects_interactions_on_the_current_page_without_a_selection() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(!ed.has_playable_frames());
+        ed.add_frame(db, 900., 500., "Static");
+        assert!(ed.paste_html(db, "<style>.other:hover{opacity:.5}</style><input disabled><div inert><input></div>"));
+        ed.select(None);
+        assert!(!ed.has_playable_frames());
+        ed.add_frame(db, 900., 500., "Interactive");
+        assert!(ed.paste_html(db, "<div class='other' style='height:80px'>Hover</div>"));
+        ed.select(None);
+        assert!(ed.has_playable_frames());
+        assert!(ed.play_frame().is_none(), "page eligibility must not invent a selection");
+        ed.add_page(db);
+        assert!(!ed.has_playable_frames(), "the previous page's frames are not visible");
+        ed.add_frame(db, 900., 500., "Settings");
+        assert!(ed.paste_html(db, "<input type='checkbox'>"));
+        ed.select(None);
+        assert!(ed.has_playable_frames());
+        ed.undo(db);
+        assert!(!ed.has_playable_frames(), "removing the only control invalidates eligibility");
+        ed.switch_page(None);
+        assert!(ed.has_playable_frames());
+    });
+}
+
+#[test]
+fn live_canvas_uses_the_named_page_and_isolates_only_the_maximized_frame() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let mut frames = Vec::new();
+    let mut button = String::new();
+    app.with_editor(|ed, db| {
+        ed.add_page(db);
+        for name in ["Morning", "Evening"] {
+            ed.add_frame(db, 400., 280., name);
+            let frame = ed.selected.clone().expect("frame");
+            assert!(ed.paste_html(db, "<style>.sample:hover{opacity:.55}</style>
+                <button class='sample' aria-pressed='false' data-state='off'
+                    style='position:absolute;top:80px;left:40px;width:144px;height:40px'>Alerts</button>"));
+            button = ed.index.children(&frame)[0].clone();
+            frames.push(frame);
+        }
+        ed.select(None);
+    });
+    let mut rt = rune::Runtime::new(app, crate::view, (1540., 960.), rune::Env::default());
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    rt.click("canvas/mode/live");
+    rt.click(&format!("frame-label/{}", frames[1]));
+    let ed = rt.state.editor().expect("editor");
+    let camera = ed.editing_camera();
+    let [x, y, w, h] = ed.displayed_rect(&button).expect("button");
+    rt.pointer_move(ed.viewport[0] + ed.pan[0] + (x + w / 2.) * ed.zoom,
+        ed.viewport[1] + ed.pan[1] + (y + h / 2.) * ed.zoom);
+    rt.frame(0.016);
+    let play = rt.state.editor().unwrap().prototype.as_ref().unwrap();
+    let (_, styled, _) = play.render.as_ref().unwrap();
+    assert_eq!(styled.nodes[styled.by_id[&button]].style.opacity, 0.55);
+    for key in [rune::Key::Tab, rune::Key::Enter] {
+        rt.key(rune::KeyEvent { key, mods: Default::default() });
+        rt.frame(0.016);
+    }
+    let play = rt.state.editor().unwrap().prototype.as_ref().unwrap();
+    let (doc, ..) = play.render.as_ref().unwrap();
+    assert_eq!(doc.element(&button).unwrap().attributes["aria-pressed"], "true");
+    let mounted = |rt: &rune::Runtime<App>, i: usize| rt.find(&format!("root/{}", frames[i])).is_some();
+    assert!(mounted(&rt, 0) && mounted(&rt, 1));
+    rt.click("canvas/maximize");
+    rt.frame(0.4);
+    assert!(!mounted(&rt, 0) && mounted(&rt, 1));
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+    rt.frame(0.4);
+    assert!(mounted(&rt, 0) && mounted(&rt, 1));
+    assert_eq!(rt.state.editor().unwrap().editing_camera(), camera);
+}
+
+#[test]
 fn play_follows_one_live_selection_and_exits_without_a_selection() {
     let mut app = App::init_at(":memory:".into(), true);
     app.create();
@@ -615,23 +719,23 @@ fn play_follows_one_live_selection_and_exits_without_a_selection() {
     rt.on_key = Some(crate::on_key);
     rt.poll = Some(crate::poll);
     rt.frame(0.);
-    assert!(rt.find("titlebar/play").is_none());
+    assert!(rt.find("canvas/maximize").is_none());
     for id in [&ids[1], &ids[2], &"removed".to_owned()] {
         rt.update(|s, _| s.editor_mut().expect("editor").select(Some(id.clone())));
         rt.frame(0.016);
-        assert!(rt.find("titlebar/play").is_none());
+        assert!(rt.find("canvas/maximize").is_none());
         rt.update(|s, tx| s.toggle_play(tx));
         assert!(rt.state.editor().expect("editor").prototype.is_none());
     }
     rt.update(|s, _| s.editor_mut().expect("editor").select(Some(ids[0].clone())));
     rt.frame(0.016);
-    assert!(rt.find("titlebar/play").is_some());
+    assert!(rt.find("canvas/maximize").is_some());
     rt.update(|s, _| s.editor_mut().expect("editor").select_pointer(ids[1].clone(), true));
     rt.frame(0.016);
-    assert!(rt.find("titlebar/play").is_none());
+    assert!(rt.find("canvas/maximize").is_none());
     rt.update(|s, _| s.editor_mut().expect("editor").select_pointer(ids[1].clone(), true));
     rt.frame(0.016);
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     let ed = rt.state.editor().expect("editor");
     assert_eq!(ed.prototype.as_ref().expect("playing").current, frame);
     let [x, y, w, h] = ed.displayed_rect(&ids[0]).expect("tile");
@@ -642,11 +746,12 @@ fn play_follows_one_live_selection_and_exits_without_a_selection() {
     assert_eq!(styled.nodes[styled.by_id[&ids[0]]].style.opacity, 0.4);
     rt.update(|s, _| s.editor_mut().expect("editor").select(None));
     rt.frame(0.016);
-    rt.click(if cfg!(target_os = "macos") { "prototype/stop" } else { "titlebar/play" });
+    rt.click("prototype/stop");
     let ed = rt.state.editor().expect("editor");
     assert!(ed.prototype.is_none());
     assert_eq!(ed.selected.as_ref(), Some(&ids[0]));
-    rt.click("titlebar/play");
+    rt.frame(0.3); // The frame controls return when the camera lands.
+    rt.click("canvas/maximize");
     rt.click("prototype/stop");
     assert!(rt.state.editor().expect("editor").prototype.is_none());
 }
@@ -787,9 +892,9 @@ fn play_combined_states_require_reachable_hover_press_and_focus() {
         });
         let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
         rt.frame(0.);
-        assert_eq!(rt.find("titlebar/play").is_some(), playable, "{selector} {attrs}");
+        assert_eq!(rt.find("canvas/maximize").is_some(), playable, "{selector} {attrs}");
         if !playable { continue; }
-        rt.click("titlebar/play");
+        rt.click("canvas/maximize");
         rt.settle_all();
         rt.frame(0.016);
         let ed = rt.state.editor().expect("editor");
@@ -830,7 +935,7 @@ fn play_hover_checks_container_queries_after_a_filled_width_animation() {
     let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
     rt.poll = Some(crate::poll);
     rt.frame(0.);
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     rt.settle_all();
     rt.frame(0.120);
     let ed = rt.state.editor().expect("editor");
@@ -860,7 +965,7 @@ fn play_hover_respects_css_timing_and_lays_out_geometry_changes() {
     let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
     rt.poll = Some(crate::poll);
     rt.frame(0.);
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     rt.settle_all();
     rt.frame(0.016);
     let ed = rt.state.editor().expect("editor");
@@ -1909,6 +2014,100 @@ fn copy_duplicate_and_delete_keep_sibling_subtrees_together() {
     });
 }
 
+/// An editor with " Hello" typed after "Members only" and the text field still open.
+fn typing_in_a_saved_design(path: &std::path::Path) -> (rune::Runtime<App>, String) {
+    let mut app = App::init_at(path.into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.drop_text(db, [80., 80.], "Members only");
+        let id = ed.selected.clone().expect("text layer");
+        assert!(ed.begin_canvas_text(&id));
+    });
+    let id = app.editor().expect("editor").design.id.clone();
+    let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    rt.update(|_, tx| tx.focus("canvas-text", false));
+    rt.frame(0.016);
+    for key in [rune::Key::End, rune::Key::Text(" Hello".into())] {
+        rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+        rt.frame(0.016);
+    }
+    assert_eq!(rt.state.editor().expect("editor").canvas_text.as_ref().expect("editing").edit.text, "Members only Hello");
+    (rt, id)
+}
+
+fn saved_html(app: &App, id: &str) -> String {
+    app.db.as_ref().expect("db").get(id).expect("design").document.portable_html()
+}
+
+#[test]
+fn closing_a_tab_saves_the_text_still_being_typed() {
+    let dir = tempfile::tempdir().expect("library");
+    let (mut rt, id) = typing_in_a_saved_design(&dir.path().join("sheet.db"));
+    rt.key(rune::KeyEvent { key: rune::Key::Command('w'), mods: rune::Mods { cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Default::default() } });
+    rt.frame(0.016);
+    assert!(rt.state.editor().is_none(), "the tab closed");
+    assert!(saved_html(&rt.state, &id).contains("Members only Hello"));
+}
+
+#[test]
+fn quitting_saves_text_being_typed_in_the_open_and_parked_tabs() {
+    let dir = tempfile::tempdir().expect("library");
+    for park in [false, true] {
+        let (mut rt, id) = typing_in_a_saved_design(&dir.path().join(format!("{park}.db")));
+        if park {
+            rt.state.create();
+            assert!(rt.state.background.iter().any(|ed| ed.design.id == id && ed.canvas_text.is_some()));
+        }
+        rt.update(crate::save_cameras_on_quit);
+        assert!(saved_html(&rt.state, &id).contains("Members only Hello"), "parked: {park}");
+        assert!(rt.state.db.as_ref().expect("db").editor_focus().expect("focus").is_none(), "saving must not publish the selection again");
+    }
+}
+
+#[test]
+fn quitting_keeps_text_an_input_method_is_still_composing() {
+    let dir = tempfile::tempdir().expect("library");
+    let (mut rt, id) = typing_in_a_saved_design(&dir.path().join("sheet.db"));
+    rt.ime(rune::Ime::Preedit(" 日本".into(), None, vec![]));
+    rt.frame(0.016);
+    assert!(rt.state.editor().expect("editor").canvas_text.as_ref().expect("editing").edit.is_composing());
+    rt.update(crate::save_cameras_on_quit);
+    assert!(saved_html(&rt.state, &id).contains("Members only Hello 日本"));
+}
+
+#[test]
+fn a_tab_stays_open_when_its_typed_text_cannot_be_saved_but_a_delete_still_closes_it() {
+    let dir = tempfile::tempdir().expect("library");
+    let (mut rt, id) = typing_in_a_saved_design(&dir.path().join("sheet.db"));
+    // The layer's text changes underneath the open field, as an agent's edit would.
+    rt.state.with_editor(|ed, db| {
+        let text = ed.canvas_text.as_ref().expect("editing").text.clone();
+        let patch = sheet_model::Operation::NodePatch { id: text, patch: sheet_model::ops::NodePatch::Text { text: "Agent".into() } };
+        ed.transact(db, sheet_model::Transaction::new("Agent", vec![patch]));
+    });
+    rt.state.create();
+    rt.state.close_tab(&id);
+    let ed = rt.state.editor().expect("the refused tab is shown");
+    assert_eq!(ed.design.id, id);
+    assert_eq!(ed.canvas_text.as_ref().expect("still editing").edit.text, "Members only Hello");
+    assert!(ed.status.as_deref().is_some_and(|s| s.contains("Text changed elsewhere")), "{:?}", ed.status);
+    assert!(saved_html(&rt.state, &id).contains("Agent"));
+
+    // Deleting the design from the library closes the tab all the same.
+    rt.update(|app, _| {
+        app.close_editor();
+        app.with_home(|h, _| h.confirm_delete = Some(crate::home::ConfirmDelete { id: id.clone(), name: "Untitled".into() }));
+    });
+    rt.frame(0.016);
+    rt.click("home/confirm-delete/ok");
+    rt.frame(0.016);
+    assert!(!rt.state.tab_order.contains(&id));
+    assert!(rt.state.background.iter().all(|ed| ed.design.id != id));
+    assert!(rt.state.db.as_ref().expect("db").get(&id).is_err(), "the design is gone");
+}
+
 #[test]
 fn arrows_edit_text_without_nudging_the_layer() {
     let mut app = editor_with_text();
@@ -2128,6 +2327,180 @@ fn a_canvas_image_drop_creates_a_layer_at_the_pointer_and_a_reusable_asset() {
         assert!(ed.doc.roots.is_empty());
         assert!(db.asset_bytes(&ed.assets[0].id).expect("read asset").is_some());
     });
+}
+
+#[test]
+fn deleting_an_image_asks_first_and_names_the_designs_that_use_it() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create_named("Poster");
+    let poster = app.editor().expect("editor").design.id.clone();
+    let mut asset = String::new();
+    app.with_editor(|ed, db| {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(8, 4).write_to(&mut png, image::ImageFormat::Png).expect("png");
+        asset = db.create_asset(None, "photo.png", "image/png", png.get_ref()).expect("asset");
+        db.create_asset(None, "spare.png", "image/png", png.get_ref()).expect("unused asset");
+        ed.refresh_assets(db);
+        let item = ed.assets.iter().find(|a| a.id == asset).expect("listed").clone();
+        ed.insert_asset(db, &item);
+    });
+    app.create_named("Blank");
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    show_layers(&mut rt);
+    rt.click("left-tabs/assets");
+    rt.frame(0.016);
+    let stored = |rt: &rune::Runtime<App>, id: &str| rt.state.db.as_ref().expect("db").asset_bytes(id).expect("read").is_some();
+
+    // Used by another design: named, and kept on Cancel or Escape.
+    for cancel in [true, false] {
+        rt.click(&format!("asset-delete/{asset}"));
+        rt.frame(0.016);
+        assert_eq!(rt.state.editor().expect("editor").asset_deletion.as_ref().expect("asked").designs, [(poster.clone(), "Poster".to_owned())]);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("These designs use this image and will lose it. You can’t undo this.")));
+        if cancel {
+            rt.click("asset-delete/cancel");
+        } else {
+            rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        }
+        rt.frame(0.016);
+        assert!(rt.state.editor().expect("editor").asset_deletion.is_none() && stored(&rt, &asset));
+    }
+
+    // An archived design can come back, so it still counts.
+    rt.state.close_tab(&poster);
+    rt.state.db.as_ref().expect("db").set_archived(&poster, true).expect("archive");
+    assert_eq!(rt.state.db.as_ref().expect("db").asset_users(&asset).expect("users"), [(poster.clone(), "Poster".to_owned())]);
+
+    // Nothing uses the other one: still asked, then deleted.
+    let spare = rt.state.editor().expect("editor").assets.iter().find(|a| a.name == "spare.png").expect("spare").id.clone();
+    rt.click(&format!("asset-delete/{spare}"));
+    rt.frame(0.016);
+    assert!(rt.state.editor().expect("editor").asset_deletion.as_ref().expect("asked").designs.is_empty() && stored(&rt, &spare));
+    rt.click("asset-delete/ok");
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("editor");
+    assert!(ed.asset_deletion.is_none() && ed.status.is_none(), "{:?}", ed.status);
+    assert!(ed.assets.iter().all(|a| a.id != spare) && !stored(&rt, &spare) && stored(&rt, &asset));
+
+    // The canvas using a deleted image draws again instead of keeping the picture.
+    rt.update(|app, _| app.open(&poster));
+    rt.frame(0.016);
+    show_layers(&mut rt);
+    rt.click("left-tabs/assets");
+    rt.frame(0.016);
+    let present = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (there, src) = (present.clone(), format!("/api/asset/{asset}"));
+    rt.update(|app, _| app.with_editor(|ed, db| {
+        let png = db.asset_bytes(&asset).expect("read").expect("image").1;
+        ed.images = sheet_render::Images::new(std::sync::Arc::new(move |_| there.load(std::sync::atomic::Ordering::Relaxed).then(|| png.clone())), false);
+        ed.relayout();
+    }));
+    rt.frame(0.016);
+    assert!(rt.state.editor().expect("editor").images.get(&src).is_some());
+    present.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(rt.state.editor().expect("editor").images.get(&src).is_some(), "the decoded image is kept while it is used");
+    let drawn = rt.state.editor().expect("editor").canvas_gen;
+    rt.click(&format!("asset-delete/{asset}"));
+    rt.frame(0.016);
+    rt.click("asset-delete/ok");
+    rt.frame(0.016);
+    assert!(rt.state.editor().expect("editor").canvas_gen != drawn && !stored(&rt, &asset));
+    assert!(rt.state.editor().expect("editor").images.get(&src).is_none(), "no decoded copy is left");
+}
+
+#[test]
+fn deleting_an_image_asks_again_when_it_changed_since() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create_named("Poster");
+    let poster = app.editor().expect("editor").design.id.clone();
+    app.create_named("Poster");
+    let twin = app.editor().expect("editor").design.id.clone();
+    app.create_named("Blank");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(8, 4).write_to(&mut png, image::ImageFormat::Png).expect("png");
+    app.with_editor(|ed, db| {
+        let asset = db.create_asset(Some(&ed.design.id), "photo.png", "image/png", png.get_ref()).expect("asset");
+        ed.refresh_assets(db);
+        let item = ed.assets[0].clone();
+        let stored = || db.asset_bytes(&asset).expect("read").map(|(_, bytes)| bytes);
+
+        // Another design starts using it while the dialog is open.
+        ed.ask_delete_asset(db, &item);
+        let picture = |design: &str| {
+            let plan = db.live_document(design).expect("document").1
+                .import_html(&format!("<img src='/api/asset/{asset}'>"), sheet_model::html::Target::Append { parent: None }).expect("import");
+            db.apply(design, 0, &sheet_model::Transaction::new("Picture", plan.operations), "user").expect("picture");
+        };
+        picture(&poster);
+        ed.delete_asset(db);
+        assert_eq!(ed.asset_deletion.as_ref().expect("asked again").designs, [(poster.clone(), "Poster".to_owned())]);
+        assert!(stored().is_some());
+
+        // Its place is taken by another design with the same name.
+        let doc = db.live_document(&poster).expect("document").1;
+        let clear = doc.roots.iter().map(|id| sheet_model::Operation::NodeDelete { id: id.clone() }).collect();
+        db.apply(&poster, 1, &sheet_model::Transaction::new("Clear", clear), "user").expect("clear");
+        picture(&twin);
+        ed.delete_asset(db);
+        assert_eq!(ed.asset_deletion.as_ref().expect("asked again").designs, [(twin.clone(), "Poster".to_owned())]);
+        assert!(stored().is_some());
+
+        // Another image takes its place, as project sync can do.
+        let info = sheet_db::remote::AssetInfo { id: asset.clone(), name: "photo.png".into(), media_type: "image/png".into(), size: 5 };
+        db.delete_asset(&asset).expect("remove");
+        db.apply_edit(&ed.design.id, &sheet_db::remote::Edit::AddAsset { asset: info }, &[b"other".to_vec()], "user").expect("replace");
+        ed.delete_asset(db);
+        assert!(ed.asset_deletion.is_none() && ed.status.is_some());
+        assert_eq!(stored().as_deref(), Some(b"other".as_slice()));
+
+        // Nothing changed this time.
+        ed.ask_delete_asset(db, &item);
+        ed.delete_asset(db);
+        assert!(ed.asset_deletion.is_none() && stored().is_none());
+    });
+}
+
+#[test]
+fn deleting_an_image_keeps_text_not_applied_yet() {
+    // A layer’s text, then the page’s colour and opacity: all three are saved only on Enter.
+    for selected in [true, false] {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(8, 4).write_to(&mut png, image::ImageFormat::Png).expect("png");
+            let asset = db.create_asset(None, "photo.png", "image/png", png.get_ref()).expect("asset");
+            ed.add_frame(db, 400., 300., "Card");
+            assert!(ed.paste_html(db, &format!("<div><img src='/api/asset/{asset}'><p>Before</p></div>")));
+            let text = ed.doc.nodes.values().find(|n| matches!(n, sheet_model::Node::Text(t) if t.text == "Before")).expect("text").id().to_owned();
+            ed.select(selected.then_some(text));
+            ed.refresh_assets(db);
+            // Slow enough that the layout after the delete has to wait to hear the image is gone.
+            ed.images = sheet_render::Images::new(std::sync::Arc::new(|_| { std::thread::sleep(std::time::Duration::from_millis(60)); None }), true);
+            ed.images_seen = 0;
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+        rt.poll = Some(crate::poll);
+        rt.update(|app, _| app.with_editor(|ed, db| {
+            if let Some(edit) = &mut ed.text_edit { edit.text = "Typed".into(); }
+            ed.stage_edit.text = "#123456".into();
+            ed.stage_alpha_edit.text = "40".into();
+            let item = ed.assets[0].clone();
+            ed.ask_delete_asset(db, &item);
+            ed.delete_asset(db);
+        }));
+        for _ in 0..200 {
+            rt.frame(0.016);
+            if rt.state.editor().expect("editor").images_seen > 0 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let ed = rt.state.editor().expect("editor");
+        assert!(ed.images_seen > 0 && ed.assets.is_empty());
+        assert_eq!(ed.text_edit.as_ref().map(|edit| edit.text.as_str()), selected.then_some("Typed"));
+        assert_eq!((ed.stage_edit.text.as_str(), ed.stage_alpha_edit.text.as_str()), ("#123456", "40"));
+    }
 }
 
 #[test]
@@ -3837,7 +4210,7 @@ fn three_play_orbits_and_zooms_without_editing_the_document() {
     let id = ed.selected.clone().expect("layer");
     let revision = ed.revision();
     assert!(ed.frame(&id).is_none());
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     rt.settle_all();
     let ed = rt.state.editor().expect("editor");
     let Some(MediaFrame::Pixels(pixels)) = ed.frame(&id) else { panic!("no live frame") };
@@ -3884,7 +4257,7 @@ fn three_spin_respects_visibility_and_reduced_motion() {
     });
     let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
     rt.frame(0.);
-    rt.click("titlebar/play");
+    rt.click("canvas/maximize");
     let ed = rt.state.editor().expect("editor");
     let id = ed.selected.as_ref().expect("layer");
     let Some(MediaFrame::Pixels(pixels)) = ed.frame(id) else { panic!("no live frame") };

@@ -20,12 +20,16 @@ pub struct Declaration {
     pub property: String,
     pub value: String,
     pub important: bool,
+    /// Matching selector specificity and source order before media filtering.
+    pub rule_rank: Option<(crate::selector::Specificity, usize)>,
 }
 
 impl Declaration {
-    pub(super) fn new(doc: &Document, node: Option<&Node>, property: &str, value: &str, important: bool, inline: bool, rule: Option<&CompiledRule>) -> Self {
+    pub(super) fn new(doc: &Document, node: Option<&Node>, property: &str, value: &str, important: bool, inline: bool,
+        rule: Option<(&CompiledRule, crate::selector::Specificity)>,
+    ) -> Self {
         let id = node.map(Node::id);
-        let origin = if let Some(r) = rule {
+        let origin = if let Some((r, _)) = rule {
             Origin::Rule { sheet: r.sheet.clone(), rule: r.rule_id.clone(), selector: r.selector.clone() }
         } else if !inline {
             Origin::Attribute
@@ -39,7 +43,8 @@ impl Declaration {
         } else {
             Origin::Inline
         };
-        Self { node: id.map(str::to_owned), origin, property: property.to_owned(), value: value.to_owned(), important }
+        let rule_rank = rule.map(|(rule, specificity)| (specificity, rule.order));
+        Self { node: id.map(str::to_owned), origin, property: property.to_owned(), value: value.to_owned(), important, rule_rank }
     }
 }
 
@@ -141,6 +146,12 @@ impl ComputedStyle {
         };
         values.insert("display".into(), display.into());
         values.insert("background-color".into(), self.background_color.to_hex());
+        if let Some(material) = self.material() {
+            values.insert(sheet_model::material::PROPERTY.into(), material.css());
+        }
+        if let Some(fx) = &self.effects && !fx.backdrop_filter.is_empty() {
+            values.insert("backdrop-filter".into(), fx.backdrop_css());
+        }
         values.insert("opacity".into(), self.opacity.to_string());
         if self.display.is_flex() {
             let direction = match self.flex_direction {
@@ -169,14 +180,31 @@ impl ComputedStyle {
 
 impl StyledTree {
     pub fn inspect(doc: &Document, page: &PageId, env: Env, ids: &HashSet<NodeId>, sizes: &ContainerSizes, state: DynamicState<'_>) -> HashMap<NodeId, Inspection> {
+        Self::inspect_roots(doc, &doc.visible_roots(page), env, ids, sizes, state, None)
+    }
+
+    /// Also used by portable component exports, whose template roots live outside the page.
+    pub fn inspect_roots(doc: &Document, roots: &[NodeId], env: Env, ids: &HashSet<NodeId>, sizes: &ContainerSizes,
+        state: DynamicState<'_>, scopes: Option<&mut super::VariableScopes>,
+    ) -> HashMap<NodeId, Inspection> {
         let mut snapshots = HashMap::new();
         let mut trace = Trace::default();
-        let capture = Capture { trace: Some(&mut trace), ..Capture::new(ids, &mut snapshots) };
-        let tree = Self::build_inner(doc, &doc.visible_roots(page), env, sizes, state, Some(capture), None);
+        let include_tokens = scopes.is_some();
+        let capture = Capture { trace: Some(&mut trace), scopes, ..Capture::new(ids, &mut snapshots) };
+        let tree = Self::build_inner(doc, roots, env, sizes, state, Some(capture), None);
         snapshots.into_iter().filter_map(|(id, declared)| {
             let &at = tree.by_id.get(&id)?;
             let effective = tree.nodes[at].style.effective_properties();
             let mut sources = BTreeMap::new();
+            // An alternate declaration can reference a local variable that no
+            // resting property uses. Preserve its origin and priority as well.
+            if include_tokens && let Some(local) = trace.0.get(&at) {
+                for (key, (declaration, _)) in local {
+                    if key.starts_with("--") {
+                        sources.insert(key.clone(), StyleSource { declaration: declaration.clone(), variables: Vec::new() });
+                    }
+                }
+            }
             for key in declared.keys().chain(effective.keys()) {
                 if !sources.contains_key(key) && let Some(source) = trace.source(&tree, at, key) {
                     sources.insert(key.clone(), source);

@@ -78,6 +78,8 @@ solid_icons! {
     ARROW_DOWN => "arrow-down",
     ARROW_RIGHT => "arrow-right",
     ARROW_UP_RIGHT => "arrow-up-right",
+    ARROWS_COLLAPSE => "arrows-collapse",
+    ARROWS_EXPAND => "arrows-expand",
     BOOK_OPEN => "book-open",
     BOT => "bot",
     BRING_FRONT => "bring-front",

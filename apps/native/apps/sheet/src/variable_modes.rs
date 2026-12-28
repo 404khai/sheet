@@ -81,6 +81,6 @@ impl Editor {
             Some(m) => format!("Show in {m}"),
             None => "Show in default mode".to_owned(),
         };
-        self.transact(db, Transaction::new(label, vec![Operation::NodePatch { id, patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } }]));
+        self.transact(db, Transaction::new(label, vec![Operation::NodePatch { id, patch: NodePatch::Element { tag: None, attributes, styles: Default::default() } }]));
     }
 }

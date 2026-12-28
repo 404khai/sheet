@@ -300,9 +300,65 @@ fn with_key(prefix: &str, key: &str) -> String {
     if key.is_empty() { prefix.to_owned() } else { format!("{prefix}-{key}") }
 }
 
+/// Whether any declarations overlap in a way Tailwind's fixed utility order cannot express in
+/// the author's order: a shorthand and one of its longhands both appear. Callers keep such a
+/// block as inline CSS instead of classes so its computed style stays the same.
+pub fn ambiguous(styles: &crate::Props) -> bool {
+    let names: Vec<&str> = styles.keys().map(|k| k.as_str()).collect();
+    names.iter().enumerate().any(|(i, &a)| names[i + 1..].iter().any(|&b| sets(a, b) || sets(b, a)))
+}
+
+/// Whether shorthand `a` sets `b` as one of its longhands.
+fn sets(a: &str, b: &str) -> bool {
+    let (a, b) = (crate::standard_name(a), crate::standard_name(b));
+    if a == b {
+        return false;
+    }
+    match a {
+        "container" => matches!(b, "container-name" | "container-type"),
+        "margin" => b.starts_with("margin-"),
+        "padding" => b.starts_with("padding-"),
+        "inset" => matches!(b, "top" | "right" | "bottom" | "left") || b.starts_with("inset-"),
+        "border-width" => b.ends_with("-width") && b.starts_with("border-"),
+        "border-style" => b.ends_with("-style") && b.starts_with("border-"),
+        "border-color" => b.ends_with("-color") && b.starts_with("border-"),
+        "border" => b.starts_with("border-") && !b.ends_with("-radius"),
+        "border-radius" => b.starts_with("border-") && b.ends_with("-radius"),
+        "border-top" | "border-right" | "border-bottom" | "border-left" => b.starts_with(&format!("{a}-")),
+        "gap" | "grid-gap" => matches!(b, "row-gap" | "column-gap"),
+        "grid-row-gap" => b == "row-gap",
+        "grid-column-gap" => b == "column-gap",
+        "place-items" => matches!(b, "align-items" | "justify-items"),
+        "place-content" => matches!(b, "align-content" | "justify-content"),
+        "place-self" => matches!(b, "align-self" | "justify-self"),
+        "flex-flow" => matches!(b, "flex-direction" | "flex-wrap"),
+        "flex" => matches!(b, "flex-grow" | "flex-shrink" | "flex-basis"),
+        "overflow" => matches!(b, "overflow-x" | "overflow-y"),
+        "grid-column" => b.starts_with("grid-column-"),
+        "grid-row" => b.starts_with("grid-row-"),
+        "background" => b.starts_with("background-"),
+        "mask" => b.starts_with("mask-"),
+        "font" => b.starts_with("font-") || b == "line-height",
+        "text-decoration" => b.starts_with("text-decoration-"),
+        "-webkit-text-stroke" => matches!(b, "text-stroke" | "text-stroke-width" | "text-stroke-color"),
+        "outline" => b.starts_with("outline-"),
+        "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block" => {
+            b.starts_with(a) && b.ends_with("-start") || b.starts_with(a) && b.ends_with("-end")
+        }
+        "border-inline" | "border-block" => b.starts_with(a),
+        "border-inline-start" | "border-inline-end" | "border-block-start" | "border-block-end" => b.starts_with(&format!("{a}-")),
+        "border-inline-width" | "border-inline-style" | "border-inline-color"
+        | "border-block-width" | "border-block-style" | "border-block-color" => {
+            let suffix = a.rsplit_once('-').map_or("", |(_, s)| s);
+            b.starts_with(&a[..a.len() - suffix.len()]) && b.ends_with(&format!("-{suffix}"))
+        }
+        _ => false,
+    }
+}
+
 /// Tailwind classes for `styles`: utilities where one says exactly the same, else arbitrary
 /// values, so `var(--token)` stays a token.
-pub fn classes<K: AsRef<str>>(styles: &BTreeMap<K, String>) -> String {
+pub fn classes(styles: &crate::Props) -> String {
     let mut rest: BTreeMap<String, String> = styles.iter().map(|(k, v)| (k.as_ref().to_owned(), v.trim().to_owned())).collect();
     let mut out: Vec<String> = Vec::new();
     // Fixed utilities, the ones that say the most first.

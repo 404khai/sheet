@@ -72,9 +72,10 @@ impl Call<'_> {
             let id = replace.map(str::to_owned).unwrap_or_else(|| sheet_model::new_id("element"));
             let op = if replace.is_some() {
                 let patch = |props: Props| props.into_iter().map(|(k, v)| (k.to_string(), Some(v))).collect();
+                let patch_styles = |props: Props| props.into_iter().map(|(k, v)| (k, Some(v))).collect();
                 Operation::NodePatch {
                     id: id.clone(),
-                    patch: NodePatch::Element { tag: None, attributes: patch(attributes), styles: patch(styles) },
+                    patch: NodePatch::Element { tag: None, attributes: patch(attributes), styles: patch_styles(styles) },
                 }
             } else {
                 Operation::NodeInsert {

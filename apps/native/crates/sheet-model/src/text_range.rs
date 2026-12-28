@@ -350,7 +350,7 @@ impl TextRangePlan {
             if let Some(e) = piece.source.and_then(|s| s.wrapper) {
                 holder.clone_from(&e.id);
                 if e.styles != piece.styles {
-                    let styles = piece.styles.into_iter().filter(|(k, v)| e.styles.get(k) != Some(v)).map(|(k, v)| (k.to_string(), Some(v))).collect();
+                    let styles = piece.styles.into_iter().filter(|(k, v)| e.styles.get(k) != Some(v)).map(|(k, v)| (k, Some(v))).collect();
                     self.operations.push(Operation::NodePatch {
                         id: e.id.clone(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles },
                     });
@@ -359,7 +359,7 @@ impl TextRangePlan {
                 holder = new_id("text_run");
                 self.operations.push(Operation::NodeInsert { node: Node::Element(ElementNode {
                     id: holder.clone(), parent_id: Some(parent.into()), order, namespace: Namespace::Html,
-                    tag: "span".into(), attributes: BTreeMap::new(), styles: piece.styles,
+                    tag: "span".into(), attributes: Default::default(), styles: piece.styles,
                 }) });
             }
             if piece.selected { self.run_ids.push(holder.clone()); }

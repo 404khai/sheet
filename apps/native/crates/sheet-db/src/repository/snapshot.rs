@@ -30,9 +30,7 @@ pub struct Snapshot {
 }
 
 fn json(value: &impl Serialize) -> Result<Vec<u8>> {
-    let mut tree = serde_json::to_value(value).map_err(error)?;
-    tree.sort_all_objects();
-    let mut bytes = serde_json::to_vec_pretty(&tree).map_err(error)?;
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(error)?;
     bytes.push(b'\n');
     Ok(bytes)
 }
@@ -85,6 +83,7 @@ pub(super) fn read_document(dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) -
     doc.stylesheets = parse("styles.json", &take("styles.json")?)?;
     doc.components = parse("components.json", &take("components.json")?)?;
     doc.instances = parse("instances.json", &take("instances.json")?)?;
+    doc.adopt_legacy_declaration_order();
     if header.assets.iter().any(|(id, mime)| !safe_key(id) || !mime.starts_with("image/")) {
         return Err(error("Invalid image entry in document.json."));
     }

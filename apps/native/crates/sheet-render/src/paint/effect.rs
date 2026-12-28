@@ -9,6 +9,75 @@ use sheet_css::style::{BackgroundRepeat, EffectsStyle};
 
 use super::*;
 
+/// The outer element sees the artwork behind the entire box, even when its
+/// paint has been split into several layers for masks, borders or filters.
+pub(super) fn backdrop(mut e: El, s: &ComputedStyle, radii: &Radii, [w, h]: [f32; 2], nested: bool, blur_allowed: bool, base: impl FnOnce() -> El) -> El {
+    let Some(fx) = s.effects.as_deref().filter(|fx| !fx.backdrop_filter.is_empty()) else { return e };
+    if s.opacity <= 0.001 { return e.opacity(0.); }
+    if nested { e = e.corners(circular(radii)); }
+    // The lens shader has a single corner radius. Other outlines still get
+    // the frosted body and rim, without a second, mismatched silhouette.
+    let corners = plain_corners(radii, w, h);
+    let lens = fx.material.filter(|m| m.kind.glass() && corners.is_some_and(|r| r == [r[0]; 4]));
+    let mut before = Vec::new();
+    let layer = || el().absolute(0., 0.).size(w, h).corners(circular(radii));
+    let faded = s.opacity < 0.999;
+    if faded {
+        // Keep the content in a distinct opacity-only layer. Its last slot
+        // identifies the foreground, even for a single child or a fill.
+        e = layer().layer_opacity(s.opacity)
+            .child(e.absolute(0., 0.).key("backdrop/content"))
+            .child(el().absolute(0., 0.).size(w, h).effect(crate::glass::FOREGROUND));
+    }
+    // The lens samples the already filtered artwork. For a translucent lens,
+    // bracket both operations with a single save and composite.
+    let foreground = if faded && lens.is_some() {
+        before.push(crate::glass::save(layer()));
+        Some(std::mem::replace(&mut e, layer()))
+    } else { None };
+    let steps: Vec<_> = fx.backdrop_filter.iter().copied().filter(|op| match op {
+        FilterOp::Blur(v) => *v > 0. && (blur_allowed || fx.material.is_some() && corners.is_some()),
+        FilterOp::Color(color) => !color_matrix(*color).is_identity(),
+        FilterOp::DropShadow(_) => false,
+    }).collect();
+    // Keep Rune's fast path for the one blur and optional trailing matrix it
+    // can composite in a single draw. A multi-pass chain needs the unmodified
+    // backdrop until its final blend, including when the box is translucent.
+    let mut chain = steps.as_slice();
+    if (!faded || lens.is_some())
+        && let [FilterOp::Blur(v), tail @ ..] = chain && matches!(tail, [] | [FilterOp::Color(_)]) {
+        if blur_allowed {
+            let mut blur = rune::BackdropBlur::new(*v);
+            if let [FilterOp::Color(color)] = tail { blur = blur.color_matrix(color_matrix(*color)); }
+            e = e.backdrop_blur(blur);
+            chain = &[];
+        } else {
+            before.push(crate::glass::frost(layer(), *v));
+            chain = tail;
+        }
+    }
+    // Slots preceding the last one carry parameters only. Expand the one
+    // backdrop copy to cover every blur's sampling footprint.
+    let bleed = chain.iter().filter_map(|op| match op {
+        FilterOp::Blur(v) => Some((3. * v).ceil()),
+        _ => None,
+    }).sum::<f32>();
+    for (index, &op) in chain.iter().enumerate() {
+        let last = index + 1 == chain.len();
+        if last && lens.is_none() { e = crate::glass::filter(e, op, index, true, bleed); }
+        else { before.push(crate::glass::filter(layer(), op, index, last, bleed)); }
+    }
+    if let Some(m) = lens {
+        e = crate::glass::design(e, m, w, h);
+    }
+    if let Some(face) = foreground {
+        before.push(e);
+        e = crate::glass::composite(face);
+    }
+    if before.is_empty() && !faded { return e; }
+    base().children(before).child(e.absolute(0., 0.).key("backdrop/face"))
+}
+
 /// Clip shapes and masks are drawn at up to this many pixels a side.
 const MASK_SIDE: f32 = 2_048.0;
 
@@ -91,7 +160,7 @@ impl<'a> Placement<'a> {
     /// The color below the pictures and where it shows.
     fn ground(&self, part: Part, w: f32, h: f32) -> Option<(sheet_css::Rgba, Clip)> {
         let (s, fx, _) = self.owner?;
-        Some((s.background_color, self.clipped(fx.color_clip(), part, w, h)?))
+        Some((s.box_color().unwrap_or(s.background_color), self.clipped(fx.color_clip(), part, w, h)?))
     }
 
     /// Where picture `k` lands in a `w`×`h` box. `natural` is a picture's own size.
@@ -622,33 +691,28 @@ pub(crate) fn color_matrix(filter: ColorFilter) -> ColorMatrix {
     }
 }
 
-/// The color filters as matrices to apply in turn. CSS clamps the colors after each filter, so
-/// two become one only when the first can't leave the range.
-fn color_steps(filters: &[ColorFilter]) -> Vec<ColorMatrix> {
-    let clamps = |m: &ColorMatrix| m.to_rows()[..3].iter().any(|[r, g, b, _, offset]| {
+/// CSS clamps after every function. Combine adjacent matrices only if
+/// the first maps the entire RGB cube into the unit range.
+pub(crate) fn push_color(steps: &mut Vec<ColorMatrix>, filter: ColorFilter) {
+    let next = color_matrix(filter);
+    if let Some(last) = steps.last_mut() && !last.to_rows()[..3].iter().any(|[r, g, b, _, offset]| {
         let sum = |pick: fn(f32, f32) -> f32| offset + pick(*r, 0.0) + pick(*g, 0.0) + pick(*b, 0.0);
-        sum(f32::min) < -1e-4 || sum(f32::max) > 1.0 + 1e-4
-    });
-    let mut steps: Vec<ColorMatrix> = Vec::new();
-    for filter in filters {
-        let next = color_matrix(*filter);
-        let full = steps.len() == MOST_STEPS;
-        match steps.last_mut() {
-            Some(last) if full || !clamps(last) => *last = last.then(next),
-            _ => steps.push(next),
-        }
+        sum(f32::min) < 0. || sum(f32::max) > 1.
+    }) {
+        *last = last.then(next);
+    } else {
+        steps.push(next);
     }
-    steps
 }
 
 /// Recolors a finished subtree, then keeps what the mask covers. Rune's own color filter leaves
 /// pictures alone, so this runs on the drawn pixels.
-const SUBTREE: &str = r#"
+pub(crate) const SUBTREE: &str = r#"
 @fragment
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
-    let from = rune_sample_srgb(in.uv);
+    let sampled = rune_sample_srgb(in.uv);
     let settings = u_rune.params[0];
-    var c = from.rgb;
+    var c = sampled.rgb;
     let steps = i32(settings.y + 0.5);
     for (var i = 0; i < steps; i++) {
         let v = vec4<f32>(c, 1.0);
@@ -663,7 +727,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     if (settings.x > 0.5) {
         keep *= rune_tex0(in.uv).a;
     }
-    return rune_from_srgb(vec4<f32>(c, from.a * keep));
+    return rune_from_srgb(vec4<f32>(c, sampled.a * keep));
 }
 "#;
 
@@ -671,7 +735,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
 /// the shadow of both, so a filter in another order takes an element for each part.
 #[derive(Default)]
 struct Pass {
-    colors: Vec<ColorFilter>,
+    colors: Vec<ColorMatrix>,
     blur: f32,
     shadow: Option<sheet_css::paint::Shadow>,
 }
@@ -696,7 +760,7 @@ fn passes<'a>(steps: impl Iterator<Item = &'a FilterOp>, apart: bool) -> Vec<Pas
         let last = passes.len() - 1;
         let pass = &mut passes[last];
         let after = match step {
-            FilterOp::Color(_) => pass.blur > 0.0 || pass.shadow.is_some(),
+            FilterOp::Color(_) => pass.blur > 0.0 || pass.shadow.is_some() || pass.colors.len() == MOST_STEPS,
             FilterOp::Blur(blur) if *blur <= 0.0 => continue,
             FilterOp::Blur(_) => pass.shadow.is_some() || apart && !pass.colors.is_empty(),
             FilterOp::DropShadow(_) => pass.shadow.is_some(),
@@ -707,7 +771,7 @@ fn passes<'a>(steps: impl Iterator<Item = &'a FilterOp>, apart: bool) -> Vec<Pas
         let last = passes.len() - 1;
         let pass = &mut passes[last];
         match *step {
-            FilterOp::Color(step) => pass.colors.push(step),
+            FilterOp::Color(step) => push_color(&mut pass.colors, step),
             FilterOp::Blur(blur) => pass.blur = pass.blur.hypot(filter_blur_sigma(blur)),
             FilterOp::DropShadow(shadow) => pass.shadow = Some(shadow),
         }
@@ -723,6 +787,8 @@ pub(super) struct Effects<'a> {
     passes: Vec<Pass>,
     /// The one color step is `brightness()`, which Rune applies to each paint as it draws it.
     brightness: Option<f32>,
+    // Backdrop groups apply opacity after both the surface and its content.
+    defer_opacity: bool,
     keep: Keep,
 }
 
@@ -730,7 +796,7 @@ impl<'a> Effects<'a> {
     /// All the effects of `s`. The zoomed-out view leaves blurs and shadows out (`plain`).
     /// `pictures` tells that the box holds one, whose pixels `brightness()` has to change too.
     pub fn new(s: &'a ComputedStyle, plain: bool, keep: Keep, pictures: impl FnOnce() -> bool) -> Self {
-        let Some(fx) = s.effects.as_deref() else { return Self { s, fx: None, passes: vec![Pass::default()], brightness: None, keep } };
+        let Some(fx) = s.effects.as_deref() else { return Self { s, fx: None, passes: vec![Pass::default()], brightness: None, defer_opacity: false, keep } };
         let apart = keep == Keep::Any;
         let colors = |op: &&FilterOp| matches!(op, FilterOp::Color(_));
         // Rune's own brightness reaches everything one element draws, its shadow too. So it can
@@ -755,7 +821,7 @@ impl<'a> Effects<'a> {
         if masked && (last.blur > 0.0 || last.shadow.is_some()) || blend_mode(fx.blend) != BlendMode::Normal && last.shadow.is_some() {
             passes.push(Pass::default());
         }
-        Self { s, fx: Some(fx), passes, brightness, keep }
+        Self { s, fx: Some(fx), passes, brightness, defer_opacity: !plain && s.has_backdrop(), keep }
     }
 
     /// Whether the box is drawn inside other elements, which take its place.
@@ -772,7 +838,7 @@ impl<'a> Effects<'a> {
     /// that takes its place when it is nested. `layered` tells that the box draws more than one thing,
     /// which fade together.
     pub fn apply(self, mut e: El, w: f32, h: f32, masks: &[Option<Picture>], layered: bool, outer: impl FnOnce() -> El) -> El {
-        let Self { s, fx, passes, brightness, mut keep } = self;
+        let Self { s, fx, passes, brightness, defer_opacity, mut keep } = self;
         if let Some(brightness) = brightness {
             e = e.brightness(brightness);
         }
@@ -804,7 +870,7 @@ impl<'a> Effects<'a> {
         if let Some(fx) = fx {
             e = e.blend_mode(blend_mode(fx.blend));
         }
-        if s.opacity < 0.999 {
+        if !defer_opacity && s.opacity < 0.999 {
             e = if layered || last > 0 { e.layer_opacity(s.opacity) } else { e.opacity(s.opacity) };
         }
         e
@@ -813,16 +879,15 @@ impl<'a> Effects<'a> {
 
 /// Applies color filters to a finished subtree, and the box's `clip-path` and `mask` when it is
 /// `cut` here.
-fn recolor(e: El, s: &ComputedStyle, fx: &EffectsStyle, colors: &[ColorFilter], cut: bool, [w, h]: [f32; 2], masks: &[Option<Picture>]) -> El {
+fn recolor(e: El, s: &ComputedStyle, fx: &EffectsStyle, steps: &[ColorMatrix], cut: bool, [w, h]: [f32; 2], masks: &[Option<Picture>]) -> El {
     let masked = cut && (fx.clip.is_some() || !fx.mask_images.is_empty());
-    if !masked && colors.is_empty() {
+    if !masked && steps.is_empty() {
         return e;
     }
     thread_local! {
         static SPEC: ShaderSpec = ShaderSpec::new(SUBTREE);
     }
     let mask = if masked { mask(s, fx, w, h, masks) } else { None };
-    let steps = color_steps(colors);
     // Opacity is the one filter that changes alpha, and it changes nothing else.
     let alpha = steps.iter().map(|step| step.to_rows()[3][3]).product::<f32>();
     let mut shader = ElementShader::new(&SPEC.with(ShaderSpec::clone))

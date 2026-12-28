@@ -169,7 +169,8 @@ impl Document {
             nodes, roots, stylesheets, stylesheet_order: self.stylesheet_order.clone(),
             components: Default::default(), instances: Default::default(),
             metadata: Metadata {
-                page: self.metadata.page, page_one_name: self.metadata.page_one_name.clone(), stage_colors, ..Metadata::default()
+                page: self.metadata.page, page_one_name: self.metadata.page_one_name.clone(), stage_colors,
+                declarations_ordered: self.metadata.declarations_ordered, ..Metadata::default()
             },
         }
     }

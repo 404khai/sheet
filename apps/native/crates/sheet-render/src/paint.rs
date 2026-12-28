@@ -21,6 +21,7 @@ use crate::css_geom::{
 use crate::text_host::{color, span_boxes, spans, style};
 
 pub(crate) mod effect;
+mod overview;
 pub(crate) mod picture;
 pub(crate) mod record;
 pub use record::DisplayLists;
@@ -137,6 +138,8 @@ fn multiply(m: [f32; 6], n: [f32; 6]) -> [f32; 6] {
 }
 
 pub struct Paint<'a> {
+    /// Whether Rune emits ordinary backdrop blurs on the current renderer.
+    pub blur_allowed: bool,
     pub layout: &'a Layout,
     pub styled: &'a StyledTree,
     pub doc: &'a Document,
@@ -558,7 +561,7 @@ fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4]
             let layer = draw_layer(*layer, s, w, h, padding, [0.0; 4], images)?;
             Some(clipped(el().absolute(x, y).size(cw, ch).child(layer.absolute(-x, -y)), &inner, cw, ch))
         }
-        Layer::Fill => Some(base.corners(radii).fill(color(s.background_color))),
+        Layer::Fill => Some(base.corners(radii).fill(color(s.box_color()?))),
         Layer::Blended => effect::blended(s, w, h, padding, images).map(|mixed| base.corners(radii).pixels(&mixed)),
         Layer::Linear(angle, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.linear_gradient(angle, &st))),
         Layer::Radial(center, r, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.radial_gradient(center, r, &st))),
@@ -593,7 +596,7 @@ enum SvgPaint {
 }
 
 impl SvgPaint {
-    fn from_value(value: Option<&String>, inherited: Self, gradients: &std::collections::HashMap<String, sheet_css::Rgba>) -> Self {
+    fn from_value(value: Option<&String>, inherited: Self, gradients: &std::collections::HashMap<&str, sheet_css::Rgba>) -> Self {
         match value.map(|v| v.trim()) {
             None | Some("inherit" | "unset" | "revert") => inherited,
             Some("none") => Self::None,
@@ -627,7 +630,7 @@ impl SvgPaint {
     }
 }
 
-fn svg_alpha(value: Option<&String>) -> Option<f32> {
+fn svg_alpha(value: Option<&str>) -> Option<f32> {
     let value = value?.trim();
     let (value, scale) = value.strip_suffix('%').map_or((value, 1.0), |v| (v, 100.0));
     value.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| (v / scale).clamp(0.0, 1.0))
@@ -863,9 +866,7 @@ pub(crate) fn transform_svg_path(d: &str, m: [f32; 6]) -> String {
     out
 }
 
-fn collect_svg_gradients(styled: &StyledTree, root: usize) -> std::collections::HashMap<String, sheet_css::Rgba> {
-    let mut raw_stops: std::collections::HashMap<String, Vec<sheet_css::Rgba>> = std::collections::HashMap::new();
-    let mut hrefs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+fn collect_svg_gradients(styled: &StyledTree, root: usize) -> std::collections::HashMap<&str, sheet_css::Rgba> {
     fn stop_attr<'a>(styled: &'a StyledTree, idx: usize, attr: &str) -> Option<&'a str> {
         let attrs = &styled.nodes[idx].attributes;
         if let Some(v) = attrs.get(attr) {
@@ -878,17 +879,18 @@ fn collect_svg_gradients(styled: &StyledTree, root: usize) -> std::collections::
             })
         })
     }
-    fn walk(
-        styled: &StyledTree,
+    fn walk<'a>(
+        styled: &'a StyledTree,
         i: usize,
-        raw_stops: &mut std::collections::HashMap<String, Vec<sheet_css::Rgba>>,
-        hrefs: &mut std::collections::HashMap<String, String>,
+        colors: &mut std::collections::HashMap<&'a str, sheet_css::Rgba>,
+        hrefs: &mut std::collections::HashMap<&'a str, &'a str>,
     ) {
         let node = &styled.nodes[i];
         if let Some(tag) = node.tag() {
             if tag.eq_ignore_ascii_case("lineargradient") || tag.eq_ignore_ascii_case("radialgradient") {
                 if let Some(id) = node.attributes.get("id").filter(|s| !s.is_empty()) {
-                    let mut stops = Vec::new();
+                    let [mut r, mut g, mut b, mut a] = [0.0; 4];
+                    let mut stops = 0;
                     for &c in &node.children {
                         let cn = &styled.nodes[c];
                         if cn.tag().is_some_and(|t| t.eq_ignore_ascii_case("stop")) {
@@ -896,63 +898,47 @@ fn collect_svg_gradients(styled: &StyledTree, root: usize) -> std::collections::
                                 .and_then(parse_color)
                                 .map(|cv| cv.resolve(cn.style.color))
                                 .unwrap_or(sheet_css::Rgba::BLACK);
-                            let alpha = stop_attr(styled, c, "stop-opacity")
-                                .map(str::to_owned)
-                                .as_ref()
-                                .and_then(|s| svg_alpha(Some(s)))
-                                .unwrap_or(1.0);
-                            stops.push(color.with_alpha(color.a * alpha));
+                            let alpha = svg_alpha(stop_attr(styled, c, "stop-opacity")).unwrap_or(1.0);
+                            r += color.r;
+                            g += color.g;
+                            b += color.b;
+                            a += color.a * alpha;
+                            stops += 1;
                         }
                     }
-                    if !stops.is_empty() {
-                        raw_stops.insert(id.clone(), stops);
+                    if stops > 0 {
+                        let mean = |v: f32| (v / stops as f32).clamp(0.0, 1.0);
+                        colors.insert(id, sheet_css::Rgba { r: mean(r), g: mean(g), b: mean(b), a: mean(a) });
                     } else if let Some(h) = node.attributes.get("href").or_else(|| node.attributes.get("xlink:href"))
                         && let Some(target) = h.trim().strip_prefix('#')
                     {
-                        hrefs.insert(id.clone(), target.to_owned());
+                        hrefs.insert(id, target);
                     }
                 }
                 return;
             }
         }
         for &child in &node.children {
-            walk(styled, child, raw_stops, hrefs);
+            walk(styled, child, colors, hrefs);
         }
     }
-    walk(styled, root, &mut raw_stops, &mut hrefs);
-    let average = |stops: &[sheet_css::Rgba]| -> sheet_css::Rgba {
-        let n = stops.len() as f32;
-        let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for s in stops {
-            r += s.r as f32;
-            g += s.g as f32;
-            b += s.b as f32;
-            a += s.a;
+    let mut colors = std::collections::HashMap::new();
+    let mut hrefs = std::collections::HashMap::new();
+    walk(styled, root, &mut colors, &mut hrefs);
+    // Imported artwork often shares one set of stops across many gradients. Consume each
+    // link once, so chains reuse the same color and cycles terminate without recursion.
+    let mut chain = Vec::new();
+    for mut id in hrefs.keys().copied().collect::<Vec<_>>() {
+        while let Some(next) = hrefs.remove(id) {
+            chain.push(id);
+            id = next;
         }
-        sheet_css::Rgba {
-            r: (r / n).clamp(0.0, 1.0),
-            g: (g / n).clamp(0.0, 1.0),
-            b: (b / n).clamp(0.0, 1.0),
-            a: (a / n).clamp(0.0, 1.0),
+        if let Some(color) = colors.get(id).copied() {
+            colors.extend(chain.iter().map(|&name| (name, color)));
         }
-    };
-    let mut out = std::collections::HashMap::new();
-    for (id, stops) in &raw_stops {
-        out.insert(id.clone(), average(stops));
+        chain.clear();
     }
-    for (id, target) in hrefs {
-        for _ in 0..4 {
-            if let Some(stops) = raw_stops.get(&target) {
-                out.insert(id, average(stops));
-                break;
-            }
-            match out.get(&target).copied() {
-                Some(c) => { out.insert(id, c); break; }
-                None => break,
-            }
-        }
-    }
-    out
+    colors
 }
 
 #[derive(Clone, Copy)]
@@ -1427,7 +1413,7 @@ pub(crate) fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut imp
         i: usize,
         inh: SvgInherit<'a>,
         root: bool,
-        gradients: &std::collections::HashMap<String, sheet_css::Rgba>,
+        gradients: &std::collections::HashMap<&str, sheet_css::Rgba>,
         visit: &mut impl FnMut(SvgPath<'a>),
     ) {
         let node = &styled.nodes[i];
@@ -1446,8 +1432,8 @@ pub(crate) fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut imp
         let here = SvgInherit {
             fill: SvgPaint::from_value(a("fill"), inh.fill, gradients),
             stroke: SvgPaint::from_value(a("stroke"), inh.stroke, gradients),
-            fill_alpha: svg_alpha(a("fill-opacity")).unwrap_or(inh.fill_alpha),
-            stroke_alpha: svg_alpha(a("stroke-opacity")).unwrap_or(inh.stroke_alpha),
+            fill_alpha: svg_alpha(a("fill-opacity").map(String::as_str)).unwrap_or(inh.fill_alpha),
+            stroke_alpha: svg_alpha(a("stroke-opacity").map(String::as_str)).unwrap_or(inh.stroke_alpha),
             width: a("stroke-width").and_then(|w| w.trim_end_matches("px").parse().ok()).unwrap_or(inh.width),
             // The outer layout box applies the SVG root opacity.
             opacity: if root { 1.0 } else { inh.opacity * node.style.opacity },
@@ -1577,7 +1563,7 @@ impl Paint<'_> {
     fn solid(&self, i: usize) -> bool {
         let b = &self.layout.boxes[i];
         let s = &self.styled.nodes[b.styled].style;
-        !b.anonymous && s.background_color.a >= 1.0 && color_fills_box(s, b.padding)
+        !b.anonymous && s.box_color().is_some_and(|ink| ink.a >= 1.0) && color_fills_box(s, b.padding)
     }
 
     /// Whether what lies behind box `i` shows through it and mixes with its layers: it has no
@@ -1588,7 +1574,8 @@ impl Paint<'_> {
         b.anonymous || !self.solid(i) && s.opacity >= 1.0 && s.transforms().is_empty()
             && (s.position == Position::Static || s.z_index.is_none())
             && s.effects.as_deref().is_none_or(|fx| {
-                fx.blend == Blend::Normal && fx.clip.is_none() && fx.mask_images.is_empty() && fx.filter.is_empty() && fx.backdrop_blur == 0.0
+                fx.blend == Blend::Normal && fx.clip.is_none() && fx.mask_images.is_empty() && fx.filter.is_empty()
+                    && fx.backdrop_filter.is_empty()
             })
     }
 
@@ -1635,7 +1622,7 @@ impl Paint<'_> {
                 }
                 None => true,
             };
-            let opaque_cover = full_cover && node.style.background_color.a >= 1.0;
+            let opaque_cover = full_cover && node.style.box_color().is_some_and(|ink| ink.a >= 1.0);
             chain.push((idx, box_idx, full_cover));
             if opaque_cover {
                 break;
@@ -1652,7 +1639,7 @@ impl Paint<'_> {
             if !full_cover {
                 continue;
             }
-            let under = self.styled.nodes[idx].style.background_color;
+            let Some(under) = self.styled.nodes[idx].style.box_color() else { continue };
             let a = ground.a + under.a * (1.0 - ground.a);
             if a > 0.0 {
                 let over = |top: f32, below: f32| (top * ground.a + below * under.a * (1.0 - ground.a)) / a;
@@ -2041,6 +2028,12 @@ fn outside(b: &LaidBox, [left, top, right, bottom]: [f32; 4]) -> bool {
     !b.unclipped_svg && (x1 < left || y1 < top || x0 > right || y0 > bottom)
 }
 
+enum Children<'a> {
+    All,
+    Recorded(&'a mut Frame),
+    Mounted(Vec<(usize, El)>),
+}
+
 impl Paint<'_> {
     fn media_frame(&self, id: &str, node: &Styled, w: f32, h: f32) -> Option<MediaFrame> {
         self.media.frame(id).or_else(|| {
@@ -2129,7 +2122,42 @@ impl Paint<'_> {
         &self, i: usize, parent: [f32; 2], live: &dyn Fn(&str) -> Option<El>,
         wrap: &impl Fn(&str, [f32; 4], bool, El) -> El,
     ) -> Option<El> {
-        self.draw(i, parent, live, wrap, None)
+        self.draw(i, parent, live, wrap, Children::All)
+    }
+
+    /// An added page or a single large group of free-positioned frames can
+    /// keep its CSS box while the canvas mounts its children independently.
+    /// A transform or filter on the group would invalidate their paint bounds.
+    pub fn canvas_container(&self, parent: usize) -> Option<usize> {
+        let &[i] = self.layout.boxes.get(parent)?.children.as_slice() else { return None };
+        let b = &self.layout.boxes[i];
+        let node = &self.styled.nodes[b.styled];
+        if b.anonymous || b.children.is_empty()
+            || matches!(b.children.as_slice(), [only] if self.layout.boxes[*only].anonymous)
+            || !matches!(b.content, Content::Box) || !node.style.visible || node.style.opacity <= 0.001
+            || node.style.effects.as_deref().is_some_and(|fx| !fx.transforms.is_empty() || !fx.filter.is_empty())
+        {
+            return None;
+        }
+        if self.doc.is_page_node(node.node_id()?) {
+            return Some(i);
+        }
+        // Leave small groups, inline content and flow layouts on the normal
+        // paint path. Only split a group with many independent frames.
+        (b.children.len() >= 32 && b.children.iter().all(|&child| {
+            let frame = &self.layout.boxes[child];
+            !frame.anonymous && matches!(frame.content, Content::Box)
+                && self.styled.nodes[frame.styled].style.position == Position::Absolute
+        })).then_some(i)
+    }
+
+    /// Keep the container's background, clip, opacity and stacking around
+    /// the mounted children. Their positions are relative to its border box.
+    pub fn boxed_container(
+        &self, i: usize, parent: [f32; 2], frames: Vec<(usize, El)>, live: &dyn Fn(&str) -> Option<El>,
+        wrap: &impl Fn(&str, [f32; 4], bool, El) -> El,
+    ) -> Option<El> {
+        self.draw(i, parent, live, wrap, Children::Mounted(frames))
     }
 
     /// Zoomed-out level-of-detail paint: prunes sub-pixel boxes, illegible text runs, and
@@ -2304,7 +2332,7 @@ impl Paint<'_> {
 
     fn draw(
         &self, i: usize, parent: [f32; 2], live: &dyn Fn(&str) -> Option<El>,
-        wrap: &impl Fn(&str, [f32; 4], bool, El) -> El, mut frame: Option<&mut Frame>,
+        wrap: &impl Fn(&str, [f32; 4], bool, El) -> El, mut children: Children<'_>,
     ) -> Option<El> {
         let b = &self.layout.boxes[i];
         let node = &self.styled.nodes[b.styled];
@@ -2315,9 +2343,9 @@ impl Paint<'_> {
         let s = &node.style;
         let [x, y, w, h] = b.rect;
         let rect = [x - parent[0], y - parent[1], w, h];
-        let op = match frame.as_deref_mut() {
-            Some(frame) => frame.next(i)?,
-            None => Op::new(self.doc, self.styled, self.layout, i),
+        let op = match &mut children {
+            Children::Recorded(frame) => frame.next(i)?,
+            _ => Op::new(self.doc, self.styled, self.layout, i),
         };
         let base = || {
             let e = el().absolute(rect[0], rect[1]).size(w.max(0.0), h.max(0.0));
@@ -2365,7 +2393,11 @@ impl Paint<'_> {
         };
         let media = (!group.hidden).then(|| id.and_then(|id| self.media_frame(id, node, w, h))).flatten();
         let radii = group.radii;
-        let mut content = Vec::with_capacity(b.children.len() + 1);
+        let count = match &children {
+            Children::Mounted(frames) => frames.len(),
+            _ => b.children.len(),
+        };
+        let mut content = Vec::with_capacity(count + 1);
         content.extend(media.map(|px| media_layer(px, w, h, &radii)));
         if !group.hidden {
             match group.leaf.map(|leaf| *leaf) {
@@ -2380,18 +2412,26 @@ impl Paint<'_> {
                 },
             }
         }
-        let mut drawn = Vec::with_capacity(b.children.len());
-        if let Some(frame) = frame {
-            for _ in &b.children {
-                let c = frame.next_index()?;
-                if let Some(child) = self.draw(c, [x, y], live, wrap, Some(frame)) {
+        let mut drawn = Vec::with_capacity(count);
+        match children {
+            Children::Recorded(frame) => {
+                for _ in &b.children {
+                    let c = frame.next_index()?;
+                    if let Some(child) = self.draw(c, [x, y], live, wrap, Children::Recorded(frame)) {
+                        self.stack(i, c, child, live, &mut drawn);
+                    }
+                }
+            }
+            Children::Mounted(frames) => {
+                for (c, child) in frames {
                     self.stack(i, c, child, live, &mut drawn);
                 }
             }
-        } else {
-            for &c in in_paint_order(self.layout, self.styled, &b.children).iter() {
-                if let Some(child) = self.boxed_with(c, [x, y], live, wrap) {
-                    self.stack(i, c, child, live, &mut drawn);
+            Children::All => {
+                for &c in in_paint_order(self.layout, self.styled, &b.children).iter() {
+                    if let Some(child) = self.boxed_with(c, [x, y], live, wrap) {
+                        self.stack(i, c, child, live, &mut drawn);
+                    }
                 }
             }
         }
@@ -2406,7 +2446,7 @@ impl Paint<'_> {
                 layers: self.layers(group.layers, s, w, h, b.padding, &radii), clips: group.clips, soft: false, hidden: group.hidden,
             };
             let still = wrapper.is_none() && !b.unclipped_svg
-                && s.effects.as_deref().is_some_and(|fx| fx.filter_blur() > 0.0 && fx.backdrop_blur <= 0.0)
+                && s.effects.as_deref().is_some_and(|fx| fx.filter_blur() > 0.0 && fx.backdrop_filter.is_empty())
                 && b.children.iter().all(|&child| {
                     let [left, top, right, bottom] = self.layout.boxes[child].paint_bounds;
                     left >= x && top >= y && right <= x + w && bottom <= y + h
@@ -2419,11 +2459,7 @@ impl Paint<'_> {
             let own = if nested { el().absolute(0.0, 0.0).size(w.max(0.0), h.max(0.0)) } else { base() };
             let layered = layered || shell.layered(w, h);
             let e = effects.apply(shell.around(own, s, w, h, content), w, h, &effect::masks(self.doc, self.styled, b, self.images), layered, &base);
-            match s.backdrop_blur() {
-                // The outermost element is the one with something behind it.
-                blur if blur > 0.0 => (if nested { e.corners(circular(&radii)) } else { e }).backdrop_blur(blur),
-                _ => e,
-            }
+            effect::backdrop(e, s, &radii, [w, h], nested, self.blur_allowed, base)
         };
         if let Some(id) = id {
             e = wrap(id, rect, group.clips, e);

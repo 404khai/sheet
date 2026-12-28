@@ -1,22 +1,13 @@
 //! Liquid glass inside the window (macOS). Native `NSGlassEffectView` only sees what is behind
 //! the window, so chrome floating over Sheet's own content (the canvas toolbar, menus, the
-//! palette, slider and segmented knobs) is drawn here instead: each `El::effect(LENS)` slot
+//! palette, slider and segmented knobs) is drawn here instead: each glass slot
 //! becomes a rune-fx lens that refracts, frosts and rims what Rune drew beneath it.
 //!
 //! An element opts in with [`glass_layer`] as its first child; the slot's data says how frosted
 //! the glass is, how much it leans toward its own shade (so text on it stays readable) and
 //! which grey that shade is. Other platforms never mount a slot and keep their flat chrome.
 
-use rune::compose::{Compositor, DeviceKey, EffectSlot, Frame};
-use rune::render::{EffectPhase, EffectSite};
-use rune::wgpu;
-use rune::{El, effect};
-use rune_fx::{Fx, FxFrame, FxOptions, FxRenderer, FxSlot, LensParams, Shape, rgb};
-
-use crate::App;
-
-/// The effect mark every glass slot carries.
-pub const LENS: u32 = 0x4c45;
+use rune::{El, el};
 
 /// How a piece of chrome wears its glass.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,104 +61,5 @@ pub const ON: bool = cfg!(target_os = "macos");
 /// The glass slot to put first inside an element: it fills the element's box (and corner
 /// radius) and draws the lens there, under the element's other children.
 pub fn glass_layer(g: Glass, radius: f32) -> El {
-    effect(LENS).effect_data([g.frost, g.veil, g.shade, g.bevel]).effect_backdrop(true).absolute(0.0, 0.0).w_full().h_full().radius(radius)
-}
-
-/// The lens for one slot. No lens shadow and no multiplicative tint: both read as a grey,
-/// dirty glass. The body leans toward its shade through `veil` only; where the window is
-/// clear (its vibrancy) the glass stays that clear too (vendored rune-fx keeps the backdrop's
-/// alpha). The rim is a thin specular line, brightest where it faces the light (top left) with
-/// a fainter counter-light (bottom right). On dark glass it stays quiet: a bright one reads as a
-/// white outline, not light on glass. Light glass (shade 0.85 and up) takes a stronger one.
-fn lens(d: [f32; 4]) -> LensParams {
-    let shade = d[2].clamp(0.0, 1.0);
-    let g = (shade * 255.0).round() as u32;
-    let rim = if shade >= 0.85 { 0.7 } else { 0.38 };
-    LensParams {
-        bevel: d[3].max(2.0),
-        depth: d[3].max(2.0) * 0.6,
-        dispersion: 0.08,
-        magnification: 1.0,
-        frost: d[0].clamp(0.0, 1.0),
-        shadow: 0.0,
-        rim,
-        tint: rgb((g << 16) | (g << 8) | g),
-        tint_amount: 0.0,
-        veil: d[1].clamp(0.0, 1.0),
-        ..Default::default()
-    }
-}
-
-fn shape(slot: &EffectSlot<'_>) -> Shape {
-    let [x, y, w, h] = slot.rect.map(|v| v / slot.scale);
-    let radius = slot.instance.radii.iter().map(|v| v.abs()).fold(0.0, f32::max) / slot.scale;
-    Shape::rounded(x, y, w, h, radius)
-}
-
-/// Mounts chrome lenses on macOS; elsewhere the UI draws as Rune renders it.
-#[derive(Default)]
-pub struct GlassCompositor {
-    key: Option<(DeviceKey, wgpu::TextureFormat)>,
-    fx: Option<FxRenderer>,
-}
-
-impl Compositor<App> for GlassCompositor {
-    fn animating(&self) -> bool {
-        false
-    }
-
-    fn release_gpu(&mut self) {
-        *self = Self::default();
-    }
-
-    fn render(&mut self, frame: &mut Frame<'_, App>) {
-        let key = (frame.device_key(), frame.format);
-        if self.key != Some(key) {
-            self.fx = None;
-            self.key = Some(key);
-        }
-        let (device, queue, size, format) = (frame.device, frame.queue, frame.size, frame.format);
-        let mut at = Vec::new();
-        let mut layers = Vec::new();
-        let mut placements = Vec::new();
-        if ON {
-            for slot in frame.rt.effect_slots().filter(|slot| slot.scale > 0.0 && slot.mark == LENS) {
-                at.push(slot.index);
-                layers.push(Fx::lens(lens(slot.data)).on(shape(&slot)));
-                placements.push(FxSlot::default().scale(slot.scale).clip(slot.instance.clip, slot.instance.fade));
-            }
-        }
-        let rt = &mut *frame.rt;
-        let clear = rt.clear_color();
-        frame.ui.set_fade_stops(rt.fade_stops());
-        frame.ui.prepare(device, queue, &mut rt.text.atlas, &rt.instances, size);
-        if layers.is_empty() {
-            frame.ui.draw(frame.encoder, frame.target, clear);
-            return;
-        }
-        let fx = self.fx.get_or_insert_with(|| {
-            let mut fx = FxRenderer::new(device, format, FxOptions { dither: true });
-            fx.add_format(device, wgpu::TextureFormat::Rgba16Float);
-            fx
-        });
-        fx.set_srgb_blend(rt.srgb_blend());
-        fx.prepare_with_encoder(
-            device,
-            queue,
-            frame.encoder,
-            &FxFrame { viewport: [size.0, size.1], scale: 1.0, layers: &layers, backdrop: None, sources: &[] },
-            &placements,
-        );
-        frame.ui.draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site: &EffectSite<'_>| {
-            let Ok(k) = at.binary_search(&site.index) else { return };
-            match phase {
-                EffectPhase::Backdrop(enc) => {
-                    if let Some(backdrop) = site.backdrop {
-                        fx.blur_backdrop(device, queue, enc, backdrop, k);
-                    }
-                }
-                EffectPhase::Draw(pass) => fx.draw_layer_in(pass, site.format, site.origin, k),
-            }
-        });
-    }
+    sheet_render::glass::chrome(el().absolute(0.0, 0.0).w_full().h_full().radius(radius), [g.frost, g.veil, g.shade, g.bevel])
 }

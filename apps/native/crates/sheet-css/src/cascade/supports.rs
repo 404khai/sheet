@@ -58,7 +58,7 @@ fn balanced(s: &str) -> bool {
 
 fn supported_selector(selector: &Selector) -> bool {
     selector.parts.iter().all(|(part, _)| part.pseudos.iter().all(|pseudo| match pseudo {
-        Pseudo::Never => false,
+        Pseudo::Never | Pseudo::Has => false,
         Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) | Pseudo::NthChild { of: Some(list), .. } => list.iter().all(supported_selector),
         _ => true,
     }))
@@ -88,6 +88,10 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "background-origin" => tokens::split_top(v, ',').into_iter().all(|s| paint::BoxArea::parse(s).is_some()),
         "background-clip" | "-webkit-background-clip" => tokens::split_top(v, ',').into_iter().all(|s| paint::BackgroundClip::parse(s).is_some()),
         "filter" => v == "none" || tokens::split_ws(v).into_iter().all(|f| paint::filter_op(f, &units).is_some()),
+        "backdrop-filter" | "-webkit-backdrop-filter" => v == "none" || tokens::split_ws(v).into_iter().all(|f| {
+            matches!(paint::filter_op(f, &units), Some(paint::FilterOp::Blur(_) | paint::FilterOp::Color(_)))
+        }),
+        sheet_model::material::PROPERTY => v == "none" || sheet_model::material::Material::parse(v).is_some(),
         "mix-blend-mode" => v == "normal" || paint::parse_blend(v) != paint::Blend::Normal,
         "background-blend-mode" => tokens::split_top(v, ',').into_iter()
             .all(|s| s == "normal" || paint::parse_blend(s) != paint::Blend::Normal),

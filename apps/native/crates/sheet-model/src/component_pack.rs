@@ -272,7 +272,7 @@ impl Ids<'_> {
 }
 
 fn copy_stylesheet(style: &StyleSheet, ids: &mut Ids<'_>) -> StyleSheet {
-    let mut copy = StyleSheet { id: ids.fresh("stylesheet"), name: style.name.clone(), order: style.order, rules: HashMap::new(), rule_order: Vec::new() };
+    let mut copy = StyleSheet { id: ids.fresh("stylesheet"), name: style.name.clone(), order: style.order, rules: Default::default(), rule_order: Vec::new() };
     for rule in style.ordered_rules() {
         let id = ids.fresh("rule");
         copy.rule_order.push(id.clone());

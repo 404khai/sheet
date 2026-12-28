@@ -50,7 +50,7 @@ fn copy(conn: &Connection, id: &str) -> Result<Option<String>, DbError> {
         .optional()
         .map_err(sql("read draft"))?;
     let Some((design, draft, json, created, updated)) = row else { return Ok(None) };
-    let mut doc = match Document::parse(&json) {
+    let mut doc = match Document::parse(json) {
         Ok(doc) => doc,
         Err(e) => {
             eprintln!("Sheet could not copy the draft “{draft}” of {design} ({e}). It stays in the database.");
