@@ -105,6 +105,7 @@ fn marquee_previews_in_both_directions_and_escape_preserves_the_selection() {
     assert_eq!(selection(&rt), ids[2..]);
     rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Mods::NONE });
     rt.frame(0.016);
+    assert!(rt.state.editor().expect("editor").gesture.is_idle());
     assert!(rt.presented("canvas/marquee").is_none());
     assert_eq!(selection(&rt), ids[2..]);
     sweep(&mut rt, [450., 300.], [30., 10.], Mods::NONE);

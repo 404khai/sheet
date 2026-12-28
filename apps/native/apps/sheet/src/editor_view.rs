@@ -1849,8 +1849,12 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     if let Gesture::ZoomMarquee { start, now } | Gesture::Selecting { start, now: Some(now), .. } = &ed.gesture {
         let [x, y, w, h] = drag_rect(*start, *now);
         let z = ed.zoom;
+        // Escape is an animated key event on the macOS canvas. The drag preview
+        // must disappear immediately even while the inspector is sliding.
         layer = layer.child(
-            el().key("canvas/marquee").absolute(x * z, y * z).size((w * z).max(1.0), (h * z).max(1.0)).fill(t.selection.alpha(0.08)).border(1.0, t.selection),
+            el().key("canvas/marquee").transition(rune::Transition::none())
+                .absolute(x * z, y * z).size((w * z).max(1.0), (h * z).max(1.0))
+                .fill(t.selection.alpha(0.08)).border(1.0, t.selection),
         );
     }
     if !ed.pen.is_empty() {
