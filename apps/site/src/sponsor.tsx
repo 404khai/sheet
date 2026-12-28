@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { t } from './i18n'
 import { Icon } from './icons'
 import { GitHubMark } from './marks'
-import { githubHandle, readProfile, xHandle, type Profile, type PurchaseStatus, type Sponsor, type SponsorFeed } from './sponsors'
+import { githubHandle, minimumCents, readProfile, xHandle, type Profile, type PurchaseStatus, type Sponsor, type SponsorFeed } from './sponsors'
 import './sponsor.css'
 
 function useSponsors() {
@@ -161,7 +161,6 @@ function Receipt({ receipt, close }: { receipt: string; close: () => void }) {
   )
 }
 
-const defaultCents = 1000
 const dollars = (cents: number) => '$' + (cents / 100).toFixed(cents % 100 ? 2 : 0)
 
 function SponsorDialog({ onClose, receipt, feed }: { onClose: () => void; receipt: string; feed?: SponsorFeed }) {
@@ -172,9 +171,9 @@ function SponsorDialog({ onClose, receipt, feed }: { onClose: () => void; receip
   const [person, setPerson] = useState<Profile>({ name: '', github: '', x: '' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const minimum = quote?.minimumCents ?? defaultCents
+  const minimum = quote?.minimumCents ?? minimumCents
   const presets = [minimum, ...[1000, 2500, 5000, 10000].filter(value => value > minimum)].slice(0, 3)
-  const cents = amount === undefined ? Math.max(minimum, defaultCents) : Math.round(Number(amount) * 100)
+  const cents = amount === undefined ? minimum : Math.round(Number(amount) * 100)
   const enabled = feed?.enabled ?? !!quote
   const test = feed?.test ?? quote?.test
   const tooLow = amount !== '' && cents < minimum

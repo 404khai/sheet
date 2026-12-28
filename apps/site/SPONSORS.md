@@ -4,7 +4,15 @@ The hero opens a one-time Dodo Payments checkout for Murmur Pro. The proceeds fu
 
 ## Connect Dodo Payments
 
-Use a separate product for Sheet so the existing Murmur checkout stays unchanged. In each Dodo environment, set up a **one-time USD product** with [Pay What You Want](https://docs.dodopayments.com/developer-resources/dynamic-pricing-checkout) enabled and no discounts or purchasing power parity. The form reads the product minimum when opened and enforces a floor of $5. A $10 product minimum gives $10, $25 and $50 presets plus a custom amount. Describe the lifetime Murmur Pro access and its manual delivery by email. Confirm the offer and selling domain with Dodo under its [merchant policy](https://docs.dodopayments.com/miscellaneous/merchant-acceptance) before accepting real payments.
+Use a separate product for Sheet so the existing Murmur checkout stays unchanged. Set up a **one-time USD product** with [Pay What You Want](https://docs.dodopayments.com/developer-resources/dynamic-pricing-checkout) enabled. Leave product-level price discounts and purchasing power parity off. The form reads the product minimum when opened and enforces a floor of $5 before codes. At that minimum the presets are $5, $10 and $25. Describe the lifetime Murmur Pro access and its manual delivery by email. Confirm the offer and selling domain with Dodo under its [merchant policy](https://docs.dodopayments.com/miscellaneous/merchant-acceptance) before accepting real payments.
+
+### Local currencies and discount codes
+
+- Enable [Adaptive Currency](https://docs.dodopayments.com/features/adaptive-currency) in Dodo’s pricing settings and UPI under payment methods. The Worker preselects India and INR for visitors in India. Buyers can edit their country and currency. Dodo decides which methods are eligible for the device and region.
+- For [Indian checkout](https://docs.dodopayments.com/features/payment-methods/india), select India, INR and UPI. Buyers can scan the QR code with a UPI app such as Google Pay. Dodo’s [separate Google Pay wallet button](https://docs.dodopayments.com/features/payment-methods/digital-wallets) is unavailable in India.
+- Create eligible codes in Dodo and include the Sheet product if you restrict them. Buyers select **Apply discount code** in the [hosted checkout](https://docs.dodopayments.com/developer-resources/checkout-session) order summary. Dodo calculates the discount, conversion and taxes.
+
+### Webhook and credentials
 
 Create a [webhook](https://docs.dodopayments.com/api-reference/webhooks/create-webhook) in the matching Dodo environment. Subscribe to these events.
 
@@ -49,7 +57,7 @@ In Dodo Payments, open successful payments for the Sheet product, check the paym
 
 The Worker creates a hosted checkout with one server-selected product and the chosen amount in USD cents. It saves the public profile and private order details in a SQLite Durable Object. Dodo collects billing details. The site strips Dodo’s query parameters on return and checks the order on the server.
 
-The Worker verifies each raw webhook with the Dodo SDK, reads the current payment from Dodo, and checks its checkout session, product, quantity, currency and amount. A return visit can also verify the payment through Dodo’s API. The browser cannot mark a purchase paid. Replayed deliveries are idempotent. Full refunds and unresolved or lost disputes remove the credit. Won or cancelled disputes restore it when the payment is still valid.
+The Worker verifies each raw webhook with the Dodo SDK and reads the current payment from Dodo. It checks the order, session, product and quantity. For USD payments without codes it checks the exact amount with or without tax. For converted or discounted totals it checks the original USD amount in the server-set metadata and confirms the succeeded payment ID against the hosted checkout session. A return visit can also verify the payment through Dodo’s API. The browser cannot mark a purchase paid. Replayed deliveries are idempotent. Full refunds and unresolved or lost disputes remove the credit. Won or cancelled disputes restore it when the payment is still valid.
 
 The public feed contains display names, optional handles and a local identifier. Avatars use GitHub first, then [unavatar for X](https://unavatar.io/), then an initial. Sheet does not save checkout emails or card details. The Worker cleans up abandoned orders and delivery IDs after seven days.
 

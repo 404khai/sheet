@@ -18,6 +18,7 @@ function setup(t, bindings = {}) {
   const state = {
     cart: undefined,
     lookups: 0,
+    session: { id: 'cks_1', payment_id: 'pay_1', payment_status: 'succeeded' },
     price: { type: 'one_time_price', currency: 'USD', pay_what_you_want: true, price: 500 },
     payment: {
       payment_id: 'pay_1', checkout_session_id: 'cks_1', currency: 'USD', total_amount: 955,
@@ -46,7 +47,7 @@ function setup(t, bindings = {}) {
         state.payment.metadata = state.cart.metadata
         return Response.json({ session_id: 'cks_1', checkout_url: 'https://test.checkout.dodopayments.com/cks_1' })
       }
-      if (url.pathname === '/checkouts/cks_1') return Response.json({ id: 'cks_1', payment_id: 'pay_1' })
+      if (url.pathname === '/checkouts/cks_1') return Response.json(state.session)
       assert.equal(url.pathname, '/payments/pay_1')
       state.lookups++
       return Response.json(state.payment)
@@ -54,7 +55,8 @@ function setup(t, bindings = {}) {
   }))
   t.after(() => mf.dispose())
   const get = path => mf.dispatchFetch(endpoint + path, { redirect: 'manual' })
-  const checkout = (overrides = {}, origin = new URL(endpoint).origin) => mf.dispatchFetch(endpoint + '/checkout', {
+  const checkout = (overrides = {}, origin = new URL(endpoint).origin, country = 'US') => mf.dispatchFetch(endpoint + '/checkout', {
+    cf: { country },
     method: 'POST', headers: { origin, 'content-type': 'application/json' },
     body: JSON.stringify({ profile, cents: 955, ...overrides }),
   })
@@ -105,6 +107,64 @@ test('a $10 Dodo minimum allows $10 and higher orders and rejects only smaller a
   second.state.price.price = 1000
   assert.equal((await second.checkout({ cents: 2500 })).status, 200)
   assert.equal(second.state.cart.product_cart[0].amount, 2500)
+})
+
+test('India defaults to INR, keeps payment methods open and permits codes on the hosted page', async t => {
+  const { get, checkout, state, deliver, feed } = setup(t)
+  assert.equal((await (await get('/pricing')).json()).minimumCents, 500)
+  assert.equal((await checkout({ cents: 500 }, undefined, 'IN')).status, 200)
+  const { cart, payment } = state
+  assert.deepEqual(cart.billing_address, { country: 'IN' })
+  assert.equal(cart.billing_currency, 'INR')
+  assert.equal(cart.allowed_payment_method_types, undefined)
+  assert.equal(cart.feature_flags.allow_discount_code, true)
+  assert.equal(cart.feature_flags.allow_currency_selection, true)
+  assert.equal(cart.feature_flags.allow_customer_editing_country, true)
+  assert.equal(cart.customization.show_order_details, true)
+  assert.equal(cart.product_cart[0].amount, 500)
+  assert.equal(cart.metadata.sheet_usd_cents, '500')
+  payment.currency = 'INR'
+  payment.total_amount = 45200
+  assert.equal((await deliver('payment.succeeded')).status, 200)
+  assert.equal((await feed()).people.length, 1)
+  payment.refund_status = 'full'
+  await deliver('refund.succeeded')
+  assert.deepEqual((await feed()).people, [])
+})
+
+test('Dodo chooses currency elsewhere and applies the buyer’s code to the original cart', async t => {
+  const { state, checkout, deliver, feed } = setup(t)
+  await checkout({ cents: 500, discount_codes: ['UNTRUSTED'], billing_currency: 'INR' })
+  assert.equal(state.cart.billing_currency, undefined)
+  assert.equal(state.cart.billing_address, undefined)
+  assert.equal(state.cart.discount_codes, undefined)
+  assert.equal(state.cart.feature_flags.allow_discount_code, true)
+  state.payment.total_amount = 400
+  assert.equal((await deliver('payment.succeeded')).status, 503)
+  state.payment.discounts = [{ discount_id: 'dsc_1' }]
+  assert.equal((await deliver('payment.succeeded')).status, 200)
+  assert.equal((await feed()).people.length, 1)
+})
+
+test('converted and discounted totals require the exact paid session and original USD amount', async t => {
+  const { state, checkout, deliver, get, feed } = setup(t)
+  await checkout({ cents: 500 })
+  state.payment.currency = 'INR'
+  state.payment.total_amount = 38000
+  state.payment.discounts = [{ discount_id: 'dsc_2' }]
+  state.payment.metadata.sheet_usd_cents = '600'
+  assert.equal((await deliver('payment.succeeded')).status, 503)
+  state.payment.metadata.sheet_usd_cents = '500'
+  state.session.payment_id = 'pay_unrelated'
+  assert.equal((await deliver('payment.succeeded')).status, 503)
+  state.session.payment_id = 'pay_1'
+  state.session.payment_status = 'processing'
+  assert.equal((await deliver('payment.succeeded')).status, 503)
+  assert.deepEqual((await feed()).people, [])
+  state.session.payment_status = 'succeeded'
+  const status = await get('/status/' + state.cart.metadata.sheet_order)
+  assert.deepEqual(await status.json(), { status: 'tested' })
+  assert.equal((await feed()).people.length, 1)
 })
 
 test('checkout rechecks a changed price and never increases the selected amount', async t => {

@@ -70,11 +70,20 @@ async function checkout(request: Request, env: Env, store: DurableObjectStub<Spo
 
   const ref = crypto.randomUUID()
   const origin = new URL(request.url).origin
+  // UPI needs both an Indian billing address and INR. Leave payment methods
+  // unrestricted so Dodo can offer all options eligible for the buyer's device.
+  const india = request.cf?.country === 'IN'
   const session = await client.checkoutSessions.create({
     product_cart: [{ product_id: productId, quantity: 1, amount: order.cents }],
-    metadata: { source: 'sheet_sponsor', sheet_order: ref, sponsor_name: profile.name },
-    billing_currency: 'USD',
-    feature_flags: { allow_discount_code: false, allow_currency_selection: false, redirect_immediately: true },
+    metadata: { source: 'sheet_sponsor', sheet_order: ref, sponsor_name: profile.name, sheet_usd_cents: String(order.cents) },
+    ...(india && { billing_address: { country: 'IN' }, billing_currency: 'INR' }),
+    customization: { checkout_variant: 'standard', show_order_details: true },
+    feature_flags: {
+      allow_currency_selection: true,
+      allow_customer_editing_country: true,
+      allow_discount_code: true,
+      redirect_immediately: true,
+    },
     return_url: `${origin}/api/sponsors/return/${ref}`,
     cancel_url: `${origin}/api/sponsors/cancel`,
   })
@@ -157,6 +166,23 @@ type Order = {
   status: PurchaseStatus; payment: string | null; checked: number
 }
 
+function hasDiscount(payment: DodoPayments.Payment) {
+  return Boolean(payment.discounts?.some(item => item.discount_id) || payment.discount_id)
+}
+
+function validTotal(payment: DodoPayments.Payment, cents: number) {
+  const { currency, total_amount: total, metadata } = payment
+  const tax = payment.tax ?? 0
+  if (!Number.isSafeInteger(total) || total < 0 || !Number.isSafeInteger(tax) || tax < 0 || tax > total) return false
+  const discounted = hasDiscount(payment)
+  // Older USD-only sessions had no original-price metadata. Only accept those
+  // with their original exact amount check.
+  if (metadata.sheet_usd_cents !== undefined && metadata.sheet_usd_cents !== String(cents)) return false
+  if (currency === 'USD' && !discounted) return total === cents || total - tax === cents
+  if (metadata.sheet_usd_cents !== String(cents) || (!discounted && !total)) return false
+  return currency === 'USD' ? total - tax <= cents : /^[A-Z]{3}$/.test(currency)
+}
+
 export class Sponsors extends DurableObject<Env> {
   private sql = this.ctx.storage.sql
 
@@ -204,7 +230,7 @@ export class Sponsors extends DurableObject<Env> {
       if (this.sql.exec('SELECT 1 FROM deliveries WHERE id = ?', delivery).toArray().length) return true
       // An exception escaping this block resets the object and all connected browsers.
       try {
-        await this.reconcile(payment, delivery, event)
+        await this.reconcile(payment, { delivery, event })
         return true
       } catch {
         return false
@@ -220,8 +246,8 @@ export class Sponsors extends DurableObject<Env> {
         && Date.now() - row.checked >= 5000 && configured(this.env)) {
         this.sql.exec('UPDATE orders SET checked = ? WHERE ref = ?', Date.now(), ref)
         try {
-          const payment = (await dodo(this.env).checkoutSessions.retrieve(row.session)).payment_id
-          if (payment) await this.reconcile(payment)
+          const session = await dodo(this.env).checkoutSessions.retrieve(row.session)
+          if (session.payment_id) await this.reconcile(session.payment_id, { session })
         } catch {
           return 'pending'
         }
@@ -230,8 +256,10 @@ export class Sponsors extends DurableObject<Env> {
     })
   }
 
-  private async reconcile(id: string, delivery?: string, event?: string) {
-    const payment = await dodo(this.env).payments.retrieve(id)
+  private async reconcile(id: string, options: { delivery?: string; event?: string; session?: DodoPayments.CheckoutSessionStatus }) {
+    const { delivery, event } = options
+    const client = dodo(this.env)
+    const payment = await client.payments.retrieve(id)
     const ref = payment.metadata?.sheet_order
     if (typeof ref !== 'string' || payment.metadata.source !== 'sheet_sponsor') return
     const row = this.order(ref)
@@ -244,9 +272,16 @@ export class Sponsors extends DurableObject<Env> {
     let status: PurchaseStatus
     if (payment.status === 'succeeded') {
       const cart = payment.product_cart
-      const priceMatches = payment.total_amount === row.cents || payment.total_amount - (payment.tax ?? 0) === row.cents
       if (cart?.length !== 1 || cart[0].product_id !== row.product || cart[0].quantity !== 1
-        || payment.currency !== 'USD' || !priceMatches) throw new Error('Checkout mismatch')
+        || !validTotal(payment, row.cents)) throw new Error('Checkout mismatch')
+      if (payment.currency !== 'USD' || hasDiscount(payment)) {
+        // Dodo applies FX, taxes and discount codes after the server sets the USD cart.
+        // Confirm that the final payment belongs to that exact, paid checkout.
+        const session = options.session ?? await client.checkoutSessions.retrieve(row.session)
+        if (session.id !== row.session || session.payment_id !== id || session.payment_status !== 'succeeded') {
+          throw new Error('Checkout not confirmed')
+        }
+      }
       const reversed = payment.refund_status === 'full'
         || payment.disputes.some(item => !['dispute_won', 'dispute_cancelled'].includes(item.dispute_status))
       status = reversed ? 'revoked' : live(this.env) ? 'active' : 'tested'
