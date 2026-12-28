@@ -2649,6 +2649,19 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             let deepest = ed.hit(p).filter(|id| Some(id) != ed.page.as_ref());
             ed.stop_motion();
             let mods = d.press_mods();
+            // Text editing takes precedence even when a rich-text container
+            // also has child boxes that could start a marquee.
+            if !mods.shift && d.clicks >= 2
+                && let Some(id) = &deepest
+                && ed.begin_canvas_text(id)
+            {
+                let owner = ed.canvas_text.as_ref().map(|c| c.owner.clone());
+                if let Some(id) = &owner { navigation::reveal_row(ed, id, tx); }
+                ed.select(owner);
+                ed.gesture = Gesture::Inert;
+                tx.focus("canvas-text", false);
+                return;
+            }
             // Defer a background click so a drag can select siblings without first
             // clearing the selection or moving their frame. Cmd/Ctrl still grabs it.
             if ed.tool == Tool::Select && !(mods.cmd || mods.ctrl)
@@ -2666,19 +2679,6 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                     ed.select(None);
                 }
                 ed.gesture = Gesture::Inert;
-                return;
-            }
-            // A double click on text edits it in place: the text under the pointer, however
-            // deep, not the layer one click deeper.
-            if d.clicks >= 2
-                && let Some(id) = &deepest
-                && ed.begin_canvas_text(id)
-            {
-                let owner = ed.canvas_text.as_ref().map(|c| c.owner.clone());
-                if let Some(id) = &owner { navigation::reveal_row(ed, id, tx); }
-                ed.select(owner);
-                ed.gesture = Gesture::Inert;
-                tx.focus("canvas-text", false);
                 return;
             }
             // Pressing one of several selected layers keeps them all, to drag them together.
@@ -2760,7 +2760,10 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                     let shift = d.press_mods().shift;
                     if now.is_some() || d.dx.hypot(d.dy) > crate::snapping::SLOP {
                         ed.select_marquee(frame.as_deref(), drag_rect(start, at), shift);
-                    } else if let Some(id) = frame {
+                    } else if let Some(frame) = frame {
+                        // The drag belongs to the innermost frame, but a click
+                        // still drills down or Shift-toggles at the current depth.
+                        let id = pointer_target(ed, &frame, d.press_mods(), d.clicks);
                         ed.select_pointer(id, shift);
                         if !shift { ed.approach_click(); }
                     } else {

@@ -14,16 +14,17 @@ struct Clip {
     depth: usize,
 }
 
-#[derive(Default)]
-pub(super) struct Clips {
+pub(super) struct Marquee {
+    /// Left, top, right and bottom in page coordinates.
+    bounds: [f32; 4],
     transforms: Vec<BoxTransform>,
     areas: Vec<Clip>,
 }
 
-impl Clips {
+impl Marquee {
     /// All candidate siblings share the same clip chain.
-    pub(super) fn new(ed: &Editor, parent: usize) -> Self {
-        let mut clips = Self::default();
+    pub(super) fn new(ed: &Editor, parent: usize, bounds: [f32; 4]) -> Self {
+        let mut marquee = Self { bounds, transforms: Vec::new(), areas: Vec::new() };
         for i in std::iter::successors(Some(parent), |&i| ed.styled.nodes[i].parent) {
             let node = &ed.styled.nodes[i];
             let Some(&j) = node.node_id().and_then(|id| ed.layout.by_node.get(id)) else { continue };
@@ -33,21 +34,21 @@ impl Clips {
                 // area_shape already resolves the outer radii and subtracts the borders.
                 // The canvas uses those inner radii directly, even for asymmetric borders.
                 let (rect, radii) = area_shape(BoxArea::Padding, b.rect, &node.style, b.padding);
-                clips.areas.push(Clip { rect, radii, depth: clips.transforms.len() });
+                marquee.areas.push(Clip { rect, radii, depth: marquee.transforms.len() });
             }
             if !node.style.transforms().is_empty() {
-                clips.transforms.push(BoxTransform::new(b.rect, &node.style));
+                marquee.transforms.push(BoxTransform::new(b.rect, &node.style));
             }
         }
-        clips
+        marquee
     }
 
     fn local(&self, clip: &Clip, point: Point) -> Point {
         self.transforms[..clip.depth].iter().fold(point, |p, transform| transform.project(p))
     }
 
-    pub(super) fn intersects(&self, rect: [f32; 4], style: &ComputedStyle) -> bool {
-        if self.areas.is_empty() { return true; }
+    /// The entire transformed box must be enclosed and some of it must be visible.
+    pub(super) fn selects(&self, rect: [f32; 4], style: &ComputedStyle) -> bool {
         let [l, t, width, height] = rect;
         if width <= 0. || height <= 0. { return false; }
         let mut points = [[l, t], [l + width, t], [l + width, t + height], [l, t + height]];
@@ -55,9 +56,16 @@ impl Clips {
             // Forward projection keeps tiny but visible scales that cannot be inverted.
             let transform = BoxTransform::new(rect, style);
             points = points.map(|p| transform.project(p));
-            let [a, b, _, d] = points;
-            if (b[0] - a[0]) * (d[1] - a[1]) == (b[1] - a[1]) * (d[0] - a[0]) { return false; }
         }
+
+        // A diagonal line has a nonempty bounding box. Check the actual
+        // projected area even on open pages and under transformed ancestors.
+        let projected = self.transforms.iter().fold(points, |quad, transform| quad.map(|p| transform.project(p)));
+        let [a, b, _, d] = projected;
+        if (b[0] - a[0]) * (d[1] - a[1]) == (b[1] - a[1]) * (d[0] - a[0]) { return false; }
+        let [left, top, right, bottom] = self.bounds;
+        if !projected.iter().all(|&[x, y]| x >= left && x <= right && y >= top && y <= bottom) { return false; }
+        if self.areas.is_empty() { return true; }
 
         // Keep one polygon in the parent's space. Evaluate each cut in the
         // corresponding ancestor's space, so disjoint visible pieces never count.

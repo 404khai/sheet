@@ -153,6 +153,75 @@ fn frame_marquee_adds_whole_siblings_and_they_move_in_one_undo_step() {
 }
 
 #[test]
+fn nested_frame_marquee_selects_its_children_and_clicks_still_drill_down() {
+    let mut rt = canvas(|ed, db| {
+        let html = "<main style='position:absolute;left:40px;top:40px;width:460px;height:340px'>
+            <section style='position:absolute;left:40px;top:40px;width:320px;height:220px;overflow:hidden'>
+                <div style='position:absolute;left:40px;top:40px;width:30px;height:30px'></div>
+                <div style='position:absolute;left:120px;top:40px;width:90px;height:30px'>Label</div>
+            </section>
+        </main><div style='position:absolute;left:560px;top:40px;width:80px;height:80px'></div>";
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("fixture");
+        ed.transact(db, sheet_model::Transaction::new("Nested frame", plan.operations));
+    });
+    let ed = rt.state.editor().expect("editor");
+    let roots = ed.doc.roots.clone();
+    let frame = ed.index.children(&roots[0])[0].clone();
+    let children = ed.index.children(&frame).to_vec();
+    let before = ed.revision();
+    sweep(&mut rt, [100., 100.], [101., 101.], Mods::NONE);
+    assert_eq!(selection(&rt), roots[..1]);
+    sweep(&mut rt, [110., 100.], [110., 100.], Mods::NONE);
+    assert_eq!(selection(&rt), std::slice::from_ref(&frame));
+    select(&mut rt, &[]);
+    sweep(&mut rt, [100., 100.], [175., 165.], Mods::NONE);
+    assert_eq!(selection(&rt), children[..1]);
+    sweep(&mut rt, [320., 190.], [160., 100.], Mods::SHIFT);
+    assert_eq!(selection(&rt), children);
+    assert_eq!(rt.state.editor().expect("editor").revision(), before);
+
+    // Shift-click stays at the selected ancestor's level, and the next
+    // drag through the nested frame moves both selected roots.
+    select(&mut rt, &roots[..1]);
+    sweep(&mut rt, [580., 60.], [580., 60.], Mods::SHIFT);
+    assert_eq!(selection(&rt), roots);
+    sweep(&mut rt, [100., 100.], [100., 100.], Mods::SHIFT);
+    assert_eq!(selection(&rt), roots[1..]);
+    select(&mut rt, &roots);
+    sweep(&mut rt, [100., 100.], [127., 129.], Mods::NONE);
+    assert_eq!(selection(&rt), roots);
+    assert_eq!(rect(&rt, &roots[0])[..2], [67., 69.]);
+    assert_eq!(rect(&rt, &roots[1])[..2], [587., 69.]);
+}
+
+#[test]
+fn marquee_excludes_unclipped_layers_flattened_to_diagonal_lines() {
+    let mut rt = canvas(|ed, db| {
+        let html = "<div style='position:absolute;left:100px;top:100px;width:60px;height:40px;transform:rotate(45deg) scale(1,0)'></div>
+            <div style='position:absolute;left:240px;top:100px;width:60px;height:40px;transform:rotate(45deg) scale(1,2)'></div>";
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("fixture");
+        ed.transact(db, sheet_model::Transaction::new("Rotated layers", plan.operations));
+    });
+    let ids = rt.state.editor().expect("editor").doc.roots.clone();
+    sweep(&mut rt, [40., 40.], [420., 250.], Mods::NONE);
+    assert_eq!(selection(&rt), ids[1..]);
+}
+
+#[test]
+fn marquee_excludes_layers_flattened_by_the_page_transform() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_page(db);
+        let page = ed.page.clone().expect("page");
+        ed.add_rect(db, [100., 100., 60., 40.]);
+        ed.patch_styles(db, &page, [("transform".into(), Some("rotate(45deg) scale(1,0)".into()))].into(), "Flatten page");
+        ed.select_marquee(None, [-4000., -4000., 8000., 8000.], false);
+        assert!(ed.selected.is_none());
+    });
+}
+
+#[test]
 fn marquee_on_an_added_page_skips_hidden_and_locked_layers() {
     let mut rt = canvas(|ed, db| {
         ed.add_rect(db, [50., 50., 30., 30.]);

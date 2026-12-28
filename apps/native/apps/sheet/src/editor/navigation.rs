@@ -198,12 +198,12 @@ impl Editor {
         self.refresh_common_styles();
     }
 
-    /// Only a hit on the frame itself counts as blank space. Text, shapes, instances
-    /// and frames held as part of a multi-selection keep their ordinary drag.
+    /// A blank part of a populated HTML frame at any depth. A press inside
+    /// a multi-selected layer still holds the whole selection for moving.
     pub fn frame_background(&self, id: &str) -> bool {
-        self.doc.element(id).is_some_and(|e| e.parent_id == self.page && e.namespace == sheet_model::Namespace::Html)
+        self.doc.element(id).is_some_and(|e| e.namespace == sheet_model::Namespace::Html)
             && !self.in_instance.contains(id)
-            && (self.additional_selection.is_empty() || !self.is_selected(id))
+            && self.held_layer(id).is_none()
             && self.index.children(id).iter().any(|child| self.doc.element(child).is_some() && self.layout.by_node.contains_key(child))
     }
 
@@ -226,19 +226,16 @@ impl Editor {
         }
         let scope = frame.or(self.page.as_deref());
         let container = &self.styled.nodes[parent];
-        let clips = clip::Clips::new(self, parent);
+        let bounds = [x, y, x + w, y + h];
+        let marquee = clip::Marquee::new(self, parent, bounds);
         let inside = |i: usize| {
             let id = self.frame_id(i)?;
             let style = &self.styled.nodes[i].style;
             if !style.visible || style.opacity <= 0.001 { return None; }
-            let [l, t, width, height] = Self::projected_rect(&self.styled, &self.layout, id)?;
-            let enclosed = width > 0. && height > 0. && l >= x && t >= y && l + width <= x + w && t + height <= y + h;
-            if !enclosed { return None; }
             let rect = self.layout.boxes[*self.layout.by_node.get(id)?].rect;
-            if !clips.intersects(rect, style) { return None; }
-            self.can_move(id).then(|| id.to_owned())
+            (marquee.selects(rect, style) && self.can_move(id)).then(|| id.to_owned())
         };
-        let mut layers: Vec<_> = if let Some(near) = self.sibling_candidates(scope, [x, y, x + w, y + h]) {
+        let mut layers: Vec<_> = if let Some(near) = self.sibling_candidates(scope, bounds) {
             near.into_iter().filter_map(|i| inside(self.layout.boxes[i].styled)).collect()
         } else {
             container.children.iter().copied().filter_map(inside).collect()

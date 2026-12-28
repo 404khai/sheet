@@ -2156,11 +2156,6 @@ impl Editor {
         let Some((_, styled, layout)) = preview else {
             return self.layout.by_node.get(id).map(|&i| self.layout.boxes[i].rect);
         };
-        Self::projected_rect(styled, layout, id)
-    }
-
-    /// Page bounds of the border box, including its own and its ancestors' CSS transforms.
-    fn projected_rect(styled: &StyledTree, layout: &Layout, id: &str) -> Option<[f32; 4]> {
         let [x, y, w, h] = layout.boxes[*layout.by_node.get(id)?].rect;
         let mut points = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
         let mut at = styled.by_id.get(id).copied();
