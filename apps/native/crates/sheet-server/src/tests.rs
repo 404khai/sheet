@@ -4275,3 +4275,42 @@ fn phone_frames_report_scaled_insets_and_validate_overrides_before_writing() {
     assert_eq!(desktop["revision"], 3);
     assert!(desktop.get("device").is_none());
 }
+
+#[test]
+fn scoped_style_reads_preserve_inheritance_sources_and_cross_frame_rules() {
+    use crate::canvas_layout::{Boxes, PageCache};
+    use sheet_model::{Transaction, html::Target};
+
+    for css in [
+        ":root{--ink:#1749ad}main{color:var(--ink)}",
+        ":root{--ink:#1749ad}main+main{color:var(--ink)}main:nth-child(3){color:#9e531f}",
+        ":root{--ink:#1749ad}main{container-type:inline-size}@container(min-width:100px){span{color:var(--ink)}}",
+    ] {
+        let db = sheet_db::Db::in_memory().expect("db");
+        let id = db.create("Inspection").expect("design").id;
+        let blank = db.get(&id).expect("read").document;
+        let body = (0..5).map(|i| format!(
+            "<main style='position:absolute;top:10px;left:{}px;width:120px;height:80px'><span>Label</span></main>", i * 150
+        )).collect::<String>();
+        let plan = blank.import_html(&format!("<style>{css}</style>{body}"), Target::Append { parent: None }).expect("html");
+        db.apply(&id, 0, &Transaction::new("Insert", plan.operations), "test").expect("save");
+        let (_, doc) = db.current_design(&id).expect("load");
+        let cache = PageCache::default();
+        let geometry = Boxes::new(&doc, &db, &cache).page(&None).clone();
+        let index = doc.index();
+        let ids = [plan.roots[1].clone(), index.children(&plan.roots[1])[0].clone(), index.children(&plan.roots[2])[0].clone()].into();
+        let env = sheet_css::Env { viewport: sheet_render::page_box(&doc, &None) };
+        let full = sheet_css::StyledTree::inspect(&doc, &None, env, &ids, &geometry.sizes, Default::default());
+        let scoped = geometry.inspect(&doc, &None, &ids);
+        assert_eq!(scoped.len(), 3);
+        for id in &ids {
+            assert_eq!(scoped[id].effective, full[id].effective, "{css}");
+            assert_eq!(scoped[id].declared, full[id].declared, "{css}");
+            assert_eq!(scoped[id].sources.len(), full[id].sources.len());
+            for (key, source) in &full[id].sources {
+                assert_eq!(scoped[id].sources[key].declaration, source.declaration);
+                assert_eq!(scoped[id].sources[key].variables, source.variables);
+            }
+        }
+    }
+}

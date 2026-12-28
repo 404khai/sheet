@@ -1806,3 +1806,38 @@ fn malformed_and_overly_nested_math_expressions_are_rejected() {
     let resolved = extreme.width.resolve(100.0).expect("finite resolved length");
     assert!((resolved - 1.0).abs() < 1e-5, "expected ~1px, got {resolved}");
 }
+
+#[test]
+fn structural_selectors_are_static_and_nested_input_states_reach_play() {
+    let uses_input = |s| crate::selector::parse_element_list(s).expect("selectors")
+        .iter().any(crate::selector::Selector::uses_input);
+    for s in [":root", "article:nth-child(even)", "[title=':hover']", ":not(:empty)", ".row\\:active"] {
+        assert!(!uses_input(s), "{s}");
+    }
+    for s in ["a:hover", "main:active .text", ":where(:focus-within, .box)", "button:not(:is(:focus-visible))",
+        ":nth-child(2 of :hover, :focus)", "a, input:checked"] {
+        assert!(uses_input(s), "{s}");
+    }
+}
+
+#[test]
+fn sparse_inspection_keeps_the_scope_ancestors_siblings_and_empty_state() {
+    use std::collections::HashSet;
+    let doc = Document::empty("d", "Wide", 0.);
+    for sibling in [false, true] {
+        let css = if sibling { "i + section:last-child {width:27px}" } else { "section {width:27px}" };
+        let html = format!("<style>:root{{--accent:#354151}}main{{color:var(--accent)}}{css}section:empty{{width:1px}}</style>\
+            <main>{}<section><b></b></section></main>", "<i></i>".repeat(100));
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("html");
+        let doc = doc.apply(&sheet_model::Transaction::new("Wide", plan.operations)).expect("apply").document;
+        let target = doc.index().children(&plan.roots[0]).last().expect("last child").clone();
+        let inspect = |ids| StyledTree::inspect(&doc, &None, Env { viewport: (1000., 800.) }, &ids, &Default::default(), Default::default());
+        let sparse = inspect(HashSet::from([target.clone()]));
+        let full = inspect(doc.nodes.keys().cloned().collect());
+        assert_eq!(sparse[&target].declared["width"], "27px");
+        assert_eq!(sparse[&target].effective["color"], "#354151");
+        assert_eq!(sparse[&target].declared, full[&target].declared);
+        assert_eq!(sparse[&target].effective, full[&target].effective);
+        assert_eq!(sparse[&target].sources["color"].variables, full[&target].sources["color"].variables);
+    }
+}

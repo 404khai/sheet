@@ -370,7 +370,8 @@ impl<V> Extend<(Key, V)> for Props<V> {
 
 impl<V> FromIterator<(Key, V)> for Props<V> {
     fn from_iter<T: IntoIterator<Item = (Key, V)>>(iter: T) -> Self {
-        let mut out = Props::new();
+        let iter = iter.into_iter();
+        let mut out = Props { entries: Vec::with_capacity(iter.size_hint().0.min(64)) };
         out.extend(iter);
         out
     }
@@ -414,7 +415,9 @@ impl<'de, V: Deserialize<'de>> Deserialize<'de> for Props<V> {
                 f.write_str("a map of names to values")
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Props<V>, A::Error> {
-                let mut out = Props::new();
+                // Tagged nodes usually know the exact count. A single
+                // attribute shouldn't reserve room for four on every node.
+                let mut out = Props { entries: Vec::with_capacity(map.size_hint().unwrap_or(0).min(64)) };
                 while let Some((key, value)) = map.next_entry::<Key, V>()? {
                     out.insert(key, value);
                 }

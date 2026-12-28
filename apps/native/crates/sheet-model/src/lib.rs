@@ -431,9 +431,18 @@ impl Document {
 
     /// Roots in document order (the `roots` list, which the TS engine keeps sorted).
     pub fn ordered_roots(&self) -> Vec<NodeId> {
-        let mut roots: Vec<NodeId> = self.roots.iter().filter(|id| self.nodes.contains_key(*id)).cloned().collect();
-        roots.sort_by(|a, b| self.nodes[a].order().total_cmp(&self.nodes[b].order()));
-        roots
+        self.sorted_roots(|_| true)
+    }
+
+    /// Fetch each order once. Use the authored roots, not all parentless
+    /// nodes (which include component templates). Ties keep authored order.
+    fn sorted_roots(&self, include: impl Fn(&Node) -> bool) -> Vec<NodeId> {
+        let mut roots: Vec<_> = self.roots.iter().filter_map(|id| {
+            let node = self.nodes.get(id)?;
+            include(node).then(|| (id, node.order()))
+        }).collect();
+        roots.sort_by(|a, b| a.1.total_cmp(&b.1));
+        roots.into_iter().map(|(id, _)| id.clone()).collect()
     }
 
     pub fn ordered_stylesheets(&self) -> Vec<&StyleSheet> {

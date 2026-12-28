@@ -24,7 +24,7 @@ pub mod workers;
 #[path = "workers_web.rs"]
 pub mod workers;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use sheet_css::{Env, StyledTree};
@@ -117,11 +117,14 @@ fn merge_parts(parts: Vec<(StyledTree, Option<Layout>)>, size: (f32, f32)) -> (S
     let total_styled: usize = 1 + parts.iter().map(|(st, _)| st.nodes.len().saturating_sub(1)).sum::<usize>();
     let total_boxes: usize = 1 + parts.iter().map(|(_, lay)| lay.as_ref().map_or(0, |l| l.boxes.len().saturating_sub(1))).sum::<usize>();
     let with_layout = parts.first().is_some_and(|(_, l)| l.is_some());
+    let shared_index = with_layout && parts.iter().all(|(st, lay)| lay.as_ref().is_some_and(|lay| {
+        st.nodes.len() == lay.boxes.len() && Arc::ptr_eq(&st.by_id, &lay.by_node)
+    }));
     let mut styled_nodes = Vec::with_capacity(total_styled);
     let mut styled_by_id = HashMap::with_capacity(total_styled);
     let mut root_styled_children = Vec::new();
     let mut lay_boxes = Vec::with_capacity(total_boxes);
-    let mut lay_by_node = HashMap::with_capacity(total_boxes);
+    let mut lay_by_node = HashMap::with_capacity(if shared_index { 0 } else { total_boxes });
     let mut root_box_children = Vec::new();
     styled_nodes.push(parts[0].0.nodes[0].clone());
     if let Some(l) = &parts[0].1 {
@@ -129,6 +132,25 @@ fn merge_parts(parts: Vec<(StyledTree, Option<Layout>)>, size: (f32, f32)) -> (S
     }
     for (mut st, lay) in parts {
         let s_off = styled_nodes.len() - 1;
+        // Consume the layout first so a shared map has a single owner
+        // when we move its keys into the merged style index.
+        if let Some(mut lay) = lay {
+            let b_off = lay_boxes.len() - 1;
+            root_box_children.extend(lay.boxes[0].children.iter().map(|&c| c + b_off));
+            if !shared_index {
+                lay_by_node.extend(Arc::unwrap_or_clone(lay.by_node).into_iter().map(|(id, i)| (id, i + b_off)));
+            }
+            for mut item in lay.boxes.drain(1..) {
+                if s_off != 0 || b_off != 0 {
+                    let b = Arc::make_mut(&mut item);
+                    b.styled += s_off;
+                    for c in &mut b.children {
+                        *c += b_off;
+                    }
+                }
+                lay_boxes.push(item);
+            }
+        }
         root_styled_children.extend(st.nodes[0].children.iter().map(|&c| c + s_off));
         styled_by_id.extend(Arc::unwrap_or_clone(st.by_id).into_iter().map(|(id, i)| (id, i + s_off)));
         for mut node in st.nodes.drain(1..) {
@@ -143,26 +165,13 @@ fn merge_parts(parts: Vec<(StyledTree, Option<Layout>)>, size: (f32, f32)) -> (S
             }
             styled_nodes.push(node);
         }
-        let Some(mut lay) = lay else { continue };
-        let b_off = lay_boxes.len() - 1;
-        root_box_children.extend(lay.boxes[0].children.iter().map(|&c| c + b_off));
-        lay_by_node.extend(Arc::unwrap_or_clone(lay.by_node).into_iter().map(|(id, i)| (id, i + b_off)));
-        for mut item in lay.boxes.drain(1..) {
-            if s_off != 0 || b_off != 0 {
-                let b = Arc::make_mut(&mut item);
-                b.styled += s_off;
-                for c in &mut b.children {
-                    *c += b_off;
-                }
-            }
-            lay_boxes.push(item);
-        }
     }
     Arc::make_mut(&mut styled_nodes[0]).children = root_styled_children;
     let styled = StyledTree { nodes: styled_nodes, by_id: Arc::new(styled_by_id), container_queries: false, sibling_selectors: false };
     let layout = with_layout.then(|| {
         Arc::make_mut(&mut lay_boxes[0]).children = root_box_children;
-        let mut layout = Layout { boxes: lay_boxes, by_node: Arc::new(lay_by_node), size, page_size: size };
+        let by_node = if shared_index { styled.by_id.clone() } else { Arc::new(lay_by_node) };
+        let mut layout = Layout { boxes: lay_boxes, by_node, size, page_size: size };
         layout.recompute_root_bounds();
         layout
     });
@@ -331,7 +340,7 @@ pub fn relayout_root_mut(
     }
     let Some(&old_box) = layout.by_node.get(root) else { return false };
     let Some(page_root) = layout.boxes.first() else { return false };
-    if !page_root.children.contains(&old_box) {
+    if page_root.children.binary_search(&old_box).is_err() {
         return false;
     }
     let Some(&old_styled) = styled.by_id.get(root) else { return false };
@@ -349,7 +358,7 @@ pub fn relayout_root_mut(
         return false;
     }
     let same_span = |siblings: &[usize], start: usize, len: usize, fresh_len: usize| {
-        siblings.iter().position(|&i| i == start).is_some_and(|pos| {
+        siblings.binary_search(&start).is_ok_and(|pos| {
             let end = siblings.get(pos + 1).copied().unwrap_or(len);
             end - start == fresh_len - 1
         })
@@ -396,7 +405,7 @@ pub fn relayout_root_live(doc: &Document, _page: &PageId, images: &Images, style
     }
     let old_box = *layout.by_node.get(root)?;
     let page_root = layout.boxes.first()?;
-    if !page_root.children.contains(&old_box) {
+    if page_root.children.binary_search(&old_box).is_err() {
         return None;
     }
     let old_styled = *styled.by_id.get(root)?;
@@ -420,7 +429,7 @@ pub fn relayout_root_live(doc: &Document, _page: &PageId, images: &Images, style
     // Replace just that range. Comparing sizes alone would miss a reorder or a
     // formerly hidden box taking another's place.
     let same_span = |siblings: &[usize], start: usize, len: usize, fresh_len: usize| {
-        siblings.iter().position(|&i| i == start).is_some_and(|pos| {
+        siblings.binary_search(&start).is_ok_and(|pos| {
             let end = siblings.get(pos + 1).copied().unwrap_or(len);
             end - start == fresh_len - 1
         })
@@ -529,6 +538,7 @@ pub fn relayout_root_live(doc: &Document, _page: &PageId, images: &Images, style
 pub fn changed_frames(old: &Document, new: &Document, page: &PageId, layout: &Layout) -> Option<Vec<sheet_model::NodeId>> {
     // Of the metadata only the page size lays anything out; `updated_at` moves on every save.
     if old.roots != new.roots
+        || old.metadata.layer_states != new.metadata.layer_states
         || old.stylesheet_order != new.stylesheet_order
         || old.metadata.page != new.metadata.page
         || old.components != new.components
@@ -538,21 +548,30 @@ pub fn changed_frames(old: &Document, new: &Document, page: &PageId, layout: &La
         return None;
     }
     let tops = &layout.boxes.first()?.children;
-    let visible = new.visible_roots(page);
+    // Both trees store children in preorder. Changed layers only need
+    // root membership, not a second sorted, owned copy of the entire page.
+    let roots = std::cell::OnceCell::new();
+    let visible = |id: &str| match page {
+        Some(page) => id == page && new.is_page_node(id),
+        None => new.nodes.contains_key(id) && !new.is_page_node(id) && roots.get_or_init(|| {
+            new.roots.iter().map(String::as_str).collect::<HashSet<_>>()
+        }).contains(id),
+    };
     let top_of = |doc: &Document, id: &str| -> Option<sheet_model::NodeId> {
         let mut at = id;
         loop {
-            if layout.by_node.get(at).is_some_and(|b| tops.contains(b)) {
-                return visible.iter().any(|v| v == at).then(|| at.to_owned());
+            if layout.by_node.get(at).is_some_and(|b| tops.binary_search(b).is_ok()) {
+                return visible(at).then(|| at.to_owned());
             }
             at = doc.nodes.get(at)?.parent_id()?;
         }
     };
     let most = (tops.len() / 2).max(1);
     let mut frames: Vec<sheet_model::NodeId> = Vec::new();
+    let mut seen = HashSet::new();
     let mut note = |top: Option<sheet_model::NodeId>| -> Option<()> {
         let top = top?;
-        if !frames.contains(&top) {
+        if seen.insert(top.clone()) {
             if frames.len() == most {
                 return None;
             }

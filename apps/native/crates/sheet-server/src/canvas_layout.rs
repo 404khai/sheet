@@ -25,6 +25,27 @@ impl Geometry {
     pub fn rect(&self, id: &str) -> Option<[f32; 4]> {
         self.rects.get(id).copied()
     }
+
+    /// A geometry hit already knows which Page 1 roots can be styled
+    /// independently. A small read need not sort, copy and walk every
+    /// other frame again. Keep the whole scope if any root is uncertain.
+    pub fn inspect(
+        &self, doc: &Document, page: &PageId, ids: &HashSet<NodeId>,
+    ) -> HashMap<NodeId, sheet_css::cascade::Inspection> {
+        let env = sheet_css::Env { viewport: sheet_render::page_box(doc, page) };
+        if page.is_none() && ids.len() < self.independent.len() {
+            let roots: Option<HashSet<&str>> = ids.iter()
+                .map(|id| doc.top_of(id).filter(|root| self.independent.contains(*root)))
+                .collect();
+            if let Some(roots) = roots {
+                let roots: Vec<_> = roots.into_iter().map(str::to_owned).collect();
+                return sheet_css::StyledTree::inspect_roots(
+                    doc, &roots, env, ids, &self.sizes, Default::default(), None,
+                );
+            }
+        }
+        sheet_css::StyledTree::inspect(doc, page, env, ids, &self.sizes, Default::default())
+    }
 }
 
 type Slot = Arc<OnceLock<(Arc<Geometry>, bool)>>;
@@ -293,6 +314,9 @@ impl<'d> Boxes<'d> {
                     } else { continue };
                     geometry.flows.insert(id.to_owned(), flow);
                 }
+                // Simple boards can share their box and style indices.
+                // Release the other owner before moving out the keys.
+                drop(styled);
                 let ids = Arc::unwrap_or_clone(layout.by_node);
                 geometry.rects.extend(
                     ids.into_iter()

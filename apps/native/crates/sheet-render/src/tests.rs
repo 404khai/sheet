@@ -5396,3 +5396,34 @@ fn visibility_three_capture_respects_the_layer_and_ancestor_clip_and_opacity() {
         assert_eq!(svg_of(&html).contains("data:image/png;base64,"), shown, "SVG, {extra}");
     }
 }
+
+#[test]
+fn parallel_boards_share_identity_maps_and_changes_keep_the_right_root() {
+    use sheet_model::frames::{FrameSpec, frame_node};
+    let mut doc = Document::empty("boards", "Boards", 0.);
+    for i in 0..512 {
+        let board = frame_node(FrameSpec {
+            name: "Card", parent: None, order: i as f64, width: 120., height: 75.,
+            left: (i % 40 * 150) as f64, top: (i / 40 * 95) as f64,
+        });
+        doc.roots.push(board.id().to_owned());
+        doc.nodes.insert(board.id().to_owned(), board);
+    }
+    let images = Images::default();
+    let (styled, layout) = lay_out(&doc, &None, &images);
+    assert!(Arc::ptr_eq(&styled.by_id, &layout.by_node));
+    for (i, id) in doc.roots.iter().enumerate() {
+        assert_eq!(styled.by_id[id], i + 1);
+        assert_eq!(layout.boxes[layout.by_node[id]].rect[0], (i % 40 * 150) as f32);
+    }
+    let last = doc.roots.last().expect("last board").clone();
+    let mut after = doc.clone();
+    let Some(Node::Element(node)) = after.nodes.get_mut(&last) else { panic!("last frame") };
+    node.styles.insert("width".into(), "143px".into());
+    assert_eq!(changed_frames(&doc, &after, &None, &layout), Some(vec![last.clone()]));
+    let (next, moved) = relayout_root(&after, &None, &images, &styled, &layout, &last).expect("splice");
+    assert_eq!(moved.boxes[next.by_id[&last]].rect[2], 143.);
+    assert_eq!(layout.boxes[layout.by_node[&last]].rect[2], 120.);
+    after.metadata.layer_states.entry(doc.roots[1].clone()).or_default().hidden = true;
+    assert!(changed_frames(&doc, &after, &None, &layout).is_none(), "a hidden sibling needs the full page");
+}

@@ -164,14 +164,20 @@ impl Element for DocEl<'_, '_> {
 /// those that apply only under the pointer. `@keyframes` blocks style no element and are left
 /// out; `@container` rules are listed whatever the container's size.
 pub fn rules_for(doc: &Document, viewport: (f32, f32), id: &str) -> Vec<Matched> {
-    let index = doc.index();
+    if doc.stylesheets.is_empty() { return Vec::new(); }
     let mut top = id;
     while let Some(parent) = doc.nodes.get(top).and_then(|node| node.parent_id()) {
         top = parent;
     }
     let page = doc.is_page_node(top).then(|| top.to_owned());
-    let roots = doc.visible_roots(&page);
-    let rest = DocEl { doc, index: &index, id: Some(id), roots: &roots, hovered: None, probe: None };
+    rules_for_roots(doc, viewport, id, &doc.visible_roots(&page))
+}
+
+/// Reuse the roots supplied to the inspector. A subset is valid only when
+/// the active stylesheets have no sibling-dependent selectors.
+pub fn rules_for_roots(doc: &Document, viewport: (f32, f32), id: &str, roots: &[String]) -> Vec<Matched> {
+    let index = doc.index();
+    let rest = DocEl { doc, index: &index, id: Some(id), roots, hovered: None, probe: None };
     let hover = DocEl { hovered: Some(id), ..rest };
     let mut out = Vec::new();
     for sheet in doc.ordered_stylesheets() {

@@ -7753,3 +7753,18 @@ fn tailwind_conversion_keeps_conflicting_declarations_inline() {
     assert!(code.contains("marginLeft"), "conflicting declarations stay as inline CSS in authored order: {code}");
     assert!(!code.contains("ml-"), "{code}");
 }
+
+#[test]
+fn page_and_layer_order_keep_ties_and_exclude_detached_or_missing_roots() {
+    let mut doc = Document::empty("d", "Order", 0.);
+    for (id, order, page) in [("b", 3., false), ("a", 3., false), ("p", 8., true), ("c", 1., false), ("q", 2., true), ("detached", 0., false)] {
+        let attrs = if page { [(PAGE_ATTRIBUTE.into(), id.to_owned())].into() } else { Props::new() };
+        doc.nodes.insert(id.into(), Node::Element(ElementNode {
+            id: id.into(), namespace: Namespace::Html, tag: "div".into(), parent_id: None, order, attributes: attrs, styles: Default::default(),
+        }));
+    }
+    doc.roots = ["b", "p", "a", "missing", "q", "c"].map(String::from).into();
+    assert_eq!(doc.ordered_roots(), ["c", "q", "b", "a", "p"]);
+    assert_eq!(doc.visible_roots(&None), ["c", "b", "a"]);
+    assert_eq!(doc.pages().iter().map(|p| p.id.as_deref()).collect::<Vec<_>>(), [None, Some("q"), Some("p")]);
+}
