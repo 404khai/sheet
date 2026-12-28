@@ -265,8 +265,9 @@ impl Startup {
             ..self
         };
         let db = Db::open(&startup.path).map_err(|e| e.to_string());
-        if let (Ok(db), Some(dir)) = (&db, thumbs_dir(&startup.path)) {
-            startup.kept = home::first_screen(db, &dir);
+        if let (Ok(_), Some(dir)) = (&db, thumbs_dir(&startup.path)) {
+            const WAIT: std::time::Duration = std::time::Duration::from_millis(120);
+            startup.kept = home::first_screen_within(&startup.path, &dir, WAIT);
         }
         (startup, db)
     }

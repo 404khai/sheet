@@ -84,6 +84,19 @@ pub(crate) fn first_screen(db: &Db, dir: &Path) -> Vec<Finished> {
     read_kept(db, dir, jobs).0
 }
 
+/// `first_screen`, given up after `wait`: a slow disk must not hold the window back, and
+/// the grid's own batch reads whatever is missing.
+pub(crate) fn first_screen_within(path: &Path, dir: &Path, wait: Duration) -> Vec<Finished> {
+    let (send, kept) = mpsc::sync_channel(1);
+    let (path, dir) = (path.to_owned(), dir.to_owned());
+    let reader = std::thread::Builder::new().name("sheet-first-thumbnails".into()).spawn(move || {
+        sheet_render::workers::interactive_thread();
+        if let Ok(db) = Db::open_worker(&path) { let _ = send.send(first_screen(&db, &dir)); }
+    });
+    if reader.is_err() { return Vec::new(); }
+    kept.recv_timeout(wait).unwrap_or_default()
+}
+
 /// Static covers from duplicated designs can use the same texture. Keep
 /// the comparison off the UI thread in live windows and retain at most one
 /// previous handle for the duration of a batch. No revision or loading
@@ -340,7 +353,8 @@ impl Home {
     }
 
     fn install(&mut self, thumb: Finished) {
-        // A drawing that failed leaves the one already on its tile.
+        // A drawing that failed leaves the one already on its tile until it is tried again.
+        let failed = thumb.preview.is_none() && thumb.awaiting.is_none();
         let preview = thumb.preview.map(Rc::new).or_else(|| self.previews.get(&thumb.id)?.preview.clone());
         self.previews.insert(
             thumb.id,
@@ -348,9 +362,15 @@ impl Home {
                 revision: thumb.revision,
                 awaiting: thumb.awaiting,
                 stale: thumb.stale,
+                failed,
                 preview,
             },
         );
+    }
+
+    #[cfg(test)]
+    pub(super) fn show_failed(&mut self, id: &str, revision: i64) {
+        self.install(Finished { id: id.to_owned(), revision, awaiting: None, stale: false, preview: None });
     }
 
     fn receive_previews(&mut self) -> bool {

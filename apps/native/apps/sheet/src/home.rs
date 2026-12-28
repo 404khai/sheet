@@ -4,7 +4,9 @@
 mod header;
 mod previews;
 
-pub(crate) use previews::{Finished as Kept, first_screen};
+pub(crate) use previews::{Finished as Kept, first_screen_within};
+#[cfg(test)]
+use previews::first_screen;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +40,8 @@ pub struct Thumb {
     awaiting: Option<(u64, sheet_render::Images)>,
     /// An older drawing, shown until the current one is ready.
     stale: bool,
+    /// The last drawing failed. It is tried again the next time the list is read.
+    failed: bool,
     /// `None` for a file that could not be read or drawn.
     pub preview: Option<Rc<Preview>>,
 }
@@ -178,6 +182,7 @@ impl Home {
         if !self.previews.is_empty() && let Ok(revisions) = db.design_revisions() {
             self.previews.retain(|id, _| revisions.contains_key(id));
         }
+        for thumb in self.previews.values_mut().filter(|t| t.failed) { thumb.stale = true; }
     }
 
     /// Drop the preview only after the confirmed deletion commits.
@@ -1007,6 +1012,32 @@ mod tests {
         db.save(&ids[1], &record.document, 1).expect("edit");
         home.refresh(&db);
         assert!(home.previews.contains_key(&ids[1]) && home.previews_pending());
+    }
+
+    #[test]
+    fn a_failed_thumbnail_keeps_the_last_one_and_is_tried_again_once_per_refresh() {
+        let (dir, db, ids) = kept_library(1);
+        let (mut home, _) = live_home(&db, dir.path());
+        home.show_kept(first_screen(&db, &dir.path().join("thumbnails")));
+        let shows_picture = |home: &Home| matches!(home.previews[&ids[0]].preview.as_deref(), Some(Preview::Image(_)));
+        for _ in 0..2 {
+            home.show_failed(&ids[0], 0);
+            assert!(shows_picture(&home) && !home.previews_pending(), "a failure is not drawn in a loop");
+            home.refresh(&db);
+            assert!(shows_picture(&home) && home.previews_pending());
+        }
+        home.loader = Default::default();
+        while home.previews_pending() { home.build_previews(&db, Duration::MAX); }
+        home.refresh(&db);
+        assert!(!home.previews_pending(), "a drawing that worked is left alone");
+    }
+
+    #[test]
+    fn the_window_does_not_wait_for_slow_thumbnails() {
+        let (dir, _db, ids) = kept_library(3);
+        let (path, thumbs) = (dir.path().join("sheet.db"), dir.path().join("thumbnails"));
+        assert_eq!(first_screen_within(&path, &thumbs, Duration::from_secs(10)).len(), ids.len());
+        assert!(first_screen_within(&path, &thumbs, Duration::ZERO).is_empty());
     }
 
     #[test]
