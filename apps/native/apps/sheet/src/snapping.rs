@@ -523,7 +523,7 @@ impl Editor {
             let r = self.displayed_rect(other)?;
             (near_view(r) && r[2] > 0. && r[3] > 0.).then_some(r)
         };
-        let siblings = if let Some(near) = view.and_then(|v| self.snap_candidates(container, v)) {
+        let siblings = if let Some(near) = view.and_then(|v| self.sibling_candidates(container, v)) {
             near.into_iter().filter(|&i| near_view(self.layout.boxes[i].rect))
                 .filter_map(|i| self.styled.nodes[self.layout.boxes[i].styled].node_id())
                 .filter_map(target).collect()

@@ -526,7 +526,7 @@ fn indexed_snapping_and_context_hits_match_the_full_sibling_walk() {
         let id = &frames[index];
         let [x, y, ..] = ed.displayed_rect(id).expect("frame");
         ed.set_camera([-x, -y], 1.);
-        assert!(ed.snap_candidates(None, ed.padded_view().expect("view")).is_some());
+        assert!(ed.sibling_candidates(None, ed.padded_view().expect("view")).is_some());
         assert_eq!(ed.snapping(&[id]).siblings, direct(ed, id));
         assert_eq!(ed.hits_at([x + 5., y + 5.]), std::slice::from_ref(id));
         assert_eq!(ed.zoom_limit_at([x + 5., y + 5.]), (500_f32 / 120.).max(380. / 75.));
@@ -535,5 +535,9 @@ fn indexed_snapping_and_context_hits_match_the_full_sibling_walk() {
     app.with_editor(|ed, db| {
         ed.patch_styles(db, &frames[0], [("transform".to_owned(), Some("translateX(150px)".to_owned()))].into(), "Transform");
         assert_eq!(ed.hits_at([160., 10.]), [frames[1].clone(), frames[0].clone()]);
+        ed.select_marquee(None, [150., 0., 120., 75.], false);
+        assert!(ed.selection().eq(&frames[..2]));
+        ed.select_marquee(None, [0., 0., 120., 75.], false);
+        assert!(ed.selected.is_none(), "the transformed layer left its original box");
     });
 }
