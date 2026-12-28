@@ -23,7 +23,7 @@ Create a [webhook](https://docs.dodopayments.com/api-reference/webhooks/create-w
 | Environment | Cloudflare Worker | Webhook URL |
 | --- | --- | --- |
 | Test | `sheet-sponsor-preview` | `https://sheet-sponsor-preview.d4deepanshu723.workers.dev/api/sponsors/webhook` |
-| Live | `sheet-site` | `https://sheet.dipxsy.app/api/sponsors/webhook` |
+| Live | `sheet-site` | `https://usesheet.xyz/api/sponsors/webhook` |
 
 Create an API key that can read products and payments and create and read checkout sessions. Set the three values as **secrets** under the Worker's Settings → Variables and Secrets, or use Wrangler from `apps/site`. The commands prompt for the values. Keep them out of source control and browser settings.
 

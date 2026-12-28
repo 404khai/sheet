@@ -213,6 +213,14 @@ test('verified payments alone publish, duplicate and reordered events cannot res
   assert.deepEqual((await feed()).people, [])
 })
 
+test('live mode answers on both production domains and rejects any other', async t => {
+  const { mf } = setup(t, { DODO_PAYMENTS_ENVIRONMENT: 'live_mode', DODO_PAYMENTS_API_KEY: 'dodo_live_fixture' })
+  const status = async origin => (await mf.dispatchFetch(origin + '/api/sponsors')).status
+  assert.equal(await status('https://sheet.dipxsy.app'), 200)
+  assert.equal(await status('https://usesheet.xyz'), 200)
+  assert.equal(await status('https://other.invalid'), 403)
+})
+
 test('return checks the server-side session and ignores an unrelated payment', async t => {
   const { state, checkout, get, deliver, feed } = setup(t, {
     DODO_PAYMENTS_ENVIRONMENT: 'live_mode', DODO_PAYMENTS_API_KEY: 'dodo_live_fixture',

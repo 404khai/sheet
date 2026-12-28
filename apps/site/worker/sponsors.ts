@@ -14,7 +14,8 @@ interface Env {
 const noStore = { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' }
 const reply = (status: number, body: unknown = {}) => Response.json(body, { status, headers: noStore })
 const live = (env: Env) => env.DODO_PAYMENTS_ENVIRONMENT === 'live_mode'
-const production = 'https://sheet.dipxsy.app'
+// The old domain stays accepted for webhooks and checkouts that still use it.
+const production = ['https://usesheet.xyz', 'https://sheet.dipxsy.app']
 const day = 86_400_000
 
 function configured(env: Env) {
@@ -132,7 +133,7 @@ export default {
     const source = request.headers.get('Origin')
     const get = request.method === 'GET'
     const post = request.method === 'POST'
-    if (live(env) && origin !== production) return reply(403)
+    if (live(env) && !production.includes(origin)) return reply(403)
     const store = env.SPONSORS.getByName(live(env) ? 'live' : 'test')
     try {
       if (post && pathname === '/api/sponsors/webhook') return await webhook(request, env, store)
