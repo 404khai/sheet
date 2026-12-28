@@ -30,6 +30,10 @@ pub mod guest;
 mod layer_state;
 pub mod material;
 mod nodes;
+mod cores;
+mod read;
+mod shared;
+pub use shared::Shared;
 pub mod ops;
 pub mod pages;
 pub mod tailwind;
@@ -247,13 +251,13 @@ pub struct Document {
     pub nodes: Nodes,
     pub roots: Vec<NodeId>,
     #[serde(default)]
-    pub stylesheets: BTreeMap<String, StyleSheet>,
+    pub stylesheets: Shared<BTreeMap<String, StyleSheet>>,
     #[serde(default)]
     pub stylesheet_order: Vec<String>,
     #[serde(default)]
-    pub components: std::collections::BTreeMap<String, Component>,
+    pub components: Shared<std::collections::BTreeMap<String, Component>>,
     #[serde(default)]
-    pub instances: std::collections::BTreeMap<String, Instance>,
+    pub instances: Shared<std::collections::BTreeMap<String, Instance>>,
     #[serde(default)]
     pub metadata: Metadata,
 }
@@ -309,7 +313,10 @@ impl Document {
     }
 
     pub fn parse_for_inspection(json: impl AsRef<str>) -> Result<Document, ParseError> {
-        let mut doc: Document = serde_json::from_str(json.as_ref()).map_err(ParseError::Json)?;
+        let mut doc: Document = match read::in_parts(json.as_ref()) {
+            Some(doc) => doc,
+            None => serde_json::from_str(json.as_ref()).map_err(ParseError::Json)?,
+        };
         // Release an owned database row before validation builds the ordered
         // child index. Both can take hundreds of megabytes on a large design.
         drop(json);
@@ -382,19 +389,16 @@ impl Document {
         if self.nodes.len() > MAX_NODES {
             return Err(ParseError::TooManyNodes { count: self.nodes.len() });
         }
-        for node in self.nodes.values() {
-            if let Some(parent) = node.parent_id() {
-                match self.nodes.get(parent) {
-                    Some(Node::Element(_)) => {}
-                    Some(Node::Text(_)) => {
-                        return Err(ParseError::BrokenTree { node: node.id().into(), detail: "has a text node as its parent" });
-                    }
-                    None => {
-                        return Err(ParseError::BrokenTree { node: node.id().into(), detail: "names a parent that does not exist" });
-                    }
-                }
-            }
-        }
+        let nodes: Vec<&Node> = self.nodes.values().collect();
+        cores::split(&nodes, cores::threads(nodes.len(), 4096), |run| run.iter().try_for_each(|node| {
+            let Some(parent) = node.parent_id() else { return Ok(()) };
+            let detail = match self.nodes.get(parent) {
+                Some(Node::Element(_)) => return Ok(()),
+                Some(Node::Text(_)) => "has a text node as its parent",
+                None => "names a parent that does not exist",
+            };
+            Err(ParseError::BrokenTree { node: node.id().into(), detail })
+        })).into_iter().collect::<Result<(), _>>()?;
         self.check_code_components().map_err(ParseError::Component)
     }
 

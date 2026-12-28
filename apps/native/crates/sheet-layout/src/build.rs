@@ -422,11 +422,17 @@ impl<'a> Builder<'a> {
             }
             "input" | "textarea" | "select" => {
                 let mut b = RunBuilder::new(s);
-                let value = attrs.get("value").cloned().filter(|v| !v.is_empty());
-                let placeholder = attrs.get("placeholder").cloned();
+                // A range or toggle's submitted value is not its visible label.
+                let field = sheet_model::controls::Input::of(tag, attrs).is_none();
+                let value = attrs.get("value").filter(|v| field && !v.is_empty()).cloned();
+                let placeholder = attrs.get("placeholder").filter(|_| field).cloned();
                 let mut run = match (value, placeholder) {
                     (Some(v), _) => {
-                        b.push(&v, s, None);
+                        if attrs.get("type").is_some_and(|kind| kind == "password") {
+                            b.push(&"•".repeat(v.chars().count()), s, None);
+                        } else {
+                            b.push(&v, s, None);
+                        }
                         b.finish()
                     }
                     (None, Some(p)) => {
@@ -796,6 +802,17 @@ impl Layout {
                 b.unclipped_svg = unclipped_svg;
             }
         }
+    }
+
+    /// Updates box `i` after its children changed.
+    pub fn recompute_box_bounds(&mut self, i: usize, st: &StyledTree) {
+        let (hit, paint, unclipped_svg) = box_bounds(i, &self.boxes[i], st, |c| {
+            (self.boxes[c].hit_bounds, self.boxes[c].paint_bounds, self.boxes[c].unclipped_svg)
+        });
+        let b = Arc::make_mut(&mut self.boxes[i]);
+        b.hit_bounds = hit;
+        b.paint_bounds = paint;
+        b.unclipped_svg = unclipped_svg;
     }
 
     /// Updates root box 0's conservative subtree bounds after a single top-level root is spliced.

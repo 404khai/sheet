@@ -80,14 +80,16 @@ fn first_click_runs_in_place_and_session_state_follows_the_frame() {
         rt.key(KeyEvent { key: Key::Text(key.into()), mods: Default::default() });
     }
     rt.frame(0.016);
-    let (live, ..) = session(&rt).render.as_ref().expect("live");
+    let (live, ..) = editor(&rt).live_frame(&field).expect("live");
     assert_eq!(live.element(&field).unwrap().attributes["value"], "f z");
+    let (live, ..) = editor(&rt).live_frame(&toggle).expect("the frame it left keeps its state");
     assert!(live.element(&toggle).unwrap().attributes.contains_key("checked"));
     click(&mut rt, &still);
     assert!(session(&rt).focused.is_none());
     click(&mut rt, &toggle);
-    let (live, ..) = session(&rt).render.as_ref().expect("live");
+    let (live, ..) = editor(&rt).live_frame(&toggle).expect("live");
     assert!(!live.element(&toggle).unwrap().attributes.contains_key("checked"));
+    let (live, ..) = editor(&rt).live_frame(&field).expect("live");
     assert_eq!(live.element(&field).unwrap().attributes["value"], "f z");
     rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
     rt.frame(0.016);
@@ -104,7 +106,7 @@ fn a_neighbour_keeps_its_live_appearance_while_it_fades_out() {
     click(&mut rt, &toggle);
     click(&mut rt, &field);
     let checked = |rt: &Runtime<App>| {
-        let (_, styled, _) = session(rt).render.as_ref().unwrap();
+        let (_, styled, _) = editor(rt).live_frame(&toggle).unwrap();
         styled.nodes[styled.by_id[&toggle]].attributes.contains_key("checked")
     };
     assert!(checked(&rt));
@@ -340,8 +342,15 @@ fn an_action_restyles_its_target_in_another_frame() {
         lamp = ed.index.children(&second)[0].clone();
     });
     let opacity = |rt: &Runtime<App>, id: &str| {
-        let (_, styled, _) = session(rt).render.as_ref().unwrap();
+        let ed = editor(rt);
+        let styled = ed.live_frame(id).map_or(&ed.styled, |(_, styled, _)| styled);
         styled.nodes[styled.by_id[id]].style.opacity
+    };
+    // What the canvas repaints: the page, or only the frames drawn over it.
+    let painted = |rt: &Runtime<App>, id: &str| {
+        let ed = editor(rt);
+        let frame = super::super::frame_for(&ed.doc, id).expect("frame");
+        (ed.canvas_gen, session(rt).overlay(&frame).map(|(generation, _)| generation))
     };
     // Navigating refreshes twice, and a change to the frame it leaves must be redrawn as well.
     for (navigate, target) in [(false, &lamp), (true, &button)] {
@@ -361,11 +370,11 @@ fn an_action_restyles_its_target_in_another_frame() {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.frame(0.016);
-        let drawn = editor(&rt).canvas_gen;
+        let drawn = painted(&rt, target);
         rt.pointer_up(x, y);
         rt.frame(0.016);
         assert_eq!(opacity(&rt, target), 0.4);
-        assert_ne!(editor(&rt).canvas_gen, drawn, "the other frame must be redrawn");
+        assert_ne!(painted(&rt, target), drawn, "the other frame must be redrawn");
         assert_eq!(session(&rt).current, if navigate { second.clone() } else { first.clone() });
     }
 }
@@ -401,8 +410,8 @@ fn live_and_maximized_eligibility_use_their_own_viewports() {
         let html = format!("<style>@media ({query}){{.tile:hover{{opacity:.4}}}}</style><div class='tile' style='height:80px'>Tile</div>");
         let (rt, [frame, _]) = control_scene(&html, (402., 874.));
         let ed = editor(&rt);
-        assert_eq!(ed.has_playable_frames(), live, "{query}");
-        assert_eq!(ed.playable_root(&frame), live, "{query}");
+        assert!(ed.has_playable_frames(), "Live is offered on every phone screen");
+        assert_eq!(ed.opens_live(), live, "{query}");
         assert_eq!(ed.can_play(&frame, &frame), !live, "{query}");
     }
 }
@@ -532,7 +541,238 @@ fn a_tall_phone_without_controls_only_plays_maximized() {
     for (height, content, live) in [(2000., 2000, false), (500., 600, true)] {
         let (rt, [frame, _]) = control_scene(&format!("<div style='height:{content}px;flex-shrink:0'>Story</div>"), (402., height));
         let ed = editor(&rt);
-        assert_eq!(ed.has_playable_frames(), live, "{height}");
+        assert_eq!(ed.opens_live(), live, "{height}");
         assert!(ed.can_play(&frame, &frame), "{height}");
     }
+}
+
+#[test]
+fn hovering_a_frame_restyles_others_through_siblings_or_the_page() {
+    for css in ["div:hover + div{opacity:.4}", "[data-sheet-page]:hover > :nth-child(2){opacity:.4}"] {
+        let (mut rt, button, [frame, _]) = linked_frames(
+            &format!("<style>{css}</style><div style='height:80px'>Tile</div>"),
+            |frame| sheet_model::interactions::Action::ScrollTo { target: frame.into() });
+        let (x, y) = point(&rt, &button);
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        let (_, styled, _) = session(&rt).whole_page().expect("the frames run together");
+        assert_eq!(styled.nodes[styled.by_id[&frame]].style.opacity, 0.4, "{css}");
+    }
+}
+
+/// Two phone screens on an added page, in a file whose rules read siblings and containers.
+fn screens() -> (Runtime<App>, [String; 2], [Vec<String>; 2]) {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let mut frames = Vec::new();
+    app.with_editor(|ed, db| {
+        ed.add_page(db);
+        let page = ed.page.clone();
+        let screen = |x: usize| format!("<main class='screen' style='position:absolute;left:{x}px;top:0;width:390px;height:800px'>{}</main>",
+            "<div class='row'><p>Row</p><input type='checkbox' style='width:20px;height:20px'></div>".repeat(3));
+        let html = format!("<style>.screen{{container-type:inline-size;background:#fff}}.row{{height:60px;background:#eee}}.row + .row{{margin-top:8px}}
+            .row:hover{{background:#0000ff}}@container (min-width:300px){{.row{{height:70px}}}}</style>{}{}", screen(0), screen(440));
+        let plan = ed.doc.import_html(&html, sheet_model::html::Target::Append { parent: page.as_deref() }).expect("html");
+        ed.transact(db, sheet_model::Transaction::new("Screens", plan.operations));
+        frames = ed.index.children(page.as_deref().expect("page")).to_vec();
+    });
+    let mut rt = Runtime::new(app, crate::view, (1540., 960.), rune::Env::default());
+    rt.on_key = Some(crate::on_key);
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    rt.settle_all();
+    rt.click("canvas/mode/live");
+    rt.frame(0.4);
+    rt.settle_all();
+    let rows = frames.iter().map(|f| editor(&rt).index.children(f).to_vec()).collect::<Vec<_>>();
+    (rt, frames.try_into().expect("two"), rows.try_into().expect("two"))
+}
+
+#[test]
+fn a_live_frame_runs_alone_whatever_its_page_and_rules() {
+    let (mut rt, frames, rows) = screens();
+    let before = (editor(&rt).layout.clone(), editor(&rt).styled.clone());
+    let checkbox = |rt: &Runtime<App>, row: &str| editor(rt).index.children(row)[1].clone();
+    let first = checkbox(&rt, &rows[0][1]);
+    click(&mut rt, &first);
+    rt.settle_all();
+    let ed = editor(&rt);
+    let (doc, styled, layout) = ed.live_frame(&first).expect("live").clone();
+    assert!(session(&rt).whole_page().is_none(), "sibling rules and containers stay inside a frame");
+    assert!(doc.nodes.len() < ed.doc.nodes.len() && !layout.by_node.contains_key(&frames[1]));
+    for row in &rows[0] {
+        assert_eq!(layout.boxes[layout.by_node[row]].rect, ed.layout.boxes[ed.layout.by_node[row]].rect);
+    }
+    let blue = |styled: &sheet_css::StyledTree, id: &str| styled.nodes[styled.by_id[id]].style.background_color.to_hex() == "#0000ff";
+    assert!(blue(&styled, &rows[0][1]) && !blue(&styled, &rows[0][2]));
+    assert!(std::sync::Arc::ptr_eq(&before.0, &ed.layout) && std::sync::Arc::ptr_eq(&before.1, &ed.styled), "the page itself never lays out again");
+    let painted = ed.canvas_gen;
+
+    let second = checkbox(&rt, &rows[1][0]);
+    click(&mut rt, &second);
+    rt.settle_all();
+    let ed = editor(&rt);
+    assert_eq!(session(&rt).current, frames[1]);
+    assert_eq!(ed.canvas_gen, painted, "moving to another frame repaints only the two");
+    for id in [&first, &second] {
+        let (doc, ..) = ed.live_frame(id).expect("both keep their state");
+        assert!(doc.element(id).expect("box").attributes.contains_key("checked"));
+    }
+    let (_, styled, _) = ed.live_frame(&first).expect("rested");
+    assert!(!blue(styled, &rows[0][1]), "the pointer left it");
+}
+
+#[test]
+fn pointing_at_a_frame_starts_it_without_taking_focus_or_the_wheel() {
+    let (mut rt, frames, rows) = screens();
+    let (x, y) = point(&rt, &rows[0][1]);
+    rt.pointer_move(x, y);
+    rt.frame(0.016);
+    let blue = |rt: &Runtime<App>, id: &str| {
+        let (_, styled, _) = editor(rt).live_frame(id).expect("live");
+        styled.nodes[styled.by_id[id]].style.background_color.to_hex() == "#0000ff"
+    };
+    assert!(blue(&rt, &rows[0][1]), "hover shows before any click");
+    assert!(session(&rt).entered.is_none());
+    let (x, y) = point(&rt, &rows[1][2]);
+    rt.pointer_move(x, y);
+    rt.frame(0.016);
+    assert!(session(&rt).current == frames[1] && blue(&rt, &rows[1][2]));
+
+    let checkbox = editor(&rt).index.children(&rows[0][0])[1].clone();
+    click(&mut rt, &checkbox);
+    assert_eq!(session(&rt).entered.as_ref(), Some(&frames[0]));
+    if session(&rt).focused.is_some() {
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        assert_eq!(session(&rt).current, frames[0], "a focused control keeps its frame");
+    }
+}
+
+#[test]
+fn a_still_phone_screen_offers_live_but_opens_in_design() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let id = app.editor().expect("editor").design.id.clone();
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 390., 844., "Phone");
+        assert!(ed.paste_html(db, "<div style='height:140px'>Nothing to press yet</div>"));
+    });
+    app.close_tab(&id);
+    app.open(&id);
+    let mut rt = Runtime::new(app, crate::view, (1540., 960.), rune::Env::default());
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    rt.settle_all();
+    assert!(!editor(&rt).live_canvas);
+    rt.click("canvas/mode/live");
+    rt.frame(0.4);
+    assert!(editor(&rt).live_canvas);
+    let text = editor(&rt).index.children(editor(&rt).page_frames().next().expect("phone"))[0].clone();
+    click(&mut rt, &text);
+    assert!(session(&rt).inline && editor(&rt).live_frame(&text).is_some());
+    rt.click("canvas/mode/design");
+    rt.frame(0.8);
+    assert!(!editor(&rt).live_canvas && editor(&rt).prototype.is_none());
+}
+
+/// Two overlapping frames where a button in the first, `under`, toggles `class` on it.
+fn overlapping(css: &str) -> (Runtime<App>, String, [String; 2]) {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let mut found = None;
+    app.with_editor(|ed, db| {
+        let html = format!("<style>.on{{{css}}}</style>
+            <main style='position:absolute;left:0;top:0;z-index:0;width:400px;height:400px;background:#fff'><button style='width:80px;height:40px'>Go</button></main>
+            <main style='position:absolute;left:200px;top:0;z-index:1;width:400px;height:400px;background:#eee'></main>");
+        let plan = ed.doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("html");
+        ed.transact(db, sheet_model::Transaction::new("Frames", plan.operations));
+        let frames: [String; 2] = ed.doc.visible_roots(&None).try_into().expect("two");
+        let button = ed.index.children(&frames[0])[0].clone();
+        ed.transact(db, sheet_model::Transaction::new("Toggle", vec![sheet_model::Operation::InteractionSet { id: button.clone(), interactions: vec![
+            sheet_model::interactions::Interaction {
+                id: "go".into(),
+                trigger: sheet_model::interactions::Trigger::Click,
+                action: sheet_model::interactions::Action::ToggleClass { target: frames[0].clone(), class: "on".into() },
+            },
+        ] }]));
+        found = Some((button, frames));
+    });
+    let (button, frames) = found.expect("frames");
+    let mut rt = Runtime::new(app, crate::view, (1540., 960.), rune::Env::default());
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    rt.settle_all();
+    if !editor(&rt).live_canvas { rt.click("canvas/mode/live"); rt.frame(0.4); }
+    rt.settle_all();
+    (rt, button, frames)
+}
+
+#[test]
+fn a_frame_that_changes_its_place_runs_with_the_page() {
+    let (mut rt, button, frames) = overlapping("z-index:2 !important");
+    assert_eq!(editor(&rt).frame_at([300., 200.]).as_ref(), Some(&frames[1]));
+    click(&mut rt, &button);
+    assert!(session(&rt).whole_page().is_some());
+    assert_eq!(editor(&rt).frame_at([300., 200.]).as_ref(), Some(&frames[0]), "it is in front now");
+    click(&mut rt, &button);
+    assert!(session(&rt).whole_page().is_none(), "back in place, it runs alone");
+    assert_eq!(editor(&rt).frame_at([300., 200.]).as_ref(), Some(&frames[1]));
+
+    let (mut rt, button, frames) = overlapping("animation:raised 2s infinite}@keyframes raised{from,to{z-index:2}");
+    click(&mut rt, &button);
+    rt.frame(0.2);
+    assert!(session(&rt).whole_page().is_some());
+    assert_eq!(editor(&rt).frame_at([300., 200.]).as_ref(), Some(&frames[0]), "its animation raises it");
+    let started: Vec<f64> = session(&rt).animations.values().map(|track| track.start).collect();
+    rt.frame(0.2);
+    assert_eq!(session(&rt).animations.values().map(|track| track.start).collect::<Vec<_>>(), started);
+
+    let (mut rt, button, _) = overlapping("position:static !important");
+    click(&mut rt, &button);
+    assert!(session(&rt).whole_page().is_some());
+
+    let (mut rt, button, _) = overlapping("background:#f00 !important");
+    click(&mut rt, &button);
+    assert!(session(&rt).whole_page().is_none());
+}
+
+#[test]
+fn a_still_tablet_screen_offers_live_but_opens_in_design() {
+    for (size, offered) in [((744., 1133.), true), ((1024., 1366.), true), ((800., 3000.), false), ((1440., 900.), false)] {
+        let (rt, _) = control_scene("<div style='height:140px'>Still</div>", size);
+        assert_eq!((editor(&rt).has_playable_frames(), editor(&rt).opens_live()), (offered, false), "{size:?}");
+    }
+}
+
+#[test]
+fn a_scrolled_phone_stays_clipped_while_the_page_runs_whole() {
+    let (mut rt, frames, _) = screens();
+    rt.state.with_editor(|ed, db| {
+        let html = "<div style='height:2000px;flex-shrink:0'>Long</div>";
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: Some(&frames[1]) }).expect("html");
+        ed.transact(db, sheet_model::Transaction::new("Long", plan.operations));
+    });
+    rt.frame(0.016);
+    let checkbox = |rt: &Runtime<App>, frame: &str| editor(rt).index.children(&editor(rt).index.children(frame)[0])[1].clone();
+    let second = checkbox(&rt, &frames[1]);
+    click(&mut rt, &second);
+    rt.state.with_editor(|ed, _| {
+        let mut play = ed.prototype.take().expect("session");
+        play.scroll.insert(frames[1].clone(), [0., 120.]);
+        play.refresh(ed, 1.);
+        ed.prototype = Some(play);
+    });
+    let first = checkbox(&rt, &frames[0]);
+    click(&mut rt, &first);
+    rt.state.with_editor(|ed, _| {
+        let mut play = ed.prototype.take().expect("session");
+        assert!(play.whole_page().is_none());
+        play.placed.insert(frames[0].clone(), vec![("z-index", "9".into())]);
+        play.refresh(ed, 2.);
+        let (_, styled, _) = play.whole_page().expect("it moved in front");
+        assert_eq!(styled.nodes[styled.by_id[&frames[1]]].style.overflow_y, sheet_css::style::Overflow::Scroll);
+        assert_eq!(play.scroll[&frames[1]], [0., 120.]);
+        ed.prototype = Some(play);
+    });
 }

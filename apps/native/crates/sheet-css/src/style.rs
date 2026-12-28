@@ -821,6 +821,9 @@ pub struct StyleProperties {
     pub visible: bool,
 
     pub background_color: Rgba,
+    /// Form control tint. None lets the native control use its platform default.
+    pub accent_color: Option<Rgba>,
+    pub appearance_none: bool,
     pub effects: Option<Box<EffectsStyle>>,
     pub object_fit: ObjectFit,
     /// Where `object-fit` puts the picture: percentages are of the space left over.
@@ -908,6 +911,8 @@ impl StyleProperties {
             opacity: 1.0,
             visible: true,
             background_color: Rgba::TRANSPARENT,
+            accent_color: None,
+            appearance_none: false,
             effects: None,
             object_fit: ObjectFit::Fill,
             object_position: [Length::pct(50.0), Length::pct(50.0)],
@@ -1046,6 +1051,7 @@ impl ComputedStyle {
         }
         let values = Arc::make_mut(&mut s.properties);
         values.color = self.color;
+        values.accent_color = self.accent_color;
         values.font_size = self.font_size;
         values.font_weight = self.font_weight;
         values.font_family = self.font_family.clone();
@@ -1353,6 +1359,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
         match name {
             "font-variant-numeric" if lower_str == "initial" => s.numeric = NumericVariant::default(),
             "font-feature-settings" if lower_str == "initial" => s.font_features = None,
+            "accent-color" if lower_str == "initial" => s.accent_color = None,
             _ => {}
         }
         if resets(lower_str) && let Some(fresh) = &fresh {
@@ -1506,6 +1513,8 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     .clamp(0.0, 1.0)
             }
             "visibility" => s.visible = lower == "visible",
+            "accent-color" => s.accent_color = if lower == "auto" { None } else { color(v).or(s.accent_color) },
+            "appearance" | "-webkit-appearance" => s.appearance_none = lower == "none",
             "background-color" => s.background_color = color(v).unwrap_or(s.background_color),
             "background-image" => {
                 let (layers, imgs): (Vec<_>, Vec<_>) = parse_image_layers(v, &u).into_iter().unzip();
@@ -1835,6 +1844,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
 
 fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
     match name {
+        "appearance" | "-webkit-appearance" => s.appearance_none = p.appearance_none,
         material::PROPERTY => s.effects_mut().material = p.material(),
         "backdrop-filter" | "-webkit-backdrop-filter" => {
             if let Some(from) = p.effects.as_deref() {
@@ -1936,6 +1946,7 @@ fn copy_box_property(s: &mut ComputedStyle, from: &ComputedStyle, name: &str) {
         "max-width" => s.max_width = from.max_width.clone(),
         "max-height" => s.max_height = from.max_height.clone(),
         "top" | "right" | "bottom" | "left" => side(&mut s.inset, &from.inset, name),
+        "appearance" | "-webkit-appearance" => s.appearance_none = from.appearance_none,
         "border-top-left-radius" => s.radius[0] = from.radius[0].clone(),
         "border-top-right-radius" => s.radius[1] = from.radius[1].clone(),
         "border-bottom-right-radius" => s.radius[2] = from.radius[2].clone(),

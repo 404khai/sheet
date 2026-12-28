@@ -59,6 +59,23 @@ fn design_materials_round_trip_and_default_to_light() {
 }
 
 #[test]
+fn native_input_kinds_and_range_ticks_are_stable_across_renderers() {
+    use crate::controls::{Input, RangeInput};
+    let attrs = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).into(), (*v).to_owned())).collect::<crate::Props>();
+    let switch = attrs(&[("type", "checkbox"), ("role", "switch")]);
+    assert_eq!(Input::of("input", &switch), Some(Input::Switch));
+    assert_eq!(Input::of("button", &switch), None);
+    let parse = |pairs| RangeInput::from_attributes(&attrs(pairs));
+    let range = parse(&[("min", "-2"), ("max", "3"), ("step", "2"), ("value", "1")]);
+    assert_eq!(range.value, 2.);
+    assert_eq!((range.at(0.), range.at(1.)), (-2., 2.));
+    assert_eq!(parse(&[("max", "NaN"), ("value", "inf")]).value, 50.);
+    assert_eq!(parse(&[("min", "4"), ("max", "-5")]).fraction(), 0.);
+    assert_eq!(parse(&[("step", "any")]).at(0.125), 12.5);
+    assert!((parse(&[("min", "0.1"), ("max", "0.3"), ("step", "0.1")]).at(1.) - 0.3).abs() < 1e-8);
+}
+
+#[test]
 fn operation_progress_counts_successes_without_exposing_partial_failures() {
     let doc = sample();
     let patch = |id: &str| Operation::NodePatch { id: id.into(), patch: NodePatch::Text { text: "changed".into() } };
@@ -7662,6 +7679,43 @@ fn a_picked_rule_outlives_its_layers_and_a_picked_deletion_stays() {
     let review = merge(&two, &kept, &removed, &BTreeMap::new()).expect("review");
     assert_eq!(padding(&review.document).as_deref(), Some("9px"));
     assert!(scoped_rules(&review.document, ".title").is_empty(), "{:?}", scoped_rules(&review.document, ".title"));
+}
+
+#[test]
+fn a_document_read_in_parts_is_the_same_document() {
+    let mut doc = Document::empty("parts", "Parts", 0.);
+    let html = "<style>.a{color:red}</style><div class='a'><p>One “two” \\ \u{1F600}</p><img src='asset:x'></div>".repeat(40);
+    doc = doc.apply(&Transaction::new("Parts", doc.import_html(&html, crate::html::Target::Append { parent: None }).expect("html").operations)).expect("parts").document;
+    let json = doc.to_json();
+    for threads in [1, 2, 7, 500] {
+        assert_eq!(crate::read::read(&json, threads).expect("reads"), doc);
+    }
+    assert!(crate::read::read(&json.replace("\"kind\":\"text\"", "\"kind\":\"code\""), 4).is_none(), "the plain reader reports what is wrong");
+    assert!(crate::read::read(&json[..json.len() - 1], 4).is_none());
+}
+
+#[test]
+fn a_large_index_built_on_many_threads_keeps_every_family_in_order() {
+    let mut doc = Document::empty("wide", "Wide", 0.);
+    let node = |id: String, parent: Option<String>, order: f64| Node::Element(ElementNode {
+        id, parent_id: parent, order, namespace: Namespace::Html, tag: "div".into(), attributes: Props::new(), styles: Props::new(),
+    });
+    for f in 0..300 {
+        doc.nodes.insert(format!("f{f}"), node(format!("f{f}"), None, -(f as f64)));
+        for c in 0..60 {
+            doc.nodes.insert(format!("f{f}c{c}"), node(format!("f{f}c{c}"), Some(format!("f{f}")), ((c * 7) % 60) as f64));
+        }
+    }
+    let index = doc.index();
+    assert_eq!(index.children.len(), 300);
+    assert_eq!(index.ordered_roots(&doc.nodes).first().map(String::as_str), Some("f299"));
+    for f in 0..300 {
+        let orders: Vec<_> = index.children(&format!("f{f}")).iter().map(|id| doc.nodes[id].order()).collect();
+        assert!(orders.len() == 60 && orders.is_sorted());
+    }
+    assert!(doc.validate_structure().is_ok());
+    doc.nodes.insert("lost".into(), node("lost".into(), Some("nowhere".into()), 0.));
+    assert!(matches!(doc.validate_structure(), Err(ParseError::BrokenTree { .. })));
 }
 
 #[test]

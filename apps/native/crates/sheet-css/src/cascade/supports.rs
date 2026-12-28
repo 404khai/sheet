@@ -99,6 +99,9 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "outline-width" => matches!(v, "thin" | "medium" | "thick") || (!v.starts_with('-') && size(v)),
         "outline-style" => matches!(v, "none" | "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" | "auto"),
         "outline-color" => parse_color(v).is_some(),
+        "accent-color" => v == "auto" || parse_color(v).is_some(),
+        "appearance" | "-webkit-appearance" => matches!(v, "none" | "auto" | "button" | "checkbox" | "listbox" | "menulist"
+            | "menulist-button" | "meter" | "progress-bar" | "radio" | "searchfield" | "textarea" | "textfield"),
         "outline-offset" | "text-indent" => size(v),
         "word-spacing" => v == "normal" || size(v),
         "writing-mode" => matches!(v, "horizontal-tb" | "vertical-rl" | "vertical-lr" | "sideways-rl" | "sideways-lr"),

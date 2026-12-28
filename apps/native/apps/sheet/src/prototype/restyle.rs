@@ -70,7 +70,7 @@ impl Prototype {
             ids.extend(doc.descendants(&index, &id));
             ids.insert(id);
         }
-        let roots = if self.local { vec![self.current.clone()] } else { doc.visible_roots(&ed.page) };
+        let roots = doc.visible_roots(&ed.page);
         let env = sheet_css::Env { viewport: self.viewport(ed) };
         let sizes = sheet_render::container_sizes(styled, layout);
         let fresh = StyledTree::live_styles(doc, &roots, env, &sizes, self.state(), &ids);
@@ -86,6 +86,11 @@ impl Prototype {
     ) -> Option<bool> {
         if self.canvas_version != ed.version || self.revision != ed.revision() || self.inputs.contains_key("") {
             return None;
+        }
+        // Through the page a hover can restyle any frame, not only what was pointed at.
+        if self.whole_page().is_some() {
+            let page = ed.page.as_deref().and_then(|id| ed.doc.element(id));
+            if sheet_css::cascade::Sheets::compile_cached(&ed.doc, self.viewport(ed)).input_reaches_page(page) { return None; }
         }
         let (_, basis, layout) = self.basis.as_ref()?;
         if basis.container_queries

@@ -110,14 +110,91 @@ impl Selector {
     /// Whether matching can change when a sibling outside the subtree is omitted.
     pub(crate) fn uses_siblings(&self) -> bool {
         self.parts.iter().any(|(compound, link)| {
-            matches!(link, Some(Combinator::Adjacent | Combinator::Sibling))
-                || compound.pseudos.iter().any(|pseudo| match pseudo {
-                    Pseudo::FirstChild | Pseudo::LastChild | Pseudo::OnlyChild
-                    | Pseudo::FirstOfType | Pseudo::LastOfType | Pseudo::NthChild { .. } => true,
-                    Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => list.iter().any(Self::uses_siblings),
-                    _ => false,
-                })
+            matches!(link, Some(Combinator::Adjacent | Combinator::Sibling)) || compound.uses_siblings()
         })
+    }
+
+    /// Whether a part of this selector that depends on siblings could match `e`.
+    pub(crate) fn reads_siblings_of(&self, e: &sheet_model::ElementNode) -> bool {
+        self.parts.iter().any(|(compound, link)| {
+            (matches!(link, Some(Combinator::Adjacent | Combinator::Sibling)) || compound.uses_siblings())
+                && compound.could_match(e)
+                || compound.lists().any(|list| list.iter().any(|s| s.reads_siblings_of(e)))
+        })
+    }
+
+    /// Whether input inside one frame can restyle others through what holds them all:
+    /// `page`, or the document's scope. Only `:hover`, `:active` and `:focus-within`
+    /// match the ancestors of what is pointed at or focused.
+    pub(crate) fn input_reaches_page(&self, page: Option<&sheet_model::ElementNode>) -> bool {
+        self.input_reaches(page, true)
+    }
+
+    /// `subject`: whether what surrounds this selector lets its subject be the page.
+    /// `.button:is(:hover)` does not, while the ancestors in `.button:is(:hover p)` are free.
+    fn input_reaches(&self, page: Option<&sheet_model::ElementNode>, subject: bool) -> bool {
+        self.parts.iter().enumerate().any(|(i, (compound, _))| {
+            let bare = compound.tag.as_deref().is_none_or(|tag| tag == "*")
+                && compound.id.is_none() && compound.classes.is_empty() && compound.attrs.is_empty();
+            let could = (i > 0 || subject) && (bare || page.is_some_and(|page| compound.could_match(page)));
+            could && compound.takes_path_input()
+                || compound.lists().any(|list| list.iter().any(|s| s.input_reaches(page, could)))
+        })
+    }
+}
+
+impl Selector {
+    /// Whether `e` can decide how an element beside it matches. `input`: only through
+    /// the pointer or the keyboard.
+    pub(crate) fn reaches_siblings_of(&self, e: &sheet_model::ElementNode, input: bool) -> bool {
+        let nested = |pseudo: &Pseudo| match pseudo {
+            Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => list.iter().any(|s| s.reaches_siblings_of(e, input)),
+            Pseudo::NthChild { of: Some(list), .. } => !input || list.iter().any(Self::uses_input),
+            _ => false,
+        };
+        let takes_input = |parts: &[(Compound, Option<Combinator>)]| {
+            Selector { parts: parts.to_vec(), specificity: self.specificity }.uses_input()
+        };
+        self.parts.iter().any(|(compound, _)| compound.pseudos.iter().any(nested))
+            || self.parts.windows(2).enumerate().any(|(i, pair)| {
+                matches!(pair[0].1, Some(Combinator::Adjacent | Combinator::Sibling)) && pair[1].0.could_match(e)
+                    && (!input || takes_input(&self.parts[i + 1..]))
+            })
+    }
+}
+
+impl Compound {
+    /// The selector lists inside `:is()`, `:where()`, `:not()` and `:nth-child(… of …)`.
+    fn lists(&self) -> impl Iterator<Item = &Vec<Selector>> {
+        self.pseudos.iter().filter_map(|pseudo| match pseudo {
+            Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list)
+            | Pseudo::NthChild { of: Some(list), .. } => Some(list),
+            _ => None,
+        })
+    }
+
+    fn takes_path_input(&self) -> bool {
+        self.pseudos.iter().any(|p| matches!(p, Pseudo::Hover | Pseudo::Active | Pseudo::FocusWithin))
+            || self.lists().flatten().flat_map(|s| &s.parts).any(|(compound, _)| compound.takes_path_input())
+    }
+
+    fn uses_siblings(&self) -> bool {
+        self.pseudos.iter().any(|pseudo| match pseudo {
+            Pseudo::FirstChild | Pseudo::LastChild | Pseudo::OnlyChild
+            | Pseudo::FirstOfType | Pseudo::LastOfType | Pseudo::NthChild { .. } => true,
+            Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => list.iter().any(Selector::uses_siblings),
+            _ => false,
+        })
+    }
+
+    /// Whether the tag, id, classes and attribute names allow a match.
+    fn could_match(&self, e: &sheet_model::ElementNode) -> bool {
+        self.tag.as_deref().is_none_or(|tag| tag == "*" || tag.eq_ignore_ascii_case(&e.tag))
+            && self.id.as_ref().is_none_or(|id| e.attributes.get("id") == Some(id))
+            && self.classes.iter().all(|class| {
+                e.attributes.get("class").is_some_and(|c| c.split_ascii_whitespace().any(|x| x == class))
+            })
+            && self.attrs.iter().all(|(name, ..)| e.attributes.contains_key(name.as_str()))
     }
 }
 

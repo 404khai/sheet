@@ -161,6 +161,8 @@ pub fn author_rules(doc: &Document) -> impl Iterator<Item = (&sheet_model::Style
 pub struct Sheets {
     rules: Vec<CompiledRule>,
     index: RuleIndex,
+    siblings: bool,
+    containers: bool,
 }
 
 /// Rules by the key a non-scope element must have for their subject compound to match it
@@ -340,11 +342,33 @@ pub fn media_matches(query: &str, viewport: (f32, f32), dark: bool) -> bool {
 
 impl Sheets {
     pub fn uses_siblings(&self) -> bool {
-        self.rules.iter().flat_map(|r| &r.selectors).any(Selector::uses_siblings)
+        self.siblings
     }
 
     pub fn uses_containers(&self) -> bool {
-        self.rules.iter().any(|r| !r.containers.is_empty())
+        self.containers
+    }
+
+    /// Whether what stands beside `e` could decide how a rule matches it or anything in it.
+    /// Conservative: state, attribute values and ancestors are not looked at.
+    pub fn reads_siblings_of(&self, e: &sheet_model::ElementNode) -> bool {
+        self.siblings && self.rules.iter().flat_map(|r| &r.selectors).any(|s| s.reads_siblings_of(e))
+    }
+
+    /// Whether pointing at, pressing or focusing `e` could restyle what stands beside it.
+    pub fn input_reaches_siblings_of(&self, e: &sheet_model::ElementNode) -> bool {
+        self.siblings && self.rules.iter().flat_map(|r| &r.selectors).any(|s| s.reaches_siblings_of(e, true))
+    }
+
+    /// Whether pointing at or focusing something in one frame could restyle `page` itself or
+    /// other frames on it.
+    pub fn input_reaches_page(&self, page: Option<&sheet_model::ElementNode>) -> bool {
+        self.rules.iter().flat_map(|r| &r.selectors).any(|s| s.input_reaches_page(page))
+    }
+
+    /// Whether `e` and what stands beside it can decide each other's rules.
+    pub fn ties_siblings_of(&self, e: &sheet_model::ElementNode) -> bool {
+        self.siblings && self.rules.iter().flat_map(|r| &r.selectors).any(|s| s.reads_siblings_of(e) || s.reaches_siblings_of(e, false))
     }
 
     /// Caches compiled stylesheets on this thread so repeated live resizes, hover
@@ -352,12 +376,12 @@ impl Sheets {
     pub fn compile_cached(doc: &Document, viewport: (f32, f32)) -> Arc<Sheets> {
         if doc.stylesheets.is_empty() {
             static EMPTY: std::sync::OnceLock<Arc<Sheets>> = std::sync::OnceLock::new();
-            return EMPTY.get_or_init(|| Arc::new(Sheets { rules: Vec::new(), index: RuleIndex::default() })).clone();
+            return EMPTY.get_or_init(|| Arc::new(Sheets { rules: Vec::new(), index: RuleIndex::default(), siblings: false, containers: false })).clone();
         }
         struct Entry {
             viewport: (u32, u32),
             order: Vec<String>,
-            sheets: BTreeMap<String, sheet_model::StyleSheet>,
+            sheets: sheet_model::Shared<BTreeMap<String, sheet_model::StyleSheet>>,
             compiled: Arc<Sheets>,
         }
         thread_local! {
@@ -374,7 +398,7 @@ impl Sheets {
                 return compiled;
             }
             let compiled = Arc::new(Sheets::compile(doc, viewport));
-            if cache.len() >= 2 {
+            if cache.len() >= 4 {
                 cache.remove(0);
             }
             cache.push(Entry {
@@ -418,7 +442,9 @@ impl Sheets {
             rules.push(CompiledRule { order, sheet: sheet.id.clone(), rule_id: rule.id.clone(), selector: rule.selector.clone(), selectors, declarations, containers });
         }
         let index = RuleIndex::build(&rules);
-        Sheets { rules, index }
+        let siblings = rules.iter().flat_map(|r| &r.selectors).any(Selector::uses_siblings);
+        let containers = rules.iter().any(|r| !r.containers.is_empty());
+        Sheets { rules, index, siblings, containers }
     }
 }
 
@@ -733,16 +759,20 @@ impl StyledTree {
         inputs: Option<&mut LiveInputs>,
     ) -> StyledTree {
         let sheets = Sheets::compile_cached(doc, env.viewport);
-        Self::cascade(doc, roots, env, &sheets, sizes, state, capture, inputs)
+        Self::cascade(doc, roots, None, env, &sheets, sizes, state, capture, inputs)
     }
 
-    pub fn build_with_sheets(doc: &Document, roots: &[NodeId], env: Env, sheets: &Sheets) -> StyledTree {
-        Self::cascade(doc, roots, env, sheets, &Default::default(), Default::default(), None, None)
+    /// Styles part of a page: some of its roots or, for an added page, `only`
+    /// some of the page node's children.
+    pub fn build_part(doc: &Document, roots: &[NodeId], only: Option<&[NodeId]>, env: Env, sheets: &Sheets, sizes: &ContainerSizes) -> StyledTree {
+        Self::cascade(doc, roots, only, env, sheets, sizes, Default::default(), None, None)
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn cascade(
         doc: &Document,
         roots: &[NodeId],
+        only: Option<&[NodeId]>,
         env: Env,
         sheets: &Sheets,
         sizes: &ContainerSizes,
@@ -753,7 +783,8 @@ impl StyledTree {
         let container_queries = sheets.uses_containers();
         let index = doc.index();
         let uses_siblings = sheets.uses_siblings();
-        let sibling_selectors = roots.len() > 1 && uses_siblings;
+        let sibling_selectors = roots.len() > 1 && uses_siblings
+            && roots.iter().any(|id| doc.element(id).is_some_and(|e| sheets.reads_siblings_of(e)));
 
         // A declaration read needs the requested elements and their ancestors
         // (inheritance, variables, query containers and dynamic state). Preserve
@@ -795,7 +826,7 @@ impl StyledTree {
             children_of.push(Vec::new());
             children_of[parent].push(i);
             if visit && matches!(node, Node::Element(_)) {
-                let children = index.children(id);
+                let children = only.filter(|_| parent == 0).unwrap_or_else(|| index.children(id));
                 if let Some(path) = single_path.filter(|path| children.len() > path.len().max(64)) {
                     if let Some(&next) = path.iter().find(|&&child| {
                         doc.nodes.get(child).is_some_and(|n| n.id() == child && n.parent_id() == Some(id))
@@ -865,7 +896,9 @@ impl StyledTree {
         }
         let mut last_seen_tag: HashMap<Cow<'_, str>, usize> = HashMap::new();
         for (i, kids) in children_of.iter().enumerate() {
-            shape.has_children[i] = if paths.is_some() {
+            // Part of a page still has the whole page's children for `:empty`.
+            let part = only.is_some() && order[i].1 == Some(0);
+            shape.has_children[i] = if paths.is_some() || part {
                 let children = order[i].0.map_or(roots, |node| index.children(node.id()));
                 children.iter().any(|child| selector_child(child))
             } else {
@@ -1452,6 +1485,12 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &DeclMap, s: &mut C
         _ => {}
     }
     if matches!(tag.as_str(), "button" | "input" | "select" | "textarea") {
+        if !s.appearance_none && let Some(input) = sheet_model::controls::Input::of(&tag, &element.attributes) {
+            let [w, h] = input.size();
+            if !set("width") { s.width = Length::px(w); }
+            if !set("height") { s.height = Length::px(h); }
+            if !set("box-sizing") { s.box_sizing_border = true; }
+        }
         if !set("font-size") {
             s.font_size = 13.333;
             own.push("font-size");

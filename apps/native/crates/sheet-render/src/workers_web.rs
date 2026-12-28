@@ -10,6 +10,10 @@ pub(crate) fn record_frames<T: Send>(_: &sheet_layout::Layout, _: &[usize], _: i
     None
 }
 
+pub fn each<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    items.iter().map(work).collect()
+}
+
 pub fn background_thread() {}
 
 pub fn interactive_thread() {}

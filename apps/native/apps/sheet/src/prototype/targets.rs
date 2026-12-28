@@ -15,7 +15,9 @@ pub(crate) struct Targets {
     live: HashMap<NodeId, bool>,
     maximized: HashMap<NodeId, bool>,
     any: Option<bool>,
+    interactive: Option<bool>,
     dynamic_css: bool,
+    containers: Option<std::rc::Rc<sheet_css::ContainerSizes>>,
     devices: Option<Vec<(Device, NodeId)>>,
 }
 
@@ -31,6 +33,10 @@ impl Targets {
         });
         *self = Self { version: ed.version, dynamic_css, ..Default::default() };
     }
+
+    fn containers(&mut self, ed: &Editor) -> std::rc::Rc<sheet_css::ContainerSizes> {
+        self.containers.get_or_insert_with(|| sheet_render::container_sizes(&ed.styled, &ed.layout).into()).clone()
+    }
 }
 
 pub(super) fn text_field(e: &ElementNode) -> bool {
@@ -38,7 +44,7 @@ pub(super) fn text_field(e: &ElementNode) -> bool {
         || (e.tag == "input"
             && matches!(
                 e.attributes.get("type").map(String::as_str).unwrap_or("text"),
-                "text" | "search" | "email" | "tel" | "url" | "number"
+                "text" | "search" | "email" | "tel" | "url" | "number" | "password"
             ))
 }
 
@@ -77,9 +83,46 @@ impl Editor {
         cache.sync(self);
         if let Some(any) = cache.any { return any; }
         drop(cache);
-        let any = self.page_frames().any(|id| self.can_play_live(id, id));
+        let any = self.page_frames().any(|id| self.is_mobile_screen(id)) || self.page_frames().any(|id| self.can_play_live(id, id));
         self.play_targets.borrow_mut().any = Some(any);
         any
+    }
+
+    /// Whether the page opens in Live. A still phone screen can be tried there,
+    /// but opens in Design like any other still frame.
+    pub(crate) fn opens_live(&self) -> bool {
+        let mut cache = self.play_targets.borrow_mut();
+        cache.sync(self);
+        if let Some(value) = cache.interactive { return value; }
+        let (dynamic_css, containers) = (cache.dynamic_css, cache.containers(self));
+        drop(cache);
+        let value = self.page_frames().any(|id| {
+            if self.is_mobile_screen(id) { self.playable_selection(self.committed(), id, id, true, dynamic_css, &containers) } else { self.can_play_live(id, id) }
+        });
+        self.play_targets.borrow_mut().interactive = Some(value);
+        value
+    }
+
+    /// A frame in a phone or tablet casing, or one of their shape. These are
+    /// app screens, so Live is offered before anything in them responds.
+    fn is_mobile_screen(&self, frame: &str) -> bool {
+        use sheet_model::frames::{DeviceFrame, DeviceKind::*};
+        let Some(&i) = self.layout.by_node.get(frame) else { return false };
+        let b = &self.layout.boxes[i];
+        let style = &self.styled.nodes[b.styled].style;
+        if !style.visible || style.opacity <= 0.001 { return false; }
+        if let Some(device) = self.doc.nodes.get(frame).and_then(DeviceFrame::of) {
+            return !matches!(device.kind, Watch | Ultra | MacBookAir | MacBookPro | IMac | StudioDisplay | Monitor);
+        }
+        let [_, _, w, h] = b.rect;
+        // A phone's content can run past its screen. Without a limit, any tall section
+        // of a tablet's width would count.
+        (300. ..=500.).contains(&w) && h >= w * 1.5
+            || Device::of(w, h) == Some(Device::Tablet) && (1.2..=1.7).contains(&(h / w))
+    }
+
+    fn committed(&self) -> (&Document, &StyledTree, &Layout) {
+        (&self.doc, &self.styled, &self.layout)
     }
 
     /// The selection's frame, if it can play maximized.
@@ -89,7 +132,7 @@ impl Editor {
     }
 
     /// The selection's frame, if it responds in place on the Live canvas.
-    pub(super) fn live_frame(&self) -> Option<NodeId> {
+    pub(super) fn selected_live_frame(&self) -> Option<NodeId> {
         let (selected, frame) = self.selected_frame()?;
         self.can_play_live(selected, &frame).then_some(frame)
     }
@@ -121,7 +164,10 @@ impl Editor {
         if let Some(&value) = known.get(selected) {
             return value;
         }
-        let value = self.playable_selection((&self.doc, &self.styled, &self.layout), selected, frame, live, cache.dynamic_css);
+        let value = (live && selected == frame && self.is_mobile_screen(frame)) || {
+            let containers = cache.containers(self);
+            self.playable_selection(self.committed(), selected, frame, live, cache.dynamic_css, &containers)
+        };
         let known = if live { &mut cache.live } else { &mut cache.maximized };
         known.insert(selected.to_owned(), value);
         value
@@ -133,20 +179,24 @@ impl Editor {
         let Some(play) = self.prototype.as_ref().filter(|p| p.inline && p.canvas_version == self.version && p.revision == self.revision()) else {
             return self.can_play_live(frame, frame);
         };
-        let Some((doc, styled, layout)): Option<&Frame> = play.basis.as_ref() else { return self.can_play_live(frame, frame) };
+        let Some((doc, styled, layout)): Option<&Frame> = play.session_frame(frame) else { return self.can_play_live(frame, frame) };
         if let Some(&value) = play.playable.borrow().get(frame) { return value; }
         let dynamic_css = {
             let mut cache = self.play_targets.borrow_mut();
             cache.sync(self);
             cache.dynamic_css
         };
-        let value = self.playable_selection((doc, styled, layout), frame, frame, true, dynamic_css);
+        let value = self.is_mobile_screen(frame) || {
+            let containers = sheet_render::container_sizes(styled, layout);
+            self.playable_selection((doc, styled, layout), frame, frame, true, dynamic_css, &containers)
+        };
         play.playable.borrow_mut().insert(frame.to_owned(), value);
         value
     }
 
+    #[expect(clippy::too_many_arguments)]
     /// The document can be a session's, which has the same nodes with other attributes.
-    fn playable_selection(&self, (doc, styled, layout): (&Document, &StyledTree, &Layout), selected: &str, frame: &str, live: bool, dynamic_css: bool) -> bool {
+    fn playable_selection(&self, (doc, styled, layout): (&Document, &StyledTree, &Layout), selected: &str, frame: &str, live: bool, dynamic_css: bool, containers: &sheet_css::ContainerSizes) -> bool {
         let Some(&root) = layout.by_node.get(frame) else { return false };
         let [_, _, w, h] = layout.boxes[root].rect;
         if !(w > 0. && h > 0.) {
@@ -187,7 +237,9 @@ impl Editor {
         scope.extend(path.iter().map(String::as_str).filter(|id| layout.by_node.contains_key(*id)));
         if scope.iter().any(|&id| doc.element(id).is_some_and(|e| {
             e.attributes.get(sheet_model::three::ATTRIBUTE).is_some_and(|s| sheet_model::three::Scene::parse(s).is_ok())
-                || (text_field(e) && !e.attributes.contains_key("readonly") && focusable(doc, id)) || toggle(e) || link(e).is_some() || sheet_model::controls::is_control(e)
+                || (text_field(e) && !e.attributes.contains_key("readonly") && focusable(doc, id))
+                || sheet_model::controls::Input::of(&e.tag, &e.attributes).is_some()
+                || link(e).is_some() || sheet_model::controls::is_control(e)
                 || !doc.interactions(id).is_empty()
         })) {
             return true;
@@ -197,17 +249,16 @@ impl Editor {
         }
         let mut play = Prototype::new(self, frame.to_owned());
         play.inline = live;
-        let runtime = play.phone_viewport(self).map(|_| play.runtime_doc(self));
+        // Only this frame answers, whatever else the page holds.
+        let viewport = play.viewport(self);
+        let alone = std::ptr::eq(doc, &*self.doc).then(|| super::stage::project(self, frame, &[viewport]));
+        let doc = alone.as_ref().unwrap_or(doc);
+        let runtime = play.phone_viewport(self).map(|_| play.runtime_doc(self, doc, frame));
         let doc = runtime.as_ref().unwrap_or(doc);
-        let env = sheet_css::Env { viewport: play.viewport(self) };
-        let roots = if self.page.is_none() && !sheet_css::cascade::Sheets::compile_cached(doc, env.viewport).uses_siblings() {
-            vec![frame.to_owned()]
-        } else {
-            doc.visible_roots(&self.page)
-        };
-        let sizes = sheet_render::container_sizes(styled, layout);
+        let env = sheet_css::Env { viewport };
+        let roots = doc.visible_roots(&self.page);
         let ids = tree_ids(doc, frame).into_iter().collect();
-        let rest = sheet_css::StyledTree::live_styles(doc, &roots, env, &sizes, DynamicState::default(), &ids);
+        let rest = sheet_css::StyledTree::live_styles(doc, &roots, env, containers, DynamicState::default(), &ids);
         let animated = |id: &str, values: &BTreeMap<String, String>| {
             values.keys().any(|k| k.starts_with("animation"))
                 && Playback::new_in(doc, id, values.clone(), values.clone(), 0., env.viewport).is_ok()
@@ -241,7 +292,7 @@ impl Editor {
                 }
                 let targets = subjects.iter().flat_map(|id| tree_ids(doc, if id.is_empty() { frame } else { id })).collect();
                 let responds = |state| {
-                    let changed = sheet_css::StyledTree::live_styles(doc, &roots, env, &sizes, state, &targets);
+                    let changed = sheet_css::StyledTree::live_styles(doc, &roots, env, containers, state, &targets);
                     targets.iter().any(|id| {
                         let (Some(&i), Some(&j)) = (rest.tree.by_id.get(id), changed.tree.by_id.get(id)) else { return false };
                         rest.tree.nodes[i].style != changed.tree.nodes[j].style

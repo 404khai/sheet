@@ -213,7 +213,7 @@ fn scope(doc: &Document, index: &sheet_model::Index, root: &str) -> Option<Docum
                 .then_some((sheet.clone(), id.clone()))
         })
     }).collect::<BTreeSet<_>>();
-    for (sheet_id, sheet) in &mut doc.stylesheets {
+    for (sheet_id, sheet) in doc.stylesheets.iter_mut() {
         for (rule_id, rule) in &mut sheet.rules {
             if unscoped.contains(&(sheet_id.clone(), rule_id.clone())) {
                 rule.declarations.retain(|_, value| sheet_model::assets::css_references(value).next().is_none());

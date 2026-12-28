@@ -160,6 +160,7 @@ The main catalog is a 24-frame grid of 2,904 nodes (including 576 cards; each fr
 | --- | --- |
 | `editor_latency` | Select a frame, preview resizing, commit a resize, reload a text edit from another SQLite connection, open Assets and Layers, and switch to a small document and back. |
 | `editing` | Change pan and zoom, hit-test and select, enter text editing, replace the text buffer, commit, undo, redo (excludes keyboard/IME latency). |
+| `live_screens` | Phone screens on several added pages, plain, with sibling selectors, and with container queries: startup, opening, each page's first and later visit, and every Live hover, press, release and transition frame through the frame that shows it. `SHEET_BENCH_PAGES` and `SHEET_BENCH_FRAMES` size it. |
 | `library` | Refresh 100 designs of 968 nodes each, then open the command palette (warm navigation, excluding import and cold thumbnail creation). |
 | `shader_frames` | Submit a 640 × 360 mesh gradient and, separately, the entire gallery at 104 × 78 pt and 2× (includes synchronous readback and alpha conversion; hashes verified outside the timer). |
 | `switches` | Run PR #6's `bench_switches` in ten fresh processes on a synthetic 1,005-page design (6 populated pages + 999 empty pages, plus 6 component clicks; times to 0.1 ms). |
@@ -189,7 +190,7 @@ Each screen contains six cards, giving about 15,500 nodes. The tests report medi
 
 The SQLite test saves a design with one million nodes across 50 added pages, checks that the next layer is rejected, and reopens the file from disk.
 
-The editor keeps up to 16 inactive page layouts with a combined estimated budget of 20 MiB. The estimate covers the main style, box and index entries. It excludes the open document, active layout, variable-length data, images and renderer resources. Measure process memory separately.
+The editor keeps up to 64 page layouts with a combined estimated budget of 256 MiB. After opening a design, and once edits pause for a quarter of a second, it also lays out the pages nobody has opened yet, one at a time on the background workers and only while they fit, so the first switch to a page only draws it. An edit keeps the other pages' layouts unless it changes rules, components or something outside the current page. Laying a page out ahead reads image sizes from file headers and never downloads anything. The estimate covers the main style, box and index entries. It excludes the open document, active layout, variable-length data, images and renderer resources. Measure process memory separately.
 
 ## Apple Silicon frame preparation and idle checks
 

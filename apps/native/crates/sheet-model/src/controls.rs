@@ -6,6 +6,76 @@
 
 use crate::{Document, ElementNode, Index, Node, NodeId};
 
+/// Standard form markup shared by the canvas, captures and native phone projects.
+/// A custom kit switch is still a styled tree with its own thumb and states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Switch,
+    Checkbox,
+    Radio,
+    Range,
+}
+
+impl Input {
+    pub fn of(tag: &str, attrs: &crate::Props) -> Option<Self> {
+        if tag != "input" { return None; }
+        match attrs.get("type")?.as_str() {
+            "checkbox" if attrs.contains_key("switch") || attrs.get("role").is_some_and(|s| s == "switch") => Some(Self::Switch),
+            "checkbox" => Some(Self::Checkbox),
+            "radio" => Some(Self::Radio),
+            "range" => Some(Self::Range),
+            _ => None,
+        }
+    }
+
+    pub fn size(self) -> [f32; 2] {
+        match self {
+            Self::Switch => [51., 31.],
+            Self::Radio | Self::Checkbox => [20., 20.],
+            Self::Range => [150., 32.],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RangeInput {
+    pub min: f64,
+    pub max: f64,
+    pub step: Option<f64>,
+    pub value: f64,
+}
+
+impl RangeInput {
+    pub fn from_attributes(attrs: &crate::Props) -> Self {
+        let number = |name: &str| attrs.get(name)?.trim().parse::<f64>().ok().filter(|v| v.is_finite() && v.abs() <= 1e12);
+        let min = number("min").unwrap_or(0.);
+        let max = number("max").unwrap_or(100.).max(min);
+        let step = if attrs.get("step").is_some_and(|s| s.eq_ignore_ascii_case("any")) { None }
+            else { Some(number("step").filter(|v| *v >= 1e-12).unwrap_or(1.)) };
+        let mut range = Self { min, max, step, value: min };
+        range.value = range.snap(number("value").unwrap_or((min + max) / 2.));
+        range
+    }
+
+    pub fn snap(self, value: f64) -> f64 {
+        if !value.is_finite() { return self.value; }
+        let value = value.clamp(self.min, self.max);
+        let Some(step) = self.step else { return value };
+        // The last legal tick can be below max. Allow roundoff at decimal ticks.
+        let ticks = ((self.max - self.min) / step + 1e-9).floor();
+        let n = (((value - self.min) / step + 1e-9).round()).min(ticks);
+        (self.min + n * step).clamp(self.min, self.max)
+    }
+
+    pub fn fraction(self) -> f32 {
+        if self.max == self.min { 0. } else { ((self.value - self.min) / (self.max - self.min)) as f32 }
+    }
+
+    pub fn at(self, fraction: f32) -> f64 {
+        self.snap(self.min + f64::from(fraction.clamp(0., 1.)) * (self.max - self.min))
+    }
+}
+
 /// One thing a playing control changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {

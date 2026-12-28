@@ -1866,3 +1866,49 @@ fn sparse_inspection_keeps_the_scope_ancestors_siblings_and_empty_state() {
         assert_eq!(sparse[&target].sources["color"].variables, full[&target].sources["color"].variables);
     }
 }
+
+#[test]
+fn form_control_properties_reset_and_answer_supports() {
+    use crate::cascade::supports_declaration;
+    assert!(supports_declaration("accent-color", "red") && supports_declaration("accent-color", "auto"));
+    assert!(supports_declaration("appearance", "none") && supports_declaration("-webkit-appearance", "none"));
+    assert!(!supports_declaration("appearance", "wobble") && !supports_declaration("accent-color", "wobble"));
+    let doc = sheet_model::Document::empty("d", "D", 0.);
+    let html = "<input type='checkbox' style='appearance:none;-webkit-appearance:initial'>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("html");
+    let doc = doc.apply(&sheet_model::Transaction::new("Box", plan.operations)).expect("apply").document;
+    let styled = crate::StyledTree::build(&doc, &doc.roots, crate::Env { viewport: (400., 400.) });
+    assert!(!styled.nodes[styled.by_id[&doc.roots[0]]].style.appearance_none);
+}
+
+#[test]
+fn part_of_a_page_keeps_what_the_whole_page_decides() {
+    use crate::cascade::Sheets;
+    let mut doc = sheet_model::Document::empty("d", "D", 0.);
+    let html = "<style>.page:empty{opacity:.5}.child:is(.a + .b .child){color:red}</style>
+        <main class='page'><section class='a'></section><section class='b'><p class='child'>x</p></section></main>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("html");
+    doc = doc.apply(&sheet_model::Transaction::new("Page", plan.operations)).expect("apply").document;
+    let frames = doc.index().children(&doc.roots[0]).to_vec();
+    let sheets = Sheets::compile_cached(&doc, (400., 400.));
+    assert!(sheets.reads_siblings_of(doc.element(&frames[1]).expect("b")), "through a nested list");
+    doc.metadata.layer_states.insert(frames[0].clone(), sheet_model::LayerState { hidden: true, ..Default::default() });
+    let part = crate::StyledTree::build_part(&doc, &doc.roots, Some(&frames[..1]), crate::Env { viewport: (400., 400.) }, &sheets, &Default::default());
+    assert_eq!(part.nodes[1].style.opacity, 1., "another part holds the page's visible frame");
+}
+
+#[test]
+fn input_inside_a_list_reaches_the_page_only_when_the_page_could_match() {
+    let doc = sheet_model::Document::empty("d", "D", 0.);
+    let plan = doc.import_html("<main class='page'></main>", sheet_model::html::Target::Append { parent: None }).expect("html");
+    let doc = doc.apply(&sheet_model::Transaction::new("Page", plan.operations)).expect("apply").document;
+    let page = doc.element(&doc.roots[0]);
+    for (selector, reaches) in [
+        (".button:hover", false), (".button:is(:hover)", false), (".button:not(:is(:hover))", false),
+        (".page:is(:hover) p", true), (":is(:hover) p", true), (".button:is(:hover p)", true), (".button:is(.page:hover p)", true),
+        (".button:is(.card:hover p)", false),
+    ] {
+        let list = crate::selector::parse_list(selector).expect(selector);
+        assert_eq!(list[0].input_reaches_page(page), reaches, "{selector}");
+    }
+}

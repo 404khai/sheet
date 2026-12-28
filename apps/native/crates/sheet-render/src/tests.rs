@@ -275,13 +275,13 @@ fn figure_styles_reach_layout_spans_and_vector_exports() {
 #[test]
 fn coupled_frames_fall_back_and_captures_keep_the_same_pixels() {
     let parallel = multi_frame("", "");
-    let serial = multi_frame("main + main.never {color:red}", "");
+    let coupled = "main + main {--beside:1}";
+    let serial = multi_frame(coupled, "");
     let (_, _, commands) = lay_out_recorded(&serial, &None, no_images());
     assert_eq!(commands.len(), 0);
     for css in [
         "main {position:static !important}",
         "main {top:auto !important;bottom:auto !important}",
-        "@container (width > 100px) {p {color:blue}}",
     ] {
         let (_, _, lists) = lay_out_recorded(&multi_frame(css, ""), &None, no_images());
         assert_eq!(lists.len(), 0, "{css}");
@@ -290,6 +290,53 @@ fn coupled_frames_fall_back_and_captures_keep_the_same_pixels() {
     let reference = capture_or_skip(serial, &opts(None, 1.0)).expect("serial");
     assert_eq!((whole.width, whole.height), (reference.width, reference.height));
     assert!(whole.bytes == reference.bytes);
+
+    // Rules that stay inside a frame don't couple it to the others.
+    if workers::frames(&["a", "b"], |_| ()).is_none() { return; }
+    for css in [
+        "main {container-type:inline-size} @container (width > 10px) {p {color:blue;font-size:9px}}",
+        "p + p, main.never + main.never {color:blue} p:first-child {color:green}",
+    ] {
+        let doc = multi_frame(css, "<p>one</p><p>two</p>");
+        let (_, _, lists) = lay_out_recorded(&doc, &None, no_images());
+        assert_eq!(lists.len(), 12, "{css}");
+        let serial = multi_frame(&format!("{css}{coupled}"), "<p>one</p><p>two</p>");
+        let whole = capture_or_skip(doc, &opts(None, 1.0)).expect("parallel");
+        let reference = capture_or_skip(serial, &opts(None, 1.0)).expect("serial");
+        assert!(whole.bytes == reference.bytes, "{css}");
+    }
+}
+
+/// An added page is laid out frame by frame, and must match laying out its node whole.
+#[test]
+fn an_added_page_laid_out_in_parts_matches_the_whole_page() {
+    use sheet_model::frames::{PageSpec, page_node};
+    for open in [true, false] {
+        for css in ["", "p + p {margin-top:7px}", "main {container-type:inline-size} @container (width > 10px) {p {font-size:9px}}",
+            "[data-sheet-page] {display:contents}", "[data-sheet-page] {display:flex} main:nth-of-type(odd) {order:2}"] {
+            let mut doc = multi_frame(css, "<p>one</p><p>two</p>");
+            let page = page_node(PageSpec { name: "Two", order: 9000., width: 900., height: 700., background: None, open });
+            let id = page.id().to_owned();
+            let frames = doc.visible_roots(&None);
+            let mut ops = vec![sheet_model::Operation::NodeInsert { node: page }];
+            ops.extend(frames.iter().enumerate().map(|(i, f)| sheet_model::Operation::NodeMove { id: f.clone(), parent_id: Some(id.clone()), order: i as f64 }));
+            doc = doc.apply(&sheet_model::Transaction::new("Page", ops)).expect("page").document;
+            let page = Some(id);
+            let size = page_box(&doc, &page);
+            let roots = doc.visible_roots(&page);
+            let (styled, layout) = lay_out(&doc, &page, no_images());
+            let (whole_styled, whole) = lay_out_live_in(&doc, &page, size, no_images(), Default::default());
+            assert!(roots.len() == 1 && layout.boxes.len() > 12);
+            assert_eq!((&styled.by_id, &layout.by_node), (&whole_styled.by_id, &whole.by_node), "{css}");
+            assert_eq!(layout.size, whole.size);
+            for (a, b) in layout.boxes.iter().zip(&whole.boxes) {
+                assert_eq!((a.rect, a.styled, &a.children, a.hit_bounds, a.paint_bounds), (b.rect, b.styled, &b.children, b.hit_bounds, b.paint_bounds), "{css}");
+            }
+            for (a, b) in styled.nodes.iter().zip(&whole_styled.nodes) {
+                assert_eq!((a.parent, &a.children, &a.style), (b.parent, &b.children, &b.style), "{css}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1234,6 +1281,42 @@ fn open_page_exports_crop_to_the_artwork_but_bounded_pages_keep_their_edges() {
         assert!(near(image.get_pixel(0, 0), [0, 0, 255]));
         assert!(near(image.get_pixel(199, 119), [255, 0, 0]));
     }
+}
+
+#[test]
+fn native_form_controls_share_geometry_and_tint_with_vector_exports() {
+    let doc = Document::empty("d", "Controls", 0.);
+    let html = "<main style='display:flex;align-items:center;gap:12px;accent-color:#2468db'>\
+        <input type='checkbox' role='switch' checked><input type='range' value='75' style='width:180px'>\
+        <input type='radio' checked><input type='checkbox' checked value='private-value'>\
+        <input type='checkbox' style='appearance:none;width:32px;height:24px'></main>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let doc = doc.apply(&sheet_model::Transaction::new("Controls", import.operations)).unwrap().document;
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let index = doc.index();
+    let controls = index.children(&doc.roots[0]);
+    let part = |i: usize, expected: [f32; 2]| {
+        let b = &layout.boxes[layout.by_node[&controls[i]]];
+        let [_, _, w, h] = b.rect;
+        assert_eq!([w, h], expected);
+        crate::form::control(&styled.nodes[b.styled], w, h)
+    };
+    let switch = part(0, [51., 31.]).expect("switch");
+    assert_eq!(switch.parts[0].fill.to_hex(), "#2468db");
+    assert_eq!(switch.parts[1].rect, [22., 2., 27., 27.]);
+    let slider = part(1, [180., 32.]).expect("slider");
+    assert!(slider.parts[2].rect[0] > 110.);
+    assert_eq!(part(2, [20., 20.]).expect("radio").parts.len(), 2);
+    assert!(part(3, [20., 20.]).expect("check").check.is_some());
+    assert!(part(4, [32., 24.]).is_none());
+    let svg = crate::vector::svg(Arc::new(doc), &opts(None, 1.)).unwrap().svg;
+    assert!(svg.contains("#2468db") && !svg.contains("private-value"));
+    assert!(svg.contains("feGaussianBlur"), "thumbs keep their shadow");
+    let doc = Document::empty("d", "Disabled", 0.);
+    let import = doc.import_html("<input type='radio' checked disabled>", sheet_model::html::Target::Append { parent: None }).unwrap();
+    let doc = doc.apply(&sheet_model::Transaction::new("Disabled", import.operations)).unwrap().document;
+    let svg = crate::vector::svg(Arc::new(doc), &opts(None, 1.)).unwrap().svg;
+    assert_eq!(svg.matches("0.46").count(), 1, "the control fades as one: {svg}");
 }
 
 #[test]

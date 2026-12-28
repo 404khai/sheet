@@ -16,6 +16,7 @@ use crate::{App, agent_motion::AgentMotion, panels::ImagesShown};
 /// Keep the previous tab immediately available. Two more can stay ready
 /// when their combined layouts fit in the inactive page budget.
 const HOT: usize = 3;
+const HOT_BYTES: usize = 20 * 1024 * 1024;
 
 enum Stored {
     Original(Arc<Document>),
@@ -256,7 +257,7 @@ impl App {
             return;
         }
         let Ok(db) = &self.db else { return };
-        let mut remaining = super::PAGE_CACHE_BYTES;
+        let mut remaining = HOT_BYTES;
         let len = self.background.len();
         for i in (0..len).rev() {
             let tab = &self.background[i];
