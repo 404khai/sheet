@@ -101,7 +101,8 @@ impl InlineBox {
             end: 0,
             pad_left: s.padding.left.clone(),
             pad_right: s.padding.right.clone(),
-            background,
+            // Only a visible box supplies ink when nested boxes share a text range.
+            background: background.filter(|_| s.visible),
             border,
             radius: s.radius.clone(),
             visible: s.visible,

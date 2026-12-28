@@ -17,7 +17,7 @@ pub fn export_image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
     image_issues(styled, layout, None, |src| images.skipped(src), |id, _| {
         for i in std::iter::successors(Some(id), |&i| styled.nodes[i].parent) {
             let node = &styled.nodes[i];
-            if !node.style.visible || node.style.opacity <= 0.001 { return false; }
+            if (i == id && !node.style.visible) || node.style.opacity <= 0.001 { return false; }
             if root.is_some() && node.node_id() == root { return true; }
         }
         root.is_none()

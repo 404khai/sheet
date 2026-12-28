@@ -5150,20 +5150,14 @@ fn moni98_inline_declaration_order_shorthand_overrides_earlier_longhand() {
     assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "box starts at x=0 (got {left:?})");
 }
 
-fn visibility_doc(html: &str) -> Document {
-    let base = Document::empty("visibility", "Visibility", 0.);
-    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
-    base.apply(&sheet_model::Transaction::new("Visibility", plan.operations)).expect("insert").document
-}
-
 #[test]
 fn visibility_hidden_ancestor_keeps_visible_descendant() {
-    let doc = visibility_doc(
+    let doc = import_markup(
         "<div style='width:200px;height:100px;background:#fff'>\
          <div style='visibility:hidden'>\
          <div style='width:80px;height:40px;background:#f00;visibility:visible'></div></div></div>",
     );
-    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., pixel_ratio: 1., format: ImageFormat::Png, images: no_images(), root: None }) else { return };
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
     let img = decode(&shot);
     let p = img.get_pixel(20, 20).0;
     assert!(p[0] > 200 && p[1] < 60 && p[2] < 60, "visible descendant paints red (got {p:?})");
@@ -5171,11 +5165,11 @@ fn visibility_hidden_ancestor_keeps_visible_descendant() {
 
 #[test]
 fn visibility_hidden_text_paints_nothing() {
-    let doc = visibility_doc(
+    let doc = import_markup(
         "<div style='width:200px;height:60px;background:#fff'>\
          <span style='visibility:hidden;font:bold 24px sans-serif'>SECRET</span></div>",
     );
-    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., pixel_ratio: 1., format: ImageFormat::Png, images: no_images(), root: None }) else { return };
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
     let img = decode(&shot);
     let dark = img.pixels().filter(|p| p.0[..3].iter().all(|c| *c < 128)).count();
     assert_eq!(dark, 0, "hidden text paints nothing");
@@ -5183,11 +5177,11 @@ fn visibility_hidden_text_paints_nothing() {
 
 #[test]
 fn visibility_hidden_container_paints_visible_inline_text() {
-    let doc = visibility_doc(
+    let doc = import_markup(
         "<div style='width:200px;height:60px;background:#fff;visibility:hidden;font:bold 24px sans-serif'>\
          HIDDEN<span style='visibility:visible'>SHOWN</span></div>",
     );
-    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., pixel_ratio: 1., format: ImageFormat::Png, images: no_images(), root: None }) else { return };
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
     let img = decode(&shot);
     let dark = img.pixels().filter(|p| p.0[..3].iter().all(|c| *c < 128)).count();
     assert!(dark > 100, "visible inline text paints (got {dark} dark pixels)");
@@ -5195,13 +5189,13 @@ fn visibility_hidden_container_paints_visible_inline_text() {
 
 #[test]
 fn visibility_hidden_container_keeps_visible_inline_box() {
-    let doc = visibility_doc(
+    let doc = import_markup(
         "<div style='width:200px;height:60px;background:#fff;font:bold 24px sans-serif'>\
          <span style='visibility:hidden'>\
          <span style='visibility:visible;background:#f00;padding:0 20px'><span style='visibility:hidden'>X</span></span>\
          </span></div>",
     );
-    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., pixel_ratio: 1., format: ImageFormat::Png, images: no_images(), root: None }) else { return };
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
     let img = decode(&shot);
     let p = img.get_pixel(10, 10).0;
     assert!(p[0] > 200 && p[1] < 60 && p[2] < 60, "visible inline box paints red (got {p:?})");
@@ -5209,13 +5203,13 @@ fn visibility_hidden_container_keeps_visible_inline_box() {
 
 #[test]
 fn visibility_hidden_ancestor_suppresses_own_outline_and_border() {
-    let doc = visibility_doc(
+    let doc = import_markup(
         "<div style='width:200px;height:120px;background:#fff'>\
          <div style='position:absolute;left:20px;top:20px;width:100px;height:60px;visibility:hidden;\
           outline:7px solid #00f;border:6px solid #f00;border-radius:50%'>\
          <div style='position:absolute;inset:10px;background:#0f0;visibility:visible'></div></div></div>",
     );
-    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., pixel_ratio: 1., format: ImageFormat::Png, images: no_images(), root: None }) else { return };
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
     let img = decode(&shot);
     let white = |p: [u8; 4]| p[..3].iter().all(|c| *c > 240);
     assert!(white(img.get_pixel(16, 50).0), "outline suppressed (got {:?})", img.get_pixel(16, 50).0);
@@ -5242,7 +5236,7 @@ fn visibility_hidden_ancestor_does_not_render_its_three_scene() {
 
 #[test]
 fn visibility_hidden_paragraph_underline_covers_visible_span() {
-    let doc = visibility_doc(
+    let doc = import_markup(
         "<div style='visibility:hidden;text-decoration:underline;font:16px/20px Inter'>\
          <span style='visibility:visible'>shown</span></div>",
     );
@@ -5254,12 +5248,12 @@ fn visibility_hidden_paragraph_underline_covers_visible_span() {
 
 #[test]
 fn visibility_hidden_text_is_not_filled_by_background_clip() {
-    let doc = visibility_doc(
+    let doc = import_markup(
         "<div style='width:200px;height:60px;background:#fff'>\
          <div style='width:200px;height:60px;color:transparent;background:#f00;background-clip:text;font:bold 24px sans-serif'>\
          <span style='visibility:hidden'>SECRET</span></div></div>",
     );
-    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., pixel_ratio: 1., format: ImageFormat::Png, images: no_images(), root: None }) else { return };
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
     let img = decode(&shot);
     let red = img.pixels().filter(|p| p.0[0] > 200 && p.0[1] < 60 && p.0[2] < 60).count();
     assert_eq!(red, 0, "hidden glyphs get no background fill");
@@ -5267,12 +5261,138 @@ fn visibility_hidden_text_is_not_filled_by_background_clip() {
 
 #[test]
 fn visibility_flattened_inline_box_keeps_background_owner_visibility() {
-    let doc = visibility_doc(
+    let doc = import_markup(
         "<div style='width:200px;height:60px;background:#fff;font:bold 24px sans-serif'>\
          <span style='background:#f00;padding:4px'><span style='visibility:hidden;padding:4px'>X</span></span></div>",
     );
-    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., pixel_ratio: 1., format: ImageFormat::Png, images: no_images(), root: None }) else { return };
+    let Some(shot) = capture_or_skip(doc, &CaptureOptions { width: 200., ..opts(None, 1.) }) else { return };
     let img = decode(&shot);
     let red = img.pixels().filter(|p| p.0[0] > 200 && p.0[1] < 60 && p.0[2] < 60).count();
     assert!(red > 10, "visible background paints around the hidden inner box");
+}
+
+fn visibility_run(html: &str) -> sheet_layout::TextRun {
+    let (_, layout) = lay_out(&import_markup(html), &None, no_images());
+    layout.boxes.iter().find_map(|b| match &b.content {
+        sheet_layout::Content::Text(run) => Some((**run).clone()),
+        _ => None,
+    }).expect("text")
+}
+
+#[test]
+fn visibility_masks_keep_font_metrics_and_intersect_selected_bytes() {
+    let capture = |body: &str| {
+        let doc = import_markup(&format!("<div style='width:320px;height:80px;background:white'>{body}</div>"));
+        let shot = capture_or_skip(doc, &CaptureOptions { width: 320., ..opts(None, 1.) })?;
+        Some(decode(&shot))
+    };
+    let big = "<span style='font-size:48px;font-weight:700;font-style:italic'>BIG</span>";
+    let Some(plain) = capture(&format!("<div style='font:16px/64px Inter;color:red'>{big}</div>")) else { return };
+    let Some(mask) = capture(&format!(
+        "<div style='font:16px/64px Inter;color:transparent;background:red;background-clip:text'>{big}<span style='visibility:hidden'>SECRET</span></div>",
+    )) else { return };
+    let red = |img: &image::RgbaImage| img.pixels().filter(|p| p[0] > 200 && p[1] < 100 && p[2] < 100).count();
+    let (a, b) = (red(&plain), red(&mask));
+    assert!(a > 100 && a.abs_diff(b) < a / 5, "glyph geometry changed from {a} to {b} red pixels");
+
+    let Some(stroke) = capture(
+        "<div style='visibility:hidden;font:40px/60px monospace;color:transparent'>\
+         <span style='visibility:visible;-webkit-text-stroke:3px red'>A</span>xxxxxx<span style='visibility:visible'>B</span></div>",
+    ) else { return };
+    assert!(red(&stroke) > 10, "the selected A must have an outline");
+    assert_eq!(red(&image::imageops::crop_imm(&stroke, 100, 0, 220, 80).to_image()), 0, "B must have no outline");
+}
+
+#[test]
+fn visibility_paragraph_decorations_follow_visible_text_only() {
+    use rune::text::DecorationLine;
+    for (base, span, expected) in [
+        ("hidden", "visible", vec![2..5]),
+        ("visible", "hidden", vec![0..2, 5..7]),
+    ] {
+        let run = visibility_run(&format!(
+            "<div style='visibility:{base};text-decoration:underline line-through'>aa<span style='visibility:{span}'>bbb</span>cc</div>",
+        ));
+        let lines = crate::text_host::decorations(&run, 400., None);
+        for kind in [DecorationLine::Underline, DecorationLine::Strikethrough] {
+            let ranges: Vec<_> = lines.iter().filter(|line| line.decoration_line() == kind).map(|line| line.range()).collect();
+            assert_eq!(ranges, expected, "{base} paragraph, {kind:?}");
+        }
+    }
+}
+
+#[test]
+fn visibility_lod_keeps_only_the_visible_descendants() {
+    let doc = import_markup(
+        "<main style='width:400px;height:300px;visibility:hidden;background:red;outline:6px solid red;box-shadow:0 0 3px red'>\
+         <div style='width:200px;height:100px;visibility:visible;background:#00ff00'></div>\
+         <div style='width:200px;height:100px;opacity:0'><div style='width:200px;height:100px;visibility:visible;background:red'></div></div>\
+         <div style='font-size:16px;color:red'>secret</div></main>",
+    );
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let paint = Paint { blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1. };
+    let root = paint.roots()[0];
+    let lod = |i| paint.boxed_lod(i, [0.; 2], 0.2, &|_| None, &|_, _, _, e| e);
+    assert!(lod(layout.boxes[root].children[1]).is_none(), "opacity zero prunes the subtree");
+    assert!(lod(layout.boxes[root].children[2]).is_none(), "no hint for hidden text");
+    let mut rt = rune::Runtime::new(lod(root).expect("visible descendant"), |el, _| el.clone(), (400., 300.), rune::Env::default());
+    rt.frame(0.);
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.fill == rune::Color::srgb(0x00ff00)));
+    assert!(!elements.iter().any(|e| e.fill.r > 0.9 && e.fill.a > 0.));
+}
+
+#[test]
+fn visibility_hidden_groups_clip_at_the_padding_edge_and_do_not_supply_backdrops() {
+    let Some(at) = tiles_or_skip(&[
+        "<div style='position:absolute;inset:0;visibility:hidden;overflow:hidden;border:6px double red'>\
+         <div style='position:absolute;inset:-6px;background:blue;visibility:visible'></div></div>",
+        "<div style='width:40px;height:40px;visibility:hidden;background:red'>\
+         <div style='width:40px;height:40px;background:white;visibility:visible;mix-blend-mode:difference'></div></div>",
+        "<div style='width:40px;height:40px;visibility:hidden;background:linear-gradient(red, red)'>\
+         <div style='width:40px;height:40px;background:white;visibility:visible;mix-blend-mode:difference'></div></div>",
+    ]) else { return };
+    assert!(near(&at(0, 3, 20), [255; 3]), "no child or border ink outside the padding edge: {:?}", at(0, 3, 20));
+    assert!(near(&at(0, 9, 20), [0, 0, 255]), "child inside the padding edge: {:?}", at(0, 9, 20));
+    for tile in [1, 2] {
+        assert!(near(&at(tile, 20, 20), [0; 3]), "white over white with difference: {:?}", at(tile, 20, 20));
+    }
+}
+
+#[test]
+fn visibility_svg_keeps_visible_letters_in_place_and_omits_hidden_ink() {
+    use crate::vector::{SvgOptions, svg_with};
+    let doc = Arc::new(import_markup(
+        "<main style='width:400px;height:120px;color:#1144aa'>first<span style='visibility:hidden;color:red'>SECRET</span>last\
+         <div style='visibility:hidden;background:red;transform:translateX(10px)'>HIDDEN<span style='visibility:visible;color:#008800'>SHOWN</span></div></main>",
+    ));
+    let root = &doc.roots[0];
+    let group = doc.index().children(root).last().expect("group").clone();
+    for outline_text in [false, true] {
+        let export = |id: &str| svg_with(doc.clone(), &opts(Some(id), 1.), &SvgOptions { outline_text, ..Default::default() }).expect("export").svg;
+        let svg = export(root);
+        assert!(svg.contains("#1144aa") && svg.contains("#008800") && !svg.contains("#ff0000"), "unexpected paint in {svg}");
+        assert!(!svg.contains("SECRET") && !svg.contains("HIDDEN"));
+        if !outline_text {
+            assert!(svg.contains("first") && svg.contains("last") && svg.contains("SHOWN"), "{svg}");
+            assert!(svg.contains("<tspan x="), "text following the gap must be positioned: {svg}");
+        }
+        let one = export(&group);
+        assert!(one.contains("#008800") && !one.contains("#ff0000"), "selecting the hidden group: {one}");
+    }
+}
+
+#[test]
+fn visibility_three_capture_respects_the_layer_and_ancestor_clip_and_opacity() {
+    let data = include_str!("../../sheet-model/tests/fixtures/three.json");
+    for (extra, shown) in [("", true), ("opacity:0", false), ("height:1px;overflow:hidden;padding:0", false)] {
+        let html = format!(
+            "<div style='visibility:hidden;position:relative;width:120px;height:90px;{extra}'>\
+             <div data-sheet-three='{data}' style='position:absolute;top:10px;width:80px;height:60px;visibility:visible'></div></div>",
+        );
+        let images = Images::default();
+        let Some(_) = capture_or_skip(import_markup(&html), &CaptureOptions { images: &images, ..opts(None, 1.) }) else { return };
+        assert_eq!(images.three.get().is_some(), shown, "raster, {extra}");
+        assert_eq!(svg_of(&html).contains("data:image/png;base64,"), shown, "SVG, {extra}");
+    }
 }
