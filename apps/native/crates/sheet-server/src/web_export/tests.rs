@@ -111,6 +111,35 @@ fn design_materials_activated_on_hover_apply_to_existing_fills_and_filters() {
 }
 
 #[test]
+fn design_materials_filter_pseudo_elements_from_fallback_selectors() {
+    use sheet_css::{Env, StyledTree, cascade::DynamicState};
+    let (mut doc, id) = sample("<style>.card:hover, ::before{-sheet-material:liquid-glass}</style>\
+        <div class='card' style='backdrop-filter:blur(8px)'></div>");
+    let original = doc.clone();
+    assert!(materials::for_browser(&mut doc, None));
+    let css = doc.to_css();
+    assert!(!css.contains("::before:where("), "{css}");
+    assert!(!css.contains(":where(.card:hover, ::before)"), "{css}");
+    for hover in [false, true] {
+        let style = |doc: &Document| {
+            let state = DynamicState { hovered: hover.then_some(id.as_str()), ..Default::default() };
+            let tree = StyledTree::build_live(doc, &doc.roots, Env { viewport: (800., 500.) }, &Default::default(), state);
+            tree.nodes[tree.by_id[&id]].style.clone()
+        };
+        let (native, browser) = (style(&original), style(&doc));
+        let filters = |s: &sheet_css::ComputedStyle| s.effects.as_ref().map(|fx| fx.backdrop_css()).unwrap_or_else(|| "none".into());
+        assert_eq!(filters(&browser), filters(&native), "hover={hover}");
+        if hover { assert_eq!(filters(&browser), "blur(8px) saturate(1.35)"); }
+    }
+
+    let (mut react_doc, _) = sample("<style>.bar, ::before{-sheet-material:vibrancy-sidebar!important}</style>\
+        <main><nav class='bar' style='-sheet-material:liquid-glass!important'></nav><div class='bar'></div></main>");
+    assert!(materials::project(&mut react_doc, None, true));
+    let react_css = react_doc.to_css();
+    assert!(!react_css.contains("::before:where("), "{react_css}");
+}
+
+#[test]
 fn design_materials_reserve_undefined_custom_properties_in_fallbacks() {
     let (mut doc, _) = sample("<main style='-sheet-material:vibrancy'><nav style='background:var(--ui-surface-tint,red)'></nav></main>");
     assert!(materials::for_browser(&mut doc, None));

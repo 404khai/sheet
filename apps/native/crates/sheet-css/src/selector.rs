@@ -59,6 +59,10 @@ pub enum Pseudo {
     FocusWithin,
     Checked,
     Never,
+    /// `:has()`, which never matches here either.
+    Has,
+    /// `::before` and the like: a box the document has no node for, so it matches none.
+    Element,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -87,6 +91,10 @@ pub struct Selector {
 }
 
 impl Selector {
+    fn draws_pseudo_element(&self) -> bool {
+        self.parts[0].0.pseudos.contains(&Pseudo::Element)
+    }
+
     /// Whether matching can change when a sibling outside the subtree is omitted.
     pub(crate) fn uses_siblings(&self) -> bool {
         self.parts.iter().any(|(compound, link)| {
@@ -143,7 +151,37 @@ pub trait Element: Copy {
     }
 }
 
+/// Every selector in a list, or `None` when one is invalid or draws a pseudo-element.
 pub fn parse_list(s: &str) -> Option<Vec<Selector>> {
+    parse_arms(s).filter(|list| !list.iter().any(Selector::draws_pseudo_element))
+}
+
+/// The selectors in a list that can match a layer. `*, ::before` keeps `*`, as browsers do; an
+/// invalid selector still drops the whole list. `None` when nothing is left.
+pub fn parse_element_list(s: &str) -> Option<Vec<Selector>> {
+    let mut list = parse_arms(s)?;
+    list.retain(|selector| !selector.draws_pseudo_element());
+    if list.is_empty() { None } else { Some(list) }
+}
+
+/// Each level of `:not(:is(…))` parses inside the one before, so deeper input could run out of stack.
+const MAX_NESTING: usize = 64;
+
+fn nesting(s: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0);
+    for b in s.bytes() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        deepest = deepest.max(depth);
+    }
+    deepest
+}
+
+fn parse_arms(s: &str) -> Option<Vec<Selector>> {
+    if nesting(s) > MAX_NESTING { return None; }
     let mut out = Vec::new();
     for part in crate::tokens::split_top(s, ',') {
         out.push(parse_complex(part)?);
@@ -230,6 +268,10 @@ fn parse_complex(s: &str) -> Option<Selector> {
         }
         c.skip_ws();
     }
+    // Only the subject can be a pseudo-element.
+    if parts.iter().rev().skip(1).any(|(compound, _)| compound.pseudos.contains(&Pseudo::Element)) {
+        return None;
+    }
     // Store right to left: each compound carries the combinator linking it to the one on its left.
     let mut rtl = Vec::with_capacity(parts.len());
     let n = parts.len();
@@ -264,6 +306,7 @@ fn compound_specificity(c: &Compound) -> Specificity {
 
 fn parse_compound(c: &mut Cursor<'_>) -> Option<Compound> {
     let mut out = Compound::default();
+    let mut element: Option<String> = None;
     let start = c.i;
     if c.peek() == Some(b'*') {
         c.i += 1;
@@ -278,6 +321,7 @@ fn parse_compound(c: &mut Cursor<'_>) -> Option<Compound> {
     }
     loop {
         match c.peek() {
+            Some(b'#' | b'.' | b'[') if element.is_some() => return None,
             Some(b'#') => {
                 c.i += 1;
                 out.id = Some(c.ident()?);
@@ -292,9 +336,9 @@ fn parse_compound(c: &mut Cursor<'_>) -> Option<Compound> {
             }
             Some(b':') => {
                 c.i += 1;
-                if c.peek() == Some(b':') {
-                    // Pseudo-elements draw boxes the document has no node for.
-                    return None;
+                let double = c.peek() == Some(b':');
+                if double {
+                    c.i += 1;
                 }
                 let name = c.ident()?.to_ascii_lowercase();
                 let arg = if c.peek() == Some(b'(') {
@@ -303,12 +347,101 @@ fn parse_compound(c: &mut Cursor<'_>) -> Option<Compound> {
                 } else {
                     None
                 };
-                out.pseudos.push(parse_pseudo(&name, arg)?);
+                out.pseudos.push(if double || LEGACY_PSEUDO_ELEMENTS.contains(&name.as_str()) {
+                    if !is_pseudo_element(&name, arg) || element.is_some_and(|last| !element_may_follow(&last, &name)) { return None; }
+                    element = Some(name);
+                    Pseudo::Element
+                } else {
+                    let pseudo = parse_pseudo(&name, arg)?;
+                    if element.as_deref().is_some_and(|last| !state_may_follow(last, &pseudo)) { return None; }
+                    pseudo
+                });
             }
             _ => break,
         }
     }
     if c.i == start { None } else { Some(out) }
+}
+
+/// Pseudo-elements that may be written with one colon.
+const LEGACY_PSEUDO_ELEMENTS: [&str; 4] = ["before", "after", "first-line", "first-letter"];
+
+/// Whether browsers accept `::name` or `::name(arg)`. One they don't makes the whole list invalid,
+/// except that any `-webkit-` name is accepted.
+fn is_pseudo_element(name: &str, arg: Option<&str>) -> bool {
+    let is_ident_start = |c: char| c.is_ascii_alphabetic() || c == '_' || !c.is_ascii();
+    let ident = |s: &str| {
+        let mut chars = s.chars();
+        let starts = match chars.next() {
+            Some('-') => chars.next().is_some_and(|c| c == '-' || is_ident_start(c)),
+            Some(c) => is_ident_start(c),
+            None => false,
+        };
+        starts && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii())
+    };
+    match (name, arg) {
+        ("part", Some(names)) => !names.trim().is_empty() && mask_escapes(names).is_some_and(|names| names.split_whitespace().all(ident)),
+        ("highlight", Some(name)) => mask_escapes(name).is_some_and(|name| ident(name.trim())),
+        ("slotted", Some(inner)) => parse_list(inner).is_some_and(|list| list.len() == 1 && list[0].parts.len() == 1),
+        ("cue", Some(inner)) => parse_list(inner).is_some(),
+        (_, Some(_)) => false,
+        (name, None) => LEGACY_PSEUDO_ELEMENTS.contains(&name) || name.starts_with("-webkit-") || matches!(
+            name,
+            "backdrop" | "cue" | "details-content" | "file-selector-button" | "grammar-error" | "marker"
+                | "placeholder" | "selection" | "spelling-error" | "target-text"
+        ),
+    }
+}
+
+/// `s` with `_` in place of each CSS escape, such as `\31 `, since an escape can stand anywhere in a name.
+fn mask_escapes(s: &str) -> Option<String> {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let first = chars.next().filter(|c| !matches!(c, '\n' | '\r' | '\x0c'))?;
+        if first.is_ascii_hexdigit() {
+            // Up to six digits, then one space that ends the escape.
+            for _ in 0..5 {
+                if chars.next_if(char::is_ascii_hexdigit).is_none() { break; }
+            }
+            chars.next_if(char::is_ascii_whitespace);
+        }
+        out.push('_');
+    }
+    Some(out)
+}
+
+/// Whether `::last::next` is valid, as Chrome reads it.
+fn element_may_follow(last: &str, next: &str) -> bool {
+    match last {
+        "before" | "after" => next == "marker",
+        "part" | "details-content" => !matches!(next, "part" | "slotted"),
+        "slotted" => matches!(next, "before" | "after" | "marker" | "backdrop" | "placeholder" | "file-selector-button" | "details-content"),
+        _ => false,
+    }
+}
+
+/// Whether a state such as `:hover` may follow `::last`, as Chrome reads it.
+fn state_may_follow(last: &str, state: &Pseudo) -> bool {
+    let whole_element = matches!(last, "part" | "details-content");
+    (whole_element || matches!(last, "cue" | "file-selector-button") || last.starts_with("-webkit-")) && is_state(state, whole_element)
+}
+
+fn is_state(pseudo: &Pseudo, form_states: bool) -> bool {
+    match pseudo {
+        Pseudo::Hover | Pseudo::Active | Pseudo::Focus | Pseudo::FocusVisible | Pseudo::FocusWithin => true,
+        Pseudo::Checked | Pseudo::Never => form_states,
+        Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => list.iter().all(|selector| {
+            let c = &selector.parts[0].0;
+            selector.parts.len() == 1 && c.tag.is_none() && c.id.is_none() && c.classes.is_empty() && c.attrs.is_empty()
+                && c.pseudos.iter().all(|p| is_state(p, form_states))
+        }),
+        _ => false,
+    }
 }
 
 fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp, bool)> {
@@ -422,11 +555,8 @@ fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
         ("is" | "matches", Some(a)) => Pseudo::Is(parse_list(a)?),
         ("where", Some(a)) => Pseudo::Where(parse_list(a)?),
         // Dynamic and form states: false in a still document.
-        (
-            "visited" | "target"
-            | "disabled" | "invalid" | "placeholder-shown" | "has",
-            _,
-        ) => Pseudo::Never,
+        ("visited" | "target" | "disabled" | "invalid" | "placeholder-shown", None) => Pseudo::Never,
+        ("has", Some(_)) => Pseudo::Has,
         ("hover", None) => Pseudo::Hover,
         ("active", None) => Pseudo::Active,
         ("focus", None) => Pseudo::Focus,
@@ -542,7 +672,7 @@ fn pseudo_matches<E: Element>(p: &Pseudo, e: E, budget: &mut usize) -> bool {
         Pseudo::FocusVisible => e.focus_visible(),
         Pseudo::FocusWithin => e.focus_within(),
         Pseudo::Checked => e.checked(),
-        Pseudo::Never => false,
+        Pseudo::Never | Pseudo::Has | Pseudo::Element => false,
     }
 }
 

@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use sheet_model::{Condition, Document, Index};
 
 use crate::cascade::media_matches;
-use crate::selector::{Element, MAX_MATCH_STEPS, Selector, matches, matches_with_budget, parse_list};
+use crate::selector::{Element, MAX_MATCH_STEPS, Selector, matches, matches_with_budget, parse_element_list};
 
 /// When a rule applies to the element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,7 +185,7 @@ pub fn rules_for(doc: &Document, viewport: (f32, f32), id: &str) -> Vec<Matched>
             if !applies {
                 continue;
             }
-            let Some(selectors) = parse_list(&rule.selector) else { continue };
+            let Some(selectors) = parse_element_list(&rule.selector) else { continue };
             let state = if selectors.iter().any(|s| matches(s, rest)) {
                 State::Rest
             } else if selectors.iter().any(|s| matches(s, hover)) {
@@ -208,7 +208,7 @@ pub fn rules_for(doc: &Document, viewport: (f32, f32), id: &str) -> Vec<Matched>
 
 /// Tests selectors against the reachable preview tree, including interaction states.
 pub fn preview_selector_matches(doc: &Document, index: &Index, selector: &str) -> bool {
-    let Some(list) = parse_list(selector) else { return false };
+    let Some(list) = parse_element_list(selector) else { return false };
     preview_matches_scope(doc, index, &list) || doc.nodes.values().filter_map(|node| node.as_element())
         .any(|element| preview_matches_element(doc, index, &list, &element.id))
 }
