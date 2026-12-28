@@ -1129,7 +1129,7 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.new_branch.is_some() || s.kits.dialog_open() || s.figma_import.link_dialog.is_some() || s.figma_import.review.as_ref().is_some_and(relink::Dialog::visible)
-        || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some() || e.svg_draft.is_some() || e.frame_picker.is_some())
+        || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some() || e.asset_deletion.is_some() || e.svg_draft.is_some() || e.frame_picker.is_some())
     {
         return false;
     }
@@ -1209,6 +1209,13 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(ed) = s.editor_mut() && ed.reset_preview.is_some() {
         if ev.key == Key::Escape {
             ed.reset_preview = None;
+            return true;
+        }
+        return false;
+    }
+    if let Some(ed) = s.editor_mut() && ed.asset_deletion.is_some() {
+        if ev.key == Key::Escape {
+            ed.asset_deletion = None;
             return true;
         }
         return false;

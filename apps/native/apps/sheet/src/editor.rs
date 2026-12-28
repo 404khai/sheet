@@ -363,6 +363,8 @@ pub struct Editor {
     /// A prop value or a new variant being typed in the instance inspector.
     pub prop_edit: Option<crate::component_props::PropEdit>,
     pub reset_preview: Option<crate::component_props::ResetPreview>,
+    /// The image the delete confirmation is about.
+    pub asset_deletion: Option<AssetDeletion>,
     pub editing_shared_props: bool,
     pub component_drag: Option<(String, [f32; 2])>,
     /// A library component being dragged from the panel: its name and the page point under it.
@@ -679,6 +681,20 @@ pub struct AssetItem {
     pub media_type: String,
 }
 
+/// An image to delete once confirmed, with the ID and name of each design that uses it.
+pub struct AssetDeletion {
+    pub id: String,
+    pub name: String,
+    pub designs: Vec<(String, String)>,
+    digest: Option<String>,
+}
+
+impl AssetDeletion {
+    fn read(db: &Db, id: &str, name: &str) -> Result<AssetDeletion, sheet_db::DbError> {
+        Ok(AssetDeletion { id: id.into(), name: name.into(), designs: db.asset_users(id)?, digest: db.asset_digest(id)? })
+    }
+}
+
 /// Where files were dropped, kept while a browser reads them.
 pub struct Landing {
     page: PageId,
@@ -900,6 +916,7 @@ impl Editor {
             component_edit: None,
             prop_edit: None,
             reset_preview: None,
+            asset_deletion: None,
             editing_shared_props: false,
             component_drag: None,
             kit_drag: None,
@@ -1425,11 +1442,40 @@ impl Editor {
         self.refresh_assets(db);
     }
 
-    pub fn delete_asset(&mut self, db: &Db, id: &str) {
-        if let Err(e) = db.delete_asset(id) {
+    /// Asks before deleting an image for good, naming the designs that would lose it.
+    pub fn ask_delete_asset(&mut self, db: &Db, asset: &AssetItem) {
+        match AssetDeletion::read(db, &asset.id, &asset.name) {
+            Ok(deletion) => self.asset_deletion = Some(deletion),
+            Err(e) => self.status = Some(say(&e)),
+        }
+    }
+
+    /// Deletes the image the confirmation names, unless it or the designs using it changed since.
+    pub fn delete_asset(&mut self, db: &Db) {
+        let Some(asked) = self.asset_deletion.take() else { return };
+        let (mut replaced, mut changed) = (false, None);
+        let deleted = db.delete_asset_if(&asked.id, |db| {
+            let now = AssetDeletion::read(db, &asked.id, &asked.name)?;
+            replaced = now.digest.is_some() && now.digest != asked.digest;
+            changed = (now.designs != asked.designs).then_some(now);
+            Ok(!replaced && changed.is_none())
+        });
+        if replaced {
+            self.status = Some("This image was replaced while you were deciding, so it was not deleted.".into());
+            self.refresh_assets(db);
+            return;
+        }
+        if changed.is_some() {
+            self.asset_deletion = changed;
+            return;
+        }
+        if let Err(e) = deleted {
             self.status = Some(say(&e));
         }
-        self.images.forget(&format!("/api/asset/{id}"));
+        self.images.forget_asset(&asked.id);
+        // The canvas keeps what it has drawn, so draw every page again without the image.
+        self.page_layouts.clear();
+        self.keep_drafts(Self::relayout);
         self.refresh_assets(db);
     }
 
@@ -1571,14 +1617,23 @@ impl Editor {
         }
         self.images_seen = g;
         if self.layout_awaits || self.motion_frame.is_some() || self.prototype.is_some() {
-            self.clear_motion_frame();
-            self.layout_document();
+            self.keep_drafts(|ed| {
+                ed.clear_motion_frame();
+                ed.layout_document();
+            });
         } else if self.paint_awaits.replace(false) {
             self.canvas_gen += 1;
             self.frame_gens.clear();
         }
         self.sync_shaders();
         true
+    }
+
+    /// Runs a layout that only an image caused, keeping what is typed in the fields that save on Enter.
+    fn keep_drafts(&mut self, lay_out: impl FnOnce(&mut Self)) {
+        let (text, stage, alpha) = (self.text_edit.clone(), self.stage_edit.clone(), self.stage_alpha_edit.clone());
+        lay_out(self);
+        (self.text_edit, self.stage_edit, self.stage_alpha_edit) = (text, stage, alpha);
     }
 
     pub(crate) fn relayout(&mut self) {
@@ -2363,6 +2418,7 @@ impl Editor {
         self.agent_motion.clear();
         self.agent_motion.land();
         self.parked = true;
+        self.asset_deletion = None;
         self.confirm_restore = None;
         self.shader_plan = None;
         if !self.shader_frames.is_empty() {

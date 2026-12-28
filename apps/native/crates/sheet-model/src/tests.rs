@@ -6232,6 +6232,19 @@ fn a_shader_picture_is_a_use_of_its_asset_however_its_json_is_written() {
     }
 }
 
+#[test]
+fn an_asset_named_with_spaces_or_in_a_variable_is_drawn() {
+    let base = Document::empty("d", "D", 0.0);
+    for html in ["<img src=' /api/asset/asset_A '>", "<div style='background-image:url(\" /api/asset/asset_A \")'></div>",
+        "<div style=\"--photo:'/api/asset/asset_A';background-image:url(var(--photo))\"></div>", "<style>.a{--photo:' asset:asset_A '}</style><div class='a'></div>"] {
+        let plan = base.import_html(html, crate::html::Target::Append { parent: None }).expect("import");
+        let mut doc = base.apply(&Transaction::new("T", plan.operations)).expect("apply").document;
+        assert!(crate::assets::draws(&doc, "asset_A"), "{html}");
+        crate::assets::replace(&mut doc, "asset_A", "asset_B");
+        assert!(crate::assets::draws(&doc, "asset_B") && !crate::assets::draws(&doc, "asset_A"), "{html}");
+    }
+}
+
 /// One section as an agent sends it: ids from `getWebHTML` on the layers it means to keep.
 fn section(ids: [&str; 3], title: &str, padding: u32) -> String {
     let [root, card, heading] = ids;

@@ -136,6 +136,22 @@ pub fn outside(doc: &Document) -> BTreeSet<Cow<'_, str>> {
 }
 
 pub fn references(doc: &Document) -> BTreeSet<Cow<'_, str>> {
+    named(doc, id)
+}
+
+/// Whether `doc` can draw `asset`. Unlike [`references`], this counts an address with spaces around it
+/// and one a custom property holds, since the renderer reads both.
+pub fn draws(doc: &Document, asset: &str) -> bool {
+    let styles = doc.nodes.values().filter_map(Node::as_element).map(|element| &element.styles);
+    let rules = doc.stylesheets.values().flat_map(|sheet| sheet.rules.values()).map(|rule| &rule.declarations);
+    named(doc, |url| id(url.trim())).contains(asset)
+        || styles.chain(rules).flatten().any(|(key, value)| {
+            key.starts_with("--") && id(value.trim().trim_matches(['"', '\'']).trim()) == Some(asset)
+        })
+}
+
+fn named(doc: &Document, id: fn(&str) -> Option<&str>) -> BTreeSet<Cow<'_, str>> {
+    let css = |value| urls(value).filter_map(move |(_, url)| id(url)).map(Cow::Borrowed);
     let mut ids = BTreeSet::new();
     for node in doc.nodes.values() {
         let Node::Element(element) = node else { continue };
@@ -148,13 +164,13 @@ pub fn references(doc: &Document) -> BTreeSet<Cow<'_, str>> {
             }
         }
         for value in element.styles.values() {
-            ids.extend(css_references(value).map(Cow::Borrowed));
+            ids.extend(css(value));
         }
     }
     for sheet in doc.stylesheets.values() {
         for rule in sheet.rules.values() {
             for value in rule.declarations.values() {
-                ids.extend(css_references(value).map(Cow::Borrowed));
+                ids.extend(css(value));
             }
         }
     }
