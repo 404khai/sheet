@@ -7708,7 +7708,7 @@ fn a_large_index_built_on_many_threads_keeps_every_family_in_order() {
     }
     let index = doc.index();
     assert_eq!(index.children.len(), 300);
-    assert_eq!(doc.ordered_roots().first().map(String::as_str), Some("f299"));
+    assert_eq!(index.ordered_roots(&doc.nodes).first().map(String::as_str), Some("f299"));
     for f in 0..300 {
         let orders: Vec<_> = index.children(&format!("f{f}")).iter().map(|id| doc.nodes[id].order()).collect();
         assert!(orders.len() == 60 && orders.is_sorted());
