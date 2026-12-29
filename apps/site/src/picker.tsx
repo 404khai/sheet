@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { playSound } from './sounds'
 import { Icon } from './icons'
 import './picker.css'
 
@@ -58,6 +59,7 @@ export function Picker<T extends string>({ label, className, options, value, onC
   }, [open, highlight])
 
   function choose(option: T) {
+    playSound('select')
     onChange(option)
     list.current?.hidePopover()
     trigger.current?.focus({ preventScroll: true })
@@ -74,6 +76,7 @@ export function Picker<T extends string>({ label, className, options, value, onC
     }
     if (open && key === 'Escape') {
       event.stopPropagation()
+      playSound('close')
       menu.hidePopover()
     } else if (open && (key === 'Enter' || key === ' ')) {
       choose(options[highlight])
@@ -123,6 +126,7 @@ export function Picker<T extends string>({ label, className, options, value, onC
         className="picker-list"
         onBeforeToggle={(event) => {
           const opening = event.newState === 'open'
+          if (opening) playSound('open')
           setOpen(opening)
           if (opening) setHighlight(options.indexOf(value))
           else search.current.text = ''

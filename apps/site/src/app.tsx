@@ -10,6 +10,7 @@ import { GitHistory } from './history'
 import { ImportDesign, Review, type ImportSource } from './workflow'
 import { Questions } from './faq'
 import { chooseLanguage, languages, t, useLanguage, type LanguageName } from './i18n'
+import { bindSounds, playSound } from './sounds'
 import { Icon, DownloadIcon } from './icons'
 import { GitHubMark, PlatformMark, type Agent } from './marks'
 import { Picker } from './picker'
@@ -25,7 +26,7 @@ const platform = detectPlatform()
 
 function Brand() {
   return (
-    <a className="brand" href="#main" aria-label={t('Sheet home')}>
+    <a data-ruido="tap" className="brand" href="#main" aria-label={t('Sheet home')}>
       <img src="/sheet.png?v=kit" width="36" height="36" alt="" />
       Sheet
     </a>
@@ -72,7 +73,7 @@ function GitHub() {
     return () => controller.abort()
   }, [])
   return (
-    <a className="github" href={REPO} aria-label={count ? t('GitHub {0} stars, Sheet source code', count) : t('Sheet on GitHub')}>
+    <a data-ruido="tap" className="github" href={REPO} aria-label={count ? t('GitHub {0} stars, Sheet source code', count) : t('Sheet on GitHub')}>
       <GitHubMark />
       {count ? (
         <span className="star-count">
@@ -136,6 +137,7 @@ function Header({ onDownload, onTheme }: { onDownload: () => void; onTheme: () =
           className="more"
           onKeyDown={(event) => {
             if (event.key !== 'Escape') return
+            if (event.currentTarget.open) playSound('close')
             event.currentTarget.open = false
             event.currentTarget.querySelector('summary')?.focus()
           }}
@@ -143,10 +145,10 @@ function Header({ onDownload, onTheme }: { onDownload: () => void; onTheme: () =
             if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
           }}
         >
-          <summary><span>{t('Features')}</span><span>{t('Menu')}</span><Icon name="down" /></summary>
+          <summary onClick={() => playSound(menu.current?.open ? 'close' : 'open')}><span>{t('Features')}</span><span>{t('Menu')}</span><Icon name="down" /></summary>
           <div className="section-links">
             {links.map(([id, icon, title]) => (
-              <a key={id} href={`#${id}`} onClick={() => { if (menu.current) menu.current.open = false }}>
+              <a data-ruido="tap" key={id} href={`#${id}`} onClick={() => { if (menu.current) menu.current.open = false }}>
                 <Icon name={icon} />{t(title)}
               </a>
             ))}
@@ -155,9 +157,9 @@ function Header({ onDownload, onTheme }: { onDownload: () => void; onTheme: () =
             <a className="menu-docs" href={`${REPO}/tree/main/docs`}><Icon name="book" />{t('Docs')}</a>
           </div>
         </details>
-        <a href="#compare">{t('Compare')}</a>
-        <a href="#agents">{t('Agents')}</a>
-        <a href="#faq">{t('FAQ')}</a>
+        <a data-ruido="tap" href="#compare">{t('Compare')}</a>
+        <a data-ruido="tap" href="#agents">{t('Agents')}</a>
+        <a data-ruido="tap" href="#faq">{t('FAQ')}</a>
         <a href={`${REPO}/tree/main/docs`}>{t('Docs')}</a>
       </nav>
       <div className="mast-actions">
@@ -210,19 +212,25 @@ export function App() {
   const [other, setOther] = useState<Competitor>('Figma')
   const [theme, setTheme] = useState(currentTheme)
   useEffect(() => followSystem(setTheme), [])
+  useEffect(bindSounds, [])
 
   function switchTheme() {
     const next = theme === 'light' ? 'dark' : 'light'
+    playSound(next === 'dark' ? 'night' : 'day')
     chooseTheme(next)
     setTheme(next)
   }
 
   function compare(name: Competitor) {
+    playSound('select')
     setOther(name)
     setSource(name)
   }
 
-  const open = () => setDownloading(true)
+  function open() {
+    playSound('open')
+    setDownloading(true)
+  }
 
   useEffect(() => {
     function redirectGuide() {
@@ -260,7 +268,10 @@ export function App() {
         <Credits />
         <Closing onDownload={open} />
       </main>
-      {downloading && <DownloadDialog initial={platform ?? 'macOS'} onClose={() => setDownloading(false)} />}
+      {downloading && <DownloadDialog initial={platform ?? 'macOS'} onClose={() => {
+        playSound('close')
+        setDownloading(false)
+      }} />}
     </>
   )
 }

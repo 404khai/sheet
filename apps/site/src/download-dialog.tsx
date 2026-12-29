@@ -3,6 +3,7 @@ import { getRelease, macChips, platforms, RELEASES, REPO, type MacChip, type Pla
 import { rich, t } from './i18n'
 import { DownloadIcon, Icon } from './icons'
 import { HomebrewInstall, InstallCommand } from './install-command'
+import { playSound } from './sounds'
 import { PlatformMark } from './marks'
 
 function instructions(platform: Platform, file: string) {
@@ -21,7 +22,7 @@ function instructions(platform: Platform, file: string) {
 
 function MacInstall() {
   return (
-    <details className="mac-help">
+    <details className="mac-help" onToggle={event => playSound(event.currentTarget.open ? 'open' : 'close')}>
       <summary>{t('If macOS blocks Sheet')}</summary>
       <div className="mac-install">
         <p>
@@ -72,7 +73,7 @@ export function DownloadDialog({ initial, onClose }: { initial: Platform; onClos
         <p>{t('Free and open source. No account required.')}</p>
         <div className="platforms" role="group" aria-label={t('Operating system')}>
           {platforms.map((name) => (
-            <button key={name} aria-pressed={platform === name} onClick={() => setPlatform(name)}>
+            <button key={name} data-ruido={platform === name ? undefined : 'select'} aria-pressed={platform === name} onClick={() => setPlatform(name)}>
               <PlatformMark target={name} />{name}
             </button>
           ))}
@@ -80,7 +81,7 @@ export function DownloadDialog({ initial, onClose }: { initial: Platform; onClos
         {platform === 'macOS' && (
           <div className="platforms chips" role="group" aria-label={t('Mac chip')}>
             {(Object.keys(macChips) as MacChip[]).map((name) => (
-              <button key={name} aria-pressed={chip === name} onClick={() => setChip(name)}>{t(macChips[name])}</button>
+              <button key={name} data-ruido={chip === name ? undefined : 'select'} aria-pressed={chip === name} onClick={() => setChip(name)}>{t(macChips[name])}</button>
             ))}
           </div>
         )}
@@ -98,11 +99,11 @@ export function DownloadDialog({ initial, onClose }: { initial: Platform; onClos
         {release === undefined ? (
           <button className="button primary" disabled>{t('Checking release…')}</button>
         ) : file && release ? (
-          <a className="button primary" href={`${RELEASES}/download/${encodeURIComponent(release.version)}/${file}`}>
+          <a className="button primary" data-ruido="stamp" href={`${RELEASES}/download/${encodeURIComponent(release.version)}/${file}`}>
             <DownloadIcon /> {t('Download {0}', file.slice(file.indexOf('.')))}
           </a>
         ) : (
-          <a className="button primary" href={`${RELEASES}/latest`}>{t('Find downloads on GitHub')} <Icon name="arrow" /></a>
+          <a className="button primary" data-ruido="stamp" href={`${RELEASES}/latest`}>{t('Find downloads on GitHub')} <Icon name="arrow" /></a>
         )}
         {platform === 'macOS' && (
           <div className="install-options">

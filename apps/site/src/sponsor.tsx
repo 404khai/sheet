@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { t } from './i18n'
+import { playSound } from './sounds'
 import { Icon } from './icons'
 import { GitHubMark } from './marks'
 import { githubHandle, minimumCents, readProfile, xHandle, type Profile, type PurchaseStatus, type Sponsor, type SponsorFeed } from './sponsors'
@@ -88,7 +89,7 @@ export function SponsorButton() {
   if (!dialog && feed && !feed.enabled && !feed.test) return null
   return (
     <>
-      <button className="sponsor-button" aria-label={t('Sponsor Sheet')} aria-haspopup="dialog" onClick={() => setDialog('form')}>
+      <button data-ruido="open" className="sponsor-button" aria-label={t('Sponsor Sheet')} aria-haspopup="dialog" onClick={() => setDialog('form')}>
         {feed?.people.length ? <span className="sponsor-faces">
           {feed.people.map(person => (
             <span className="sponsor-face" key={person.id}>
@@ -101,7 +102,10 @@ export function SponsorButton() {
         {feed?.people.length ? <Heart /> : <Icon name="next" />}
       </button>
       {dialog && createPortal(
-        <SponsorDialog receipt={dialog} onClose={() => setDialog(undefined)} feed={feed} />,
+        <SponsorDialog receipt={dialog} onClose={() => {
+          playSound('close')
+          setDialog(undefined)
+        }} feed={feed} />,
         document.body,
       )}
     </>
@@ -250,7 +254,7 @@ function SponsorDialog({ onClose, receipt, feed }: { onClose: () => void; receip
               <div className="sponsor-amounts">
                 {presets.map(value => (
                   <button
-                    key={value} type="button" aria-pressed={!custom && value === cents}
+                    key={value} type="button" data-ruido="select" aria-pressed={!custom && value === cents}
                     onClick={() => { setCustom(false); setAmount(String(value / 100)) }}
                   >{dollars(value)}</button>
                 ))}
@@ -284,7 +288,7 @@ function SponsorDialog({ onClose, receipt, feed }: { onClose: () => void; receip
               </label>
             </div>
             <p className="sponsor-note">{t('Your name, avatar and handles will be public on Sheet.')}</p>
-            <button type="submit" className="button primary checkout-continue" disabled={!enabled || busy || tooLow}>
+            <button type="submit" data-ruido="tap" className="button primary checkout-continue" disabled={!enabled || busy || tooLow}>
               {busy ? t('Opening checkout…') : t('Continue')}
               <span aria-hidden="true"><Icon name="arrow" /></span>
             </button>

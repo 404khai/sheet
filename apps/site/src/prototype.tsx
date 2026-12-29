@@ -153,14 +153,14 @@ export function Prototype() {
           ))}
         </div>
         <div className="flow-toolbar">
-          <button role="switch" className="frame-toggle" aria-label={t('Device frames')} aria-checked={frames} onClick={() => setFrames(!frames)}>
+          <button role="switch" className="frame-toggle" data-ruido={frames ? 'off' : 'on'} aria-label={t('Device frames')} aria-checked={frames} onClick={() => setFrames(!frames)}>
             <span className="switch" /><span>{t('Device frames')}</span><Icon name="frame" />
           </button>
-          <button className="palette-mode" aria-label={t(night ? 'Use the day palette' : 'Use the night palette')}
+          <button className="palette-mode" data-ruido={night ? 'day' : 'night'} aria-label={t(night ? 'Use the day palette' : 'Use the night palette')}
             title={t(night ? 'Use the day palette' : 'Use the night palette')} onClick={() => setNight(!night)}>
             <Icon name="sun" /><Icon name="moon" />
           </button>
-          <button ref={player} className="button primary" onClick={() => playing ? stop() : setScreen('list')} aria-pressed={playing}>
+          <button ref={player} data-ruido={playing ? 'off' : 'start'} className="button primary" onClick={() => playing ? stop() : setScreen('list')} aria-pressed={playing}>
             <Icon name={playing ? 'stop' : 'play'} />{t(playing ? 'Stop' : 'Play prototype')}
           </button>
         </div>
@@ -179,6 +179,7 @@ export function Prototype() {
                 <button
                   key={item.name}
                   className="trail"
+                  data-ruido="open"
                   ref={index === selection ? row : undefined}
                   aria-label={saved.includes(item.name)
                     ? t('{0}, saved', `${item.name} ${item.distance} · ${item.time}`)
@@ -206,7 +207,7 @@ export function Prototype() {
                   <img key={item.name} src={`/art/${item.image}.webp`} loading="lazy" alt="" data-active={index === selection} />
                 ))}
               </div>
-              <button ref={back} className="back-trail" aria-label={t('Back to trails')} onClick={() => setScreen('list')}>
+              <button ref={back} data-ruido="close" className="back-trail" aria-label={t('Back to trails')} onClick={() => setScreen('list')}>
                 <Icon name="arrow" />
               </button>
               <div className="trail-title"><span>{trail.location}</span>{trail.name}</div>
@@ -216,6 +217,7 @@ export function Prototype() {
               <p>{t(trail.detail)}</p>
               <button
                 className="save-trail"
+                data-ruido={favorite ? 'off' : 'success'}
                 aria-pressed={favorite}
                 onClick={() => {
                   setSaved(favorite ? saved.filter((item) => item !== trail.name) : [...saved, trail.name])

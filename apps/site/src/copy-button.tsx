@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { t } from './i18n'
+import { playSound, prepareCopySound } from './sounds'
 import { Icon } from './icons'
 
 export function CopyButton({ text, label, keycap = false }: { text: string; label: string; keycap?: boolean }) {
@@ -12,12 +13,16 @@ export function CopyButton({ text, label, keycap = false }: { text: string; labe
   }, [status])
 
   const copy = async () => {
+    prepareCopySound()
     try {
       await navigator.clipboard.writeText(text)
-      setStatus('Copied')
     } catch {
       setStatus('Copy failed')
+      playSound('error')
+      return
     }
+    setStatus('Copied')
+    playSound('success')
   }
 
   return (

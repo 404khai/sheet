@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { REPO } from './download'
 import { rich, t } from './i18n'
+import { scrubSound } from './sounds'
 import { Icon } from './icons'
 import './history.css'
 
@@ -69,7 +70,7 @@ export function GitHistory() {
         <div role="group" className="commits" aria-label={t('Preview a commit')}>
           <div className="commit-head"><Icon name="branch" /><code>main</code><span>{t('Preview a commit')}</span></div>
           {revisions.map(({ id, label }, index) => (
-            <button key={id} aria-pressed={selected === index} onClick={() => {
+            <button key={id} data-ruido={selected === index ? undefined : 'stamp'} data-ruido-pitch={-index * 2} aria-pressed={selected === index} onClick={() => {
               setSelected(index)
               setPercent(50)
             }}>
@@ -93,14 +94,14 @@ export function GitHistory() {
               <BoardingPass version={before} />
             </div>
             <div className="split-line" style={{ left: `${percent}%` }}><span><Icon name="next" /><Icon name="next" /></span></div>
-            <input type="range" min="0" max="100" step="1" value={percent}
+            <input onInput={scrubSound} type="range" min="0" max="100" step="1" value={percent}
               onChange={event => setPercent(event.currentTarget.valueAsNumber)}
               aria-label={t('Compare commits {0} and {1}', revisions[before].id, revision.id)} />
           </>}
         </div>
         <div className="diff-controls">
           {split && <code>{revisions[before].id}</code>}
-          <button className="button primary" aria-pressed={split} onClick={() => { setPercent(50); setSplit(!split) }}>
+          <button className="button primary" data-ruido={split ? 'close' : 'open'} aria-pressed={split} onClick={() => { setPercent(50); setSplit(!split) }}>
             <Icon name={split ? 'close' : 'split'} />{t(split ? 'Close comparison' : 'Compare changes')}
           </button>
           {split && <code>{revision.id}</code>}

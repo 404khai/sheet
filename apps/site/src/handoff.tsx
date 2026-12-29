@@ -8,6 +8,7 @@ import vectorIcon from '../../native/apps/sheet/icons/export/vector.svg?inline'
 import { SourceCode } from './code'
 import { CopyButton } from './copy-button'
 import { rich, t } from './i18n'
+import { scrubSound } from './sounds'
 import { Icon } from './icons'
 import './handoff.css'
 
@@ -108,7 +109,7 @@ function OutputShelf() {
     <div className="outputs">
       <div role="group" aria-label={t('Export formats')}>
         {outputs.map(([icon, name, formats], index) => (
-          <button key={name} onClick={() => setSelected(index)} aria-pressed={selected === index}>
+          <button key={name} data-ruido={selected === index ? undefined : 'turn'} onClick={() => setSelected(index)} aria-pressed={selected === index}>
             <img src={icon} width="74" height="74" alt="" loading="lazy" />
             <strong>{t(name)}</strong>
             <span>{formats}</span>
@@ -187,13 +188,13 @@ export function Handoff() {
           </div>
           <div className="button-controls" role="group" aria-label={t('Button design')}>
             {(Object.entries(fills) as [keyof typeof fills, string][]).map(([name, hex]) => (
-              <button key={name} aria-label={t(`${name} fill`)} aria-pressed={color === hex} onClick={() => setColor(hex)}>
+              <button key={name} data-ruido={color === hex ? undefined : 'paint'} aria-label={t(`${name} fill`)} aria-pressed={color === hex} onClick={() => setColor(hex)}>
                 <span style={{ background: hex }} />
               </button>
             ))}
             <label className="radius">
               <Icon name="corner" />
-              <input type="range" aria-label={t('Corner radius')} aria-valuetext={t('{0} pixels', radius)} min="0" max="24" value={radius} onChange={(event) => setRadius(event.target.valueAsNumber)} />
+              <input onInput={scrubSound} type="range" aria-label={t('Corner radius')} aria-valuetext={t('{0} pixels', radius)} min="0" max="24" value={radius} onChange={(event) => setRadius(event.target.valueAsNumber)} />
               <span>{radius}px</span>
             </label>
           </div>
@@ -201,12 +202,12 @@ export function Handoff() {
         <div className="button-source">
           <div className="code-bar" role="group" aria-label={t('Code format')}>
             {formats.map(item => (
-              <button key={item} aria-pressed={format === item} onClick={() => setFormat(item)}>
+              <button key={item} data-ruido={format === item ? undefined : 'select'} aria-pressed={format === item} onClick={() => setFormat(item)}>
                 {item}
               </button>
             ))}
             {format !== 'Expo' && (
-              <button role="switch" aria-checked={tailwind} onClick={() => setTailwind(!tailwind)}>
+              <button role="switch" data-ruido={tailwind ? 'off' : 'on'} aria-checked={tailwind} onClick={() => setTailwind(!tailwind)}>
                 Tailwind<span className="switch" />
               </button>
             )}

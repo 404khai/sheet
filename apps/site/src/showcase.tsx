@@ -119,7 +119,7 @@ export function Showcase({ download, agent, ...actions }: HeroActions & { downlo
     <section className="showcase" aria-labelledby="site-heading">
       <Hero {...actions}>
         {download}
-        <button className="button primary" onClick={watch} aria-controls="demo">
+        <button className="button primary" data-ruido={playing ? 'off' : 'start'} onClick={watch} aria-controls="demo">
           <Icon name={playing ? 'stop' : reduce ? 'cursor' : 'play'} />
           {t(playing ? 'Stop tour' : reduce ? 'Try the demo' : 'Watch demo')}
         </button>
@@ -139,6 +139,7 @@ export function Showcase({ download, agent, ...actions }: HeroActions & { downlo
             {scenes.map(({ id, icon }) => (
               <button
                 key={id}
+                data-ruido={id === scene ? undefined : 'select'}
                 onClick={() => select(id)}
                 aria-pressed={id === scene}
               >
@@ -157,6 +158,7 @@ export function Showcase({ download, agent, ...actions }: HeroActions & { downlo
             {!reduce && (
               <button
                 className="replay"
+                data-ruido={playing ? 'off' : 'start'}
                 aria-label={t(playing ? 'Stop tour' : 'Replay tour')}
                 onClick={watch}
               >

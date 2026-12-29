@@ -1,5 +1,6 @@
 import { REPO } from './download'
 import { rich, t, type Message } from './i18n'
+import { playSound } from './sounds'
 import { Icon } from './icons'
 import { competitors, Product, type Competitor } from './products'
 import { Sticker } from './sticker'
@@ -65,7 +66,7 @@ export function Comparison({ other, select }: { other: Competitor; select: (name
       </table>
       <div className="compare-notes">
         <p>{t('Your AI provider’s fees and limits still apply. Figma exempts some tools, including writes.')}</p>
-        <details>
+        <details onToggle={event => playSound(event.currentTarget.open ? 'open' : 'close')}>
           <summary>{t('Sources')} <Icon name="down" /></summary>
           <p>{t('Checked December 2026')}</p>
           {sources.map(([name, plans, license, product, mcp]) => (

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useInView } from 'motion/react'
 import { t } from './i18n'
+import { scrubSound } from './sounds'
 import { Icon } from './icons'
 import { usePaused } from './playback'
 import './toolkit.css'
@@ -20,7 +21,7 @@ function LayoutDemo() {
           <span className="handles"><i /><i /><i /><i /></span>
           <span className="resize-tab" />
         </div>
-        <input type="range" min="38" max="100" step="1" value={width}
+        <input onInput={scrubSound} type="range" min="38" max="100" step="1" value={width}
           aria-label={t('Resize the grid')} aria-valuetext={t('{0} pixels', width * 4)}
           onChange={event => setWidth(event.target.valueAsNumber)} />
       </div>
@@ -70,11 +71,11 @@ function ShaderDemo() {
       <div aria-hidden="true" ref={element} className="ink" style={{ background: `conic-gradient(${colors.join(',')}, ${colors[0]})` }} />
       <div className="sample-bar" role="group" aria-label={t('Shader palette')}>
         {palettes.map((palette, index) => (
-          <button key={index} onClick={() => setActive(index)} aria-label={t(names[index])} aria-pressed={index === active}>
+          <button key={index} data-ruido={active === index ? undefined : 'paint'} data-ruido-pitch={index * 2 - 2} onClick={() => setActive(index)} aria-label={t(names[index])} aria-pressed={index === active}>
             <span style={{ background: `linear-gradient(135deg, ${palette.join(',')})` }} />
           </button>
         ))}
-        {shader && <button className="swirl-play" onClick={() => setPaused(!paused)} aria-label={t(paused ? 'Animate shader' : 'Pause shader')}>
+        {shader && <button data-ruido={paused ? 'on' : 'off'} className="swirl-play" onClick={() => setPaused(!paused)} aria-label={t(paused ? 'Animate shader' : 'Pause shader')}>
           {paused ? <Icon name="play" /> : <span className="pause-bars" />}
         </button>}
       </div>
@@ -97,7 +98,7 @@ function IconDemo() {
         ))}
       </div>
       <div className="sample-bar" role="group" aria-label={t('Icon style')}>
-        {weights.map(name => <button key={name} aria-pressed={name === weight} onClick={() => setWeight(name)}>{t(name)}</button>)}
+        {weights.map(name => <button key={name} data-ruido={name === weight ? undefined : 'select'} aria-pressed={name === weight} onClick={() => setWeight(name)}>{t(name)}</button>)}
       </div>
     </div>
   )

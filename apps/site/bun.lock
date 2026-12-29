@@ -5,6 +5,7 @@
     "": {
       "name": "@sheet/site",
       "dependencies": {
+        "@anaarsonist/ruido": "0.2.4",
         "@paper-design/shaders": "0.0.81",
         "dodopayments": "^2.68.0",
         "effect": "^4.2.1",
@@ -30,6 +31,8 @@
     },
   },
   "packages": {
+    "@anaarsonist/ruido": ["@anaarsonist/ruido@0.2.4", "", { "peerDependencies": { "react": ">=18", "vue": ">=3" }, "optionalPeers": ["react", "vue"] }, "sha512-UyNgeq6W11hl2yO0lRcBcrXDpfuWEPXS241dS1+/p9LY+fJUOEDH6oUT0eioVjkEW80bp+SQocn57+hZaLhLvQ=="],
+
     "@cloudflare/kv-asset-handler": ["@cloudflare/kv-asset-handler@0.5.1", "", {}, "sha512-48OysfSW3MkQY1XjkhkpPkgrEkOvgfoyHzA2eyX5wpzFpijC02uWigv3hkNdJdT3C7ybW/U17yYHXeR68pLeww=="],
 
     "@cloudflare/unenv-preset": ["@cloudflare/unenv-preset@2.16.2", "", { "peerDependencies": { "unenv": "2.0.0-rc.24", "workerd": ">1.20260305.0 <2.0.0-0" }, "optionalPeers": ["workerd"] }, "sha512-JBP1+Z7ZSNG/d4mRP+y8VC5dka3tZVMLEZRvS+rzQ4DGV1EoxRFQckcJTTkXbHSQiTj0DtNI01Zwb/V2fX0mvQ=="],

@@ -70,7 +70,7 @@ export function Agents({ active, select }: { active: Agent; select: (agent: Agen
       <p className="description">{t('Ask for a first draft, then move the headline yourself. You and your agent edit the same layers. You can undo any change.')}</p>
       <div className="clients" role="group" aria-label={t('Supported agents')}>
         {clients.map(name => (
-          <button key={name} aria-label={name} aria-pressed={active === name} data-client={name}
+          <button key={name} data-ruido={active === name ? undefined : 'tap'} aria-label={name} aria-pressed={active === name} data-client={name}
             onClick={() => select(name)}>
             <AgentMark name={name} />
           </button>
@@ -88,8 +88,8 @@ export function Agents({ active, select }: { active: Agent; select: (agent: Agen
             icon={name => <AgentMark key={name} name={name} />}
           />
           <div className="setup-method" role="group" aria-label={t('Connection method')}>
-            <button aria-pressed={!terminal} onClick={() => setTerminal(false)}>{t('In Sheet')}</button>
-            <button aria-pressed={terminal} onClick={() => setTerminal(true)}>{t('Terminal')}</button>
+            <button data-ruido={terminal ? 'off' : undefined} aria-pressed={!terminal} onClick={() => setTerminal(false)}>{t('In Sheet')}</button>
+            <button data-ruido={terminal ? undefined : 'on'} aria-pressed={terminal} onClick={() => setTerminal(true)}>{t('Terminal')}</button>
           </div>
         </div>
         {terminal ? (

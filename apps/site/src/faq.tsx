@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import { REPO, RELEASES, WEB_EDITOR } from './download'
 import { rich, t, type Message } from './i18n'
+import { playSound } from './sounds'
 import { Icon } from './icons'
 import { Sticker } from './sticker'
 import './faq.css'
@@ -126,6 +127,7 @@ export function Questions() {
               onPointerEnter={(event) => { if (event.pointerType === 'mouse') setHovered(id) }}
               onKeyDown={(event) => {
                 if (event.key === 'Escape' && expanded) {
+                  playSound('close')
                   setOpen(undefined)
                   event.currentTarget.querySelector('button')?.focus({ preventScroll: true })
                 }
@@ -143,6 +145,7 @@ export function Questions() {
               <h3>
                 <button
                   className="question"
+                  data-ruido={expanded ? 'close' : 'open'}
                   aria-expanded={expanded}
                   aria-controls={`answer-${id}`}
                   onClick={() => setOpen(expanded ? undefined : id)}

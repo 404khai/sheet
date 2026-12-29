@@ -154,7 +154,7 @@ export function ImportDesign({ source, select }: { source: ImportSource; select:
         </span> })}</h2>
         <div className="source-options" role="group" aria-label={t('Import a design from')}>
           {sources.map((source, index) => (
-            <button key={source.name} data-tool={source.name} aria-pressed={index === active} onClick={() => select(source.name)}>
+            <button key={source.name} data-ruido={index === active ? undefined : 'turn'} data-tool={source.name} aria-pressed={index === active} onClick={() => select(source.name)}>
               {source.icon}
               {source.name === 'Website' ? t(source.name) : source.name}
             </button>
@@ -163,7 +163,7 @@ export function ImportDesign({ source, select }: { source: ImportSource; select:
         <p className="description" aria-live="polite"><span key={active}>{rich(sources[active].text, { a: (text) => <a href={WEB_CAPTURE}>{text}</a> })}</span></p>
         {sources[active].name === 'Website'
           ? <a className="edit-print" href={WEB_CAPTURE}><Icon name="globe" />{t('Install Chrome extension')}</a>
-          : <button className="edit-print" onClick={() => field.current?.focus()}>
+          : <button data-ruido="tap" className="edit-print" onClick={() => field.current?.focus()}>
             <Icon name="type" /> {t('Try editing the title')}
           </button>}
       </div>
@@ -191,6 +191,7 @@ export function ImportDesign({ source, select }: { source: ImportSource; select:
             >
               <button
                 className="print-face"
+                data-ruido={selected ? 'tap' : 'turn'}
                 aria-label={`${titles[index]} 0${index + 1}: ${selected ? t('Edit title') : t('Show {0} import', print.name === 'Website' ? t(print.name) : print.name)}`}
                 onClick={() => selected ? field.current?.focus() : select(print.name)}
               >
@@ -256,6 +257,7 @@ export function Review({ agent }: { agent: Agent }) {
             <button
               key={label}
               className="pin"
+              data-ruido="select" data-ruido-pitch={index * 2}
               data-pin={index}
               aria-pressed={index === note}
               aria-label={t('Comment {0}: {1}', index + 1, t(label))}
@@ -275,8 +277,8 @@ export function Review({ agent }: { agent: Agent }) {
                 animate={{ x: draft ? '100%' : '0%' }}
                 transition={reduce ? { duration: 0 } : { type: 'spring', duration: 0.28, bounce: 0.05 }}
               />
-              <button aria-pressed={!draft} onClick={() => setVersion('original')}>{t('Original')}</button>
-              <button aria-pressed={draft} onClick={() => setVersion('draft')}>{t('Edited')}</button>
+              <button data-ruido={draft ? 'off' : undefined} aria-pressed={!draft} onClick={() => setVersion('original')}>{t('Original')}</button>
+              <button data-ruido={draft ? undefined : 'on'} aria-pressed={draft} onClick={() => setVersion('draft')}>{t('Edited')}</button>
             </>
           )}
         </div>
@@ -298,14 +300,14 @@ export function Review({ agent }: { agent: Agent }) {
             </div>
           </div>
           <div className="resolve">
-            <button className="button primary" onClick={() => setVersion(applied ? 'original' : 'applied')}>
+            <button className="button primary" data-ruido={applied ? 'lift' : 'success'} onClick={() => setVersion(applied ? 'original' : 'applied')}>
               <Icon name={applied ? 'reset' : 'check'} /> {t(applied ? 'Reopen' : 'Resolve')}
             </button>
             {applied ? <span>{t('3 comments resolved')}</span> : (
               <div className="thread-pager">
-                <button aria-label={t('Previous comment')} onClick={() => setNote((note + notes.length - 1) % notes.length)}><Icon name="next" /></button>
+                <button data-ruido="tap" aria-label={t('Previous comment')} onClick={() => setNote((note + notes.length - 1) % notes.length)}><Icon name="next" /></button>
                 <span>{note + 1} / {notes.length}</span>
-                <button aria-label={t('Next comment')} onClick={() => setNote((note + 1) % notes.length)}><Icon name="next" /></button>
+                <button data-ruido="tap" aria-label={t('Next comment')} onClick={() => setNote((note + 1) % notes.length)}><Icon name="next" /></button>
               </div>
             )}
           </div>

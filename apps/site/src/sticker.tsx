@@ -1,5 +1,6 @@
 import { motion, useMotionValue, useReducedMotion, useTransform, type MotionStyle } from 'motion/react'
 import { useRef, type ReactNode } from 'react'
+import { playSound } from './sounds'
 import './sticker.css'
 
 export function Sticker({ name, children, style }: { name: 'pointer' | 'chat' | 'plane' | 'star' | 'heart' | 'inspector' | 'questions'; children?: ReactNode; style?: MotionStyle }) {
@@ -10,6 +11,8 @@ export function Sticker({ name, children, style }: { name: 'pointer' | 'chat' | 
       style={style}
       aria-hidden="true"
       drag={!reduce}
+      onDragStart={() => playSound('lift')}
+      onDragEnd={() => playSound('snap')}
       dragConstraints={{ left: -128, right: 128, top: -96, bottom: 96 }}
       dragElastic={0.08}
       dragSnapToOrigin

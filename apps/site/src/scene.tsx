@@ -43,7 +43,7 @@ export function SceneDemo() {
       <div className="scene-intro">
         <h2 className="section-title" id="scene-title">{t('Design in 3D.')}</h2>
         <p>{t('Ask your agent for a Three.js scene. Place it next to any layer, orbit it in Live, then export editable TypeScript.')}</p>
-        <a className="button primary" href={sceneFile} download="biplane.ts">
+        <a className="button primary" data-ruido="stamp" href={sceneFile} download="biplane.ts">
           <DownloadIcon /> {t('Download this scene')}
         </a>
       </div>
@@ -59,15 +59,15 @@ export function SceneDemo() {
         {ready && <>
           <div className="scene-tip"><Icon name="hand" />{t('Drag to orbit')}</div>
           <div className="scene-controls" role="group" aria-label={t('3D scene controls')}>
-            <button aria-label={t(paused ? 'Spin propeller' : 'Pause propeller')} onClick={() => {
+            <button data-ruido={paused ? 'propeller' : 'off'} aria-label={t(paused ? 'Spin propeller' : 'Pause propeller')} onClick={() => {
               viewer.current?.play(paused)
               setPaused(!paused)
             }}>
               {paused ? <Icon name="play" /> : <span className="pause-bars" />}
             </button>
-            <button aria-label={t('Zoom out')} onClick={() => viewer.current?.zoom(1 / 1.15)}><Icon name="minus" /></button>
-            <button aria-label={t('Zoom in')} onClick={() => viewer.current?.zoom(1.15)}><Icon name="plus" /></button>
-            <button aria-label={t('Reset view')} onClick={() => viewer.current?.reset()}><Icon name="reset" /></button>
+            <button data-ruido="notch" data-ruido-pitch="-3" aria-label={t('Zoom out')} onClick={() => viewer.current?.zoom(1 / 1.15)}><Icon name="minus" /></button>
+            <button data-ruido="notch" data-ruido-pitch="3" aria-label={t('Zoom in')} onClick={() => viewer.current?.zoom(1.15)}><Icon name="plus" /></button>
+            <button data-ruido="snap" aria-label={t('Reset view')} onClick={() => viewer.current?.reset()}><Icon name="reset" /></button>
           </div>
         </>}
       </div>

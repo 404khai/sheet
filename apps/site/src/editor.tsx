@@ -6,6 +6,7 @@ import { t } from './i18n'
 import { Icon, type IconName } from './icons'
 import { AgentMark, PresenceMark, type Agent } from './marks'
 import { Picker } from './picker'
+import { playSound, scrubSound } from './sounds'
 import type { Scene } from './showcase'
 import { isChristmasWeek } from './theme'
 
@@ -56,7 +57,7 @@ function CanvasHeader({ scene, select, agent, zoom, setZoom }: PanelProps & { zo
   return (
     <div className="canvas-header">
       <span className="file-tab raised" aria-hidden="true">Alpine Journal <Icon name="down" /></span>
-      <button className="preview-action raised" onClick={() => select(playing ? 'Design' : 'Play')}>
+      <button data-ruido={playing ? 'off' : 'start'} className="preview-action raised" onClick={() => select(playing ? 'Design' : 'Play')}>
         <Icon name={playing ? 'stop' : 'play'} />{t(playing ? 'Stop' : 'Play')}
       </button>
       <div className="participants raised" aria-hidden="true">
@@ -64,9 +65,9 @@ function CanvasHeader({ scene, select, agent, zoom, setZoom }: PanelProps & { zo
         <PresenceMark name={agent} />
       </div>
       <div className="zoom raised">
-        <button aria-label={t('Zoom out')} disabled={zoom === 0} onClick={() => setZoom(zoom - 1)}><Icon name="minus" /></button>
-        <button title={t('Reset view')} aria-label={`${zoomSteps[zoom]}% · ${t('Reset view')}`} onClick={() => setZoom(fit)}>{zoomSteps[zoom]}%</button>
-        <button aria-label={t('Zoom in')} disabled={zoom === zoomSteps.length - 1} onClick={() => setZoom(zoom + 1)}><Icon name="plus" /></button>
+        <button data-ruido="notch" data-ruido-pitch="-3" aria-label={t('Zoom out')} disabled={zoom === 0} onClick={() => setZoom(zoom - 1)}><Icon name="minus" /></button>
+        <button data-ruido="snap" title={t('Reset view')} aria-label={`${zoomSteps[zoom]}% · ${t('Reset view')}`} onClick={() => setZoom(fit)}>{zoomSteps[zoom]}%</button>
+        <button data-ruido="notch" data-ruido-pitch="3" aria-label={t('Zoom in')} disabled={zoom === zoomSteps.length - 1} onClick={() => setZoom(zoom + 1)}><Icon name="plus" /></button>
       </div>
     </div>
   )
@@ -78,11 +79,11 @@ function Inspector({ scene, select, children }: Pick<PanelProps, 'scene' | 'sele
     <div className="inspector panel" data-open={open}>
       <div className="inspector-tabs">
         {tabs.map(([tab, icon, label]) => (
-          <button key={tab} aria-label={t(label)} title={t(label)} aria-pressed={scene === tab} onClick={() => select(tab)}>
+          <button key={tab} data-ruido={scene === tab ? undefined : 'select'} aria-label={t(label)} title={t(label)} aria-pressed={scene === tab} onClick={() => select(tab)}>
             <Icon name={icon} />{scene === tab && t(label)}
           </button>
         ))}
-        <button className="inspector-toggle raised" aria-label={t('Inspector')} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button data-ruido={open ? 'close' : 'open'} className="inspector-toggle raised" aria-label={t('Inspector')} aria-expanded={open} onClick={() => setOpen(!open)}>
           <Icon name="sidebar" />
         </button>
       </div>
@@ -202,7 +203,7 @@ function Properties({ x, y, font, color, text, changeText, changeFont, changeCol
           <b style={{ backgroundColor: color }} />
           <span className="control"><i>#</i>{color.slice(1).toUpperCase()}</span>
           <span className="control"><i>%</i>100</span>
-          <input type="color" aria-label={t('Title color')} value={color} onChange={(event) => changeColor(event.target.value)} />
+          <input data-ruido="paint" type="color" aria-label={t('Title color')} value={color} onChange={(event) => changeColor(event.target.value)} />
         </label>
         <span className="style-source" aria-hidden="true"><Icon name="info" />{t('Inline')}<Icon name="next" /></span>
       </div>
@@ -234,6 +235,7 @@ function Properties({ x, y, font, color, text, changeText, changeFont, changeCol
               key={icon}
               aria-label={t(`Position title ${(['left', 'center', 'right'] as const)[index]}`)}
               onClick={() => {
+                playSound('snap', (index - 1) * 2)
                 const value = (index - 1) * 20
                 if (reduce) x.jump(value)
                 else animate(x, value, { type: 'spring', duration: 0.32, bounce: 0.06 })
@@ -261,7 +263,7 @@ function Discussion({ agent, onApply }: { agent: Agent; onApply: () => void }) {
         <strong><AgentMark name={agent} /> {agent}</strong>
         <p>{t('I changed the cover. Slide across to compare.')}</p>
         <img src="/art/journal/winter.webp" alt={t('Winter cover')} />
-        <button className="mini-primary" onClick={onApply}>{t('Resolve')}</button>
+        <button className="mini-primary" data-ruido="success" onClick={onApply}>{t('Resolve')}</button>
       </div>
     </div>
   )
@@ -272,7 +274,7 @@ function History({ cover, change }: { cover: number; change: (index: number) => 
     <div className="versions">
       <strong className="panel-heading">{t('History')}</strong>
       {covers.map((label, index) => (
-        <button key={label} aria-pressed={index === cover} onClick={() => change(index)}>
+        <button key={label} data-ruido={index === cover ? undefined : 'turn'} aria-pressed={index === cover} onClick={() => change(index)}>
           <Icon name="history" />
           {t(`${label} cover`)}
           <img src={`/art/journal/${label.toLowerCase()}.webp`} alt="" />
@@ -334,8 +336,8 @@ function Export({ cover, x, y, title }: { cover: number; x: number; y: number; t
     <div className="export-panel">
       <strong className="panel-heading">{t('Export cover')}</strong>
       <div className="export-tabs">
-        <button aria-pressed={react} onClick={() => setReact(true)}>React</button>
-        <button aria-pressed={!react} onClick={() => setReact(false)}>HTML</button>
+        <button data-ruido={react ? undefined : 'select'} aria-pressed={react} onClick={() => setReact(true)}>React</button>
+        <button data-ruido={react ? 'select' : undefined} aria-pressed={!react} onClick={() => setReact(false)}>HTML</button>
       </div>
       <SourceCode key={String(react)} text={snippet} numbered />
       <CopyButton key={snippet} text={snippet} label={t(react ? 'Copy React' : 'Copy HTML')} />
@@ -375,6 +377,7 @@ function Compare({ playing, stop }: { playing: boolean; stop: () => void }) {
         max="100"
         step="0.1"
         defaultValue="50"
+        onInput={scrubSound}
         onPointerDown={stop}
         onChange={(event) => {
           stop()
@@ -395,7 +398,7 @@ function LandingTitle({ x, y, active, stop, title, changeText }: {
 }) {
   const reduce = useReducedMotion()
   const [original, edit] = useState<string>()
-  const grab = useRef<{ id: number; dx: number; dy: number; w: number; h: number } | null>(null)
+  const grab = useRef<{ id: number; dx: number; dy: number; w: number; h: number; moved: boolean } | null>(null)
   const left = useTransform(x, (v) => `${v}%`)
   const top = useTransform(y, (v) => `${v}%`)
   const guideX = useTransform(x, (v) => Math.abs(v) < 2 ? 1 : 0)
@@ -425,6 +428,7 @@ function LandingTitle({ x, y, active, stop, title, changeText }: {
       default: return
     }
     event.preventDefault()
+    playSound(event.key.startsWith('Arrow') ? 'notch' : 'snap')
     stop()
   }
 
@@ -473,16 +477,23 @@ function LandingTitle({ x, y, active, stop, title, changeText }: {
             x.stop()
             y.stop()
             grab.current = {
-              id: event.pointerId, w: box.width, h: box.height,
+              id: event.pointerId, w: box.width, h: box.height, moved: false,
               dx: event.clientX - x.get() * box.width / 100, dy: event.clientY - y.get() * box.height / 100,
             }
           }}
           onPointerMove={(event) => {
             const start = grab.current
             if (!start || event.pointerId !== start.id) return
+            if (!start.moved && (event.movementX || event.movementY)) {
+              start.moved = true
+              playSound('lift')
+            }
             const damp = (n: number, edge: number) => Math.sign(n) * (Math.abs(n) < edge ? Math.abs(n) : edge + 3 * Math.tanh((Math.abs(n) - edge) / 15))
             x.set(damp((event.clientX - start.dx) * 100 / start.w, 20))
             y.set(damp((event.clientY - start.dy) * 100 / start.h, 22))
+          }}
+          onPointerUp={event => {
+            if (grab.current?.id === event.pointerId && grab.current.moved) playSound('snap')
           }}
           onLostPointerCapture={finish}
         >
@@ -548,7 +559,7 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
       >
         <div className="window-controls">
           <span className="lights raised" aria-hidden="true"><i /><i /><i /></span>
-          <button className="raised" aria-label={t('Layers')} aria-expanded={layersOpen} onClick={() => setLayersOpen(!layersOpen)}>
+          <button data-ruido={layersOpen ? 'close' : 'open'} className="raised" aria-label={t('Layers')} aria-expanded={layersOpen} onClick={() => setLayersOpen(!layersOpen)}>
             <Icon name="sidebar" />
           </button>
         </div>
@@ -593,8 +604,8 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
               {showSlides && (
                 <div className="season">
                   <span aria-hidden="true">0{current + 1}<i />03</span>
-                  <button aria-label={t('Previous season')} onClick={() => step(-1)}><Icon name="arrow" /></button>
-                  <button aria-label={t('Next season')} onClick={() => step(1)}><Icon name="arrow" /></button>
+                  <button data-ruido="turn" data-ruido-pitch="-1" aria-label={t('Previous season')} onClick={() => step(-1)}><Icon name="arrow" /></button>
+                  <button data-ruido="turn" data-ruido-pitch="1" aria-label={t('Next season')} onClick={() => step(1)}><Icon name="arrow" /></button>
                 </div>
               )}
             </motion.div>
