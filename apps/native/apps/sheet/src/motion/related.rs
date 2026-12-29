@@ -3,9 +3,11 @@
 
 use super::{Layer, Motion};
 use crate::editor::Editor;
-use sheet_css::{ContainerSizes, Env, StyledTree, cascade::{DynamicState, LiveInput, MotionHint}};
+use sheet_css::{ContainerSizes, Env, cascade::{InputSet, MotionHint, StyleProbes}};
 use sheet_model::{NodeId, interactions::{Action, Interaction, Transition}};
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+type Declarations = BTreeMap<String, String>;
 
 #[derive(Default)]
 pub(crate) struct Related {
@@ -19,7 +21,7 @@ pub(crate) struct Track {
 }
 
 pub(crate) enum Effect {
-    Css(Layer, Option<LiveInput>),
+    Css(Layer, Option<InputSet>),
     Interaction(Interaction),
     Spin,
 }
@@ -32,17 +34,16 @@ impl Related {
         }
     }
 
-    fn css(&mut self, id: &str, values: &BTreeMap<String, String>, selected: bool,
-        state: Option<(LiveInput, &BTreeMap<String, String>)>) {
+    fn css(&mut self, id: &str, values: &Declarations, selected: bool, input: Option<InputSet>, bases: &[&Declarations]) {
         for (motion, list) in [(Motion::Transition, &mut self.transitions), (Motion::Animation, &mut self.animations)] {
             let layers = motion.effective_layers(values);
             if layers.is_empty() { continue; }
-            let rest = state.map(|(_, base)| motion.effective_layers(base)).unwrap_or_default();
+            let known: Vec<_> = bases.iter().flat_map(|base| motion.effective_layers(base)).collect();
             // The first resting track already has editable controls.
-            let skip = usize::from(selected && state.is_none());
+            let skip = usize::from(selected && input.is_none());
             for layer in layers.into_iter().skip(skip) {
-                if rest.contains(&layer) { continue; }
-                list.push(Track { owner: id.to_owned(), effect: Effect::Css(layer, state.map(|(input, _)| input)) });
+                if known.contains(&layer) { continue; }
+                list.push(Track { owner: id.to_owned(), effect: Effect::Css(layer, input) });
             }
         }
     }
@@ -89,45 +90,41 @@ impl Related {
         }
         if candidates.is_empty() { return related; }
         if affected_by.is_empty() && candidates == [target] {
-            related.css(target, &ed.inspection.declared, true, None);
+            related.css(target, &ed.inspection.declared, true, None, &[]);
             return related;
         }
         let ids = candidates.iter().map(|id| (*id).to_owned()).collect();
-        let rest = StyledTree::live_styles(&ed.doc, roots, env, sizes, DynamicState::default(), &ids);
+        let mut rest = StyleProbes::new(&ed.doc, roots, env, sizes, &ids);
         for &id in &candidates {
             if let Some(values) = rest.declarations.get(id) {
-                related.css(id, values, id == target, None);
+                related.css(id, values, id == target, None, &[]);
             }
         }
         // A rule such as .card:hover .badge can be triggered by an ancestor.
-        // Probe only inputs that the cascade actually read for these targets.
-        let mut inputs = Vec::new();
-        for (source, events) in &rest.inputs {
-            for (&input, subjects) in events {
+        // Keep a compound's inputs together even if one of them failed at rest.
+        let mut sources: Vec<_> = std::mem::take(&mut rest.inputs).into_iter().collect();
+        sources.sort_by_key(|(source, _)| rest.position(source));
+        for (source, events) in sources {
+            let source = if source.is_empty() { target } else { source.as_str() };
+            // Smaller sets come first. A hover transition that continues while
+            // pressing should appear only once, under hover.
+            let mut events: Vec<_> = events.into_iter().collect();
+            events.sort_by_key(|(input, _)| *input);
+            let mut previous: Vec<(InputSet, HashMap<NodeId, Declarations>)> = Vec::new();
+            for (input, subjects) in events {
                 let affected: HashSet<_> = subjects.iter().filter_map(|id| affected_by.get(id.as_str()))
                     .flatten().map(|id| (*id).to_owned()).collect();
-                if !affected.is_empty() { inputs.push((source, input, affected)); }
-            }
-        }
-        inputs.sort_by_key(|(source, input, _)| (rest.tree.by_id.get(*source).copied(), *input as u8));
-        for (source, input, affected) in inputs {
-            let source = if source.is_empty() { target } else { source.as_str() };
-            let mut state = DynamicState::default();
-            match input {
-                LiveInput::Hover => state.hovered = Some(source),
-                LiveInput::Active => state.active = Some(source),
-                LiveInput::Focus | LiveInput::FocusWithin | LiveInput::FocusVisible => {
-                    state.focus = Some(source);
-                    state.focus_visible = input == LiveInput::FocusVisible;
+                if affected.is_empty() { continue; }
+                let active = rest.probe(source, input, &affected);
+                let mut order: Vec<_> = active.keys().collect();
+                order.sort_by_key(|id| rest.position(id));
+                for id in order {
+                    let Some(base) = rest.declarations.get(id) else { continue };
+                    let mut bases = vec![base];
+                    bases.extend(previous.iter().filter(|(prior, _)| prior.is_subset(input)).filter_map(|(_, styles)| styles.get(id)));
+                    related.css(id, &active[id], id == target, Some(input), &bases);
                 }
-            }
-            let active = StyledTree::live_declarations(&ed.doc, roots, env, sizes, state, &affected);
-            let mut order: Vec<_> = affected.iter().collect();
-            order.sort_by_key(|id| rest.tree.by_id.get(*id));
-            for id in order {
-                if let (Some(values), Some(base)) = (active.get(id), rest.declarations.get(id)) {
-                    related.css(id, values, id == target, Some((input, base)));
-                }
+                previous.push((input, active));
             }
         }
         related

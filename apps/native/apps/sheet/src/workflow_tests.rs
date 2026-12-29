@@ -3216,8 +3216,8 @@ fn motion_keeps_state_only_rules_out_of_the_resting_style() {
         let button = ed.index.children(&frame)[0].clone();
         for id in [&frame, &button] {
             ed.select(Some(id.clone()));
-            let track = |kind, state| ed.related_motion.tracks(kind).iter().find_map(|track| match &track.effect {
-                Effect::Css(layer, Some(input)) if *input == state && track.owner == button => Some(layer.parts.clone()),
+            let track = |kind, state: LiveInput| ed.related_motion.tracks(kind).iter().find_map(|track| match &track.effect {
+                Effect::Css(layer, Some(inputs)) if *inputs == state.into() && track.owner == button => Some(layer.parts.clone()),
                 _ => None,
             }).expect("state motion");
             assert_eq!(track(Motion::Transition, LiveInput::Hover)[0], "opacity");
@@ -3231,6 +3231,57 @@ fn motion_keeps_state_only_rules_out_of_the_resting_style() {
 }
 
 #[test]
+fn motion_probes_hover_and_press_together_without_overwriting_local_controls() {
+    use crate::motion::{Effect, Motion};
+    use sheet_css::cascade::LiveInput;
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<style>
+            button:hover:active {animation:flash .2s}
+            button:active:hover {transition:transform 150ms}
+            @keyframes flash {50%{opacity:.5}}
+            </style><main><button>Go</button></main>"));
+        let frame = ed.selected.clone().expect("frame");
+        let button = ed.index.children(&frame)[0].clone();
+        let revision = ed.revision();
+        for id in [&frame, &button] {
+            ed.select(Some(id.clone()));
+            for (kind, name) in [(Motion::Animation, "flash"), (Motion::Transition, "transform")] {
+                assert!(ed.motion_layer(kind).is_none());
+                let [track] = ed.related_motion.tracks(kind) else { panic!("expected one combined track for {kind:?}") };
+                assert_eq!(track.owner, button);
+                let Effect::Css(layer, Some(inputs)) = &track.effect else { panic!("interactive CSS") };
+                assert_eq!(layer.parts[0], name);
+                assert_eq!(inputs.iter().collect::<Vec<_>>(), [LiveInput::Hover, LiveInput::Active]);
+            }
+        }
+        assert_eq!(ed.revision(), revision);
+    });
+}
+
+#[test]
+fn combined_motion_only_lists_tracks_added_by_the_combination() {
+    use crate::motion::Effect;
+    use sheet_css::cascade::LiveInput;
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<style>
+            button:hover {transition:color .2s}
+            button:active {animation:hold .5s}
+            button:hover:active {animation:hold .5s, flash .2s}
+            </style><main><button>Go</button></main>"));
+        let tracks = &ed.related_motion;
+        assert_eq!(tracks.transitions.len(), 1, "the hover transition is already shown");
+        assert_eq!(tracks.animations.len(), 2, "the press animation is already shown");
+        let Effect::Css(layer, Some(inputs)) = &tracks.animations[1].effect else { panic!("combined CSS") };
+        assert_eq!(layer.parts[0], "flash");
+        assert_eq!(inputs.iter().collect::<Vec<_>>(), [LiveInput::Hover, LiveInput::Active]);
+    });
+}
+
+#[test]
 fn motion_sees_a_hover_variable_inherited_by_the_animated_layer() {
     use crate::motion::Effect;
     let mut app = App::init_at(":memory:".into(), true);
@@ -3240,7 +3291,7 @@ fn motion_sees_a_hover_variable_inherited_by_the_animated_layer() {
             <main><span style='animation:var(--effect, none)'>Status</span></main>"));
         let tracks = &ed.related_motion.animations;
         assert_eq!(tracks.len(), 1);
-        assert!(matches!(&tracks[0].effect, Effect::Css(layer, Some(sheet_css::cascade::LiveInput::Hover)) if layer.parts[0] == "flash"));
+        assert!(matches!(&tracks[0].effect, Effect::Css(layer, Some(inputs)) if inputs.contains(sheet_css::cascade::LiveInput::Hover) && layer.parts[0] == "flash"));
     });
 }
 

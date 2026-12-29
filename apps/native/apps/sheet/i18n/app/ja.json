@@ -778,6 +778,7 @@
   "More options for {{0}}": "{{0}}のその他のオプション",
   "Automatic rotation": "自動回転",
   "On click": "クリック時",
+  "Hover + press": "ホバー中に押したとき",
   "On hover": "ホバー時",
   "On hover out": "ホバー終了時",
   "On press": "押したとき",

@@ -3,7 +3,7 @@
 use super::{App, Editor, El, Felt, Motion, Theme, Tx, col, icon, label, row, ty};
 use crate::motion::{self, Effect};
 use rune::ScrollSpec;
-use sheet_css::cascade::LiveInput;
+use sheet_css::cascade::{InputSet, LiveInput};
 use sheet_model::interactions::{Action, Transition, Trigger};
 
 fn input_name(input: LiveInput) -> &'static str {
@@ -14,6 +14,13 @@ fn input_name(input: LiveInput) -> &'static str {
         LiveInput::FocusVisible => tr!("Keyboard focus"),
         LiveInput::FocusWithin => tr!("Focus within"),
     }
+}
+
+fn input_names(inputs: InputSet) -> String {
+    if inputs.iter().eq([LiveInput::Hover, LiveInput::Active]) {
+        return tr!("Hover + press").into();
+    }
+    inputs.iter().map(input_name).collect::<Vec<_>>().join(" + ")
 }
 
 fn trigger_name(trigger: &Trigger) -> String {
@@ -53,7 +60,8 @@ fn track(t: &Theme, ed: &Editor, kind: Motion, i: usize) -> El {
                 detail.push_str(" · ");
                 detail.push_str(tr!("Forever"));
             }
-            (state.map(input_name).unwrap_or_default().to_owned(), detail, time)
+            let trigger = state.map(input_names).unwrap_or_default();
+            (trigger, detail, time)
         }
         Effect::Interaction(interaction) => {
             let effect = match &interaction.action {
