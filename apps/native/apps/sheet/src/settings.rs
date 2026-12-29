@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::{El, ScrollSpec, col, el, row};
 use serde_json::{Value, json};
+use sheet_server::MCP_SERVER_NAME;
 use sheet_setup::{Agent, Configuration, Endpoint};
 
 use crate::app_icon::AppIcon;
@@ -65,7 +66,7 @@ impl AgentTransport {
 
 pub(crate) fn agent_configs(endpoint: Option<&Endpoint>) -> AgentConfigs {
     let home = home();
-    Agent::ALL.map(|agent| endpoint.map_or(Configuration::Missing, |target| sheet_setup::configuration(agent, target, &home)))
+    Agent::ALL.map(|agent| endpoint.map_or(Configuration::Missing, |target| sheet_setup::configuration(MCP_SERVER_NAME, agent, target, &home)))
 }
 
 pub struct Settings {
@@ -342,7 +343,8 @@ impl App {
             Endpoint::Http(url) => url.as_str(),
             Endpoint::Stdio { .. } => "sheet-mcp --stdio",
         };
-        let line = match sheet_setup::install_agent(agent, &endpoint, &home()) {
+        let target = format!("{MCP_SERVER_NAME} · {target}");
+        let line = match sheet_setup::install_agent(MCP_SERVER_NAME, agent, &endpoint, &home()) {
             Ok((_, Installed::AlreadyInstalled)) => format!("{} is configured for {target}. Restart the agent if needed.", agent.label()),
             Ok((path, Installed::Updated | Installed::Switched)) => format!("{} now points at {target} ({}). Restart it to pick this up.", agent.label(), path.display()),
             Ok((_, Installed::Installed)) => format!("{} is configured for {target}. Restart it to pick this up.", agent.label()),
@@ -452,7 +454,7 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
                 .child(icon("check", 14.0, t.muted_fg)).child(label(tr!("Configured"), ty::SM, t.muted_fg)),
             Some(Configuration::NeedsUpdate) => secondary(t, &key, tr!("Repair")).min_w(76.0)
                 .label(tr!("Repair {{0}} configuration", agent.label()))
-                .help(tr!("Update the Sheet connection and enable this entry"))
+                .help(tr!("Update and enable the “{{0}}” connection", MCP_SERVER_NAME))
                 .on_press(move |s: &mut App| s.connect_agent(agent)),
             Some(Configuration::OtherTransport) => secondary(t, &key, transport.switch_label()).min_w(76.0)
                 .label(tr!("{{0}} for {{1}}", transport.switch_label(), agent.label()))
@@ -461,7 +463,7 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
                 .help(tr!("Check {{0}} and test again. Sheet won’t change this file.", agent.config_path(&home()).display())),
             Some(Configuration::Missing) => secondary(t, &key, tr!("Set up")).min_w(76.0)
                 .label(tr!("Set up {{0}}", agent.label()))
-                .help(tr!("Add Sheet to the {{0}} configuration", agent.label()))
+                .help(tr!("Add “{{0}}” to the {{1}} configuration", MCP_SERVER_NAME, agent.label()))
                 .on_press(move |s: &mut App| s.connect_agent(agent)),
             None => label(tr!("Checking…"), ty::SM, t.muted_fg),
         };
@@ -472,7 +474,7 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
     }
     let skill = if settings.skill_changes.is_empty() { tr!("Install skill") } else { tr!("Back up and update") };
     col().w_full()
-        .child(setting(t, tr!("MCP transport"), hint, transport_picker(t, "settings/agents/transport", transport)))
+        .child(setting(t, &tr!("MCP server “{{0}}”", MCP_SERVER_NAME), hint, transport_picker(t, "settings/agents/transport", transport)))
         .child(agents::diagnostics(t, app, settings, report))
         .child(rule(t))
         .children(app.editor().map(|ed| agents::starter(t, ed)))

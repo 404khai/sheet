@@ -76,6 +76,8 @@ use tiny_http::{Header, Method, Request, Response, Server};
 pub use presence::{Activity, Agent, AgentKind, Presence};
 
 pub const APP_NAME: &str = if cfg!(debug_assertions) { "Sheet Dev" } else { "Sheet" };
+/// Also used as the key in agent configs. Both builds can be connected at once.
+pub const MCP_SERVER_NAME: &str = if cfg!(debug_assertions) { "sheet-dev" } else { "sheet" };
 pub const DEFAULT_ADDR: &str = if cfg!(debug_assertions) { "127.0.0.1:4101" } else { "127.0.0.1:4100" };
 pub const DESIGN_URL_PREFIX: &str = if cfg!(debug_assertions) { "sheet-dev://design/" } else { "sheet://design/" };
 
@@ -679,8 +681,8 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>, named
                 json!({ "jsonrpc": "2.0", "id": id, "result": {
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": false } },
-                    "serverInfo": { "name": "sheet", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": INSTRUCTIONS,
+                    "serverInfo": { "name": MCP_SERVER_NAME, "title": APP_NAME, "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": format!("This server handles {APP_NAME} designs ({DESIGN_URL_PREFIX}…). Keep each design on its original server.\n\n{INSTRUCTIONS}"),
                 } })
             }
             "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),

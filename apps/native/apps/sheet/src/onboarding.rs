@@ -2,6 +2,7 @@
 mod art;
 
 use rune::{Color, Cx, El, Key, KeyEvent, Spring, TextStyle, Transition, Tx, col, el, row};
+use sheet_server::MCP_SERVER_NAME;
 use sheet_setup::{Agent, Configuration, Endpoint};
 
 use crate::icons::{agent_logo_color, icon};
@@ -191,7 +192,7 @@ impl App {
     fn welcome_connect(&mut self, agent: Agent, tx: &mut Tx) {
         self.connect_agent(agent);
         let Some(endpoint) = self.onboarding.as_ref().and_then(|o| o.endpoint.as_ref()) else { return };
-        let state = sheet_setup::configuration(agent, endpoint, &crate::settings::home());
+        let state = sheet_setup::configuration(MCP_SERVER_NAME, agent, endpoint, &crate::settings::home());
         if let Some(o) = &mut self.onboarding {
             for (other, config) in Agent::ALL.into_iter().zip(&mut o.configs) {
                 if other == agent {
@@ -618,7 +619,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 heading(
                     &t,
                     tr!("Connect your agents"),
-                    tr!("Choose an app to add Sheet to its local MCP configuration. This step is optional."),
+                    &tr!("Choose an app to add the “{{0}}” MCP server. This step is optional.", MCP_SERVER_NAME),
                     compact,
                     max_w.min(470.),
                 ),

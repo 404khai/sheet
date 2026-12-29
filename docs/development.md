@@ -155,6 +155,7 @@ Debug builds of the app and standalone MCP server share a separate library. On m
 | Bundle ID | `design.sheet.desktop.dev` | `design.sheet.desktop` |
 | Design links | `sheet-dev://` | `sheet://` |
 | Library under `~/Library/Application Support/` | `Sheet Dev/sheet.db` | `Sheet/sheet.db` |
+| MCP server name | `sheet-dev` | `sheet` |
 | Local MCP port | `4101` | `4100` |
 
 Windows uses `%APPDATA%\Sheet Dev` and Linux uses `${XDG_DATA_HOME:-~/.local/share}/sheet-dev` for development. Each library has its own assets, settings and thumbnails. Launching Sheet Dev never copies or syncs release data. Explicit `SHEET_DATA_DIR`, `SHEET_SQLITE_PATH` and `SHEET_MCP_ADDR` overrides still apply.

@@ -5,7 +5,7 @@ use std::net::ToSocketAddrs;
 use std::path::Path;
 
 use rune::QuitReason;
-use sheet_server::{background, web::Web};
+use sheet_server::{MCP_SERVER_NAME, background, web::Web};
 use sheet_setup::{Agent, Configuration, background as process};
 
 use crate::App;
@@ -21,7 +21,7 @@ fn wanted(app: &App, path: &Path) -> bool {
 // The picker is a setup preference. There may still be HTTP clients among stdio clients.
 fn configured_for_http(http: &sheet_setup::Endpoint, home: &Path) -> bool {
     Agent::ALL.into_iter().any(|agent| {
-        matches!(sheet_setup::configuration(agent, http, home), Configuration::Current | Configuration::NeedsUpdate)
+        matches!(sheet_setup::configuration(MCP_SERVER_NAME, agent, http, home), Configuration::Current | Configuration::NeedsUpdate)
     })
 }
 
@@ -82,15 +82,18 @@ mod tests {
     #[test]
     fn stdio_entries_do_not_request_an_http_server_but_mixed_setups_do() {
         let dir = tempfile::tempdir().expect("agent home");
-        let http = Endpoint::Http("http://127.0.0.1:4100/mcp".into());
+        let http = Endpoint::Http(format!("http://{}/mcp", sheet_server::DEFAULT_ADDR));
+        let other = if cfg!(debug_assertions) { "sheet" } else { "sheet-dev" };
+        install_agent(other, Agent::Codex, &http, dir.path()).expect("other build");
+        assert!(!configured_for_http(&http, dir.path()));
         let stdio = Endpoint::Stdio { command: "/opt/Sheet/bin/sheet-mcp".into(), database: "/opt/Sheet/library/sheet.db".into() };
         for agent in Agent::ALL {
-            install_agent(agent, &stdio, dir.path()).expect("stdio setup");
+            install_agent(MCP_SERVER_NAME, agent, &stdio, dir.path()).expect("stdio setup");
         }
         assert!(!configured_for_http(&http, dir.path()));
-        install_agent(Agent::Codex, &http, dir.path()).expect("switch one client");
+        install_agent(MCP_SERVER_NAME, Agent::Codex, &http, dir.path()).expect("switch one client");
         assert!(configured_for_http(&http, dir.path()));
-        install_agent(Agent::Codex, &stdio, dir.path()).expect("switch back");
+        install_agent(MCP_SERVER_NAME, Agent::Codex, &stdio, dir.path()).expect("switch back");
         assert!(!configured_for_http(&http, dir.path()));
     }
 }

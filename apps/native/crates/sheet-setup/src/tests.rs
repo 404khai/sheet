@@ -13,6 +13,15 @@ fn home() -> PathBuf {
 const URL: &str = "http://127.0.0.1:4100/mcp";
 fn http() -> Endpoint { Endpoint::Http(URL.into()) }
 
+// The existing client fixtures describe the installed app's "sheet" entry.
+fn configuration(agent: Agent, endpoint: &Endpoint, home: &Path) -> Configuration {
+    super::configuration("sheet", agent, endpoint, home)
+}
+
+fn install_agent(agent: Agent, endpoint: &Endpoint, home: &Path) -> Result<(PathBuf, Installed), InstallError> {
+    super::install_agent("sheet", agent, endpoint, home)
+}
+
 fn launcher(home: &Path) -> PathBuf {
     let path = home.join("Sheet Install").join(if cfg!(windows) { "sheet-mcp.exe" } else { "sheet-mcp" });
     write_atomic(&path, "test launcher").expect("write launcher");
@@ -66,7 +75,7 @@ fn every_agent_can_set_up_stdio_and_switch_both_ways() {
     for agent in Agent::ALL {
         // VS Code can use the real APPDATA on Windows. Exercise every writer on a private path.
         let path = h.path().join(agent.id());
-        let plan = |endpoint: &Endpoint| planned_config(agent, endpoint, &path).expect("plan");
+        let plan = |endpoint: &Endpoint| planned_config("sheet", agent, endpoint, &path).expect("plan");
         let (installed, text) = plan(&stdio);
         assert_eq!(installed, Installed::Installed, "{agent:?}");
         if agent == Agent::Codex {
@@ -107,6 +116,74 @@ fn every_agent_can_set_up_stdio_and_switch_both_ways() {
 }
 
 #[test]
+fn every_agent_keeps_dev_and_release_independent_across_repairs_and_transport_changes() {
+    let h = tempfile::tempdir().expect("home");
+    let release = http();
+    let dev = Endpoint::Http("http://127.0.0.1:4101/mcp".into());
+    let custom = Endpoint::Http("http://127.0.0.1:49377/mcp".into());
+    let release_stdio = stdio(&h.path().join("release"));
+    let dev_stdio = stdio(&h.path().join("dev"));
+    for agent in Agent::ALL {
+        let path = h.path().join(agent.id());
+        let plan = |name, endpoint: &Endpoint| planned_config(name, agent, endpoint, &path).expect("plan");
+        let apply = |name, endpoint: &Endpoint, expected| {
+            let (change, text) = plan(name, endpoint);
+            assert_eq!(change, expected, "{agent:?} {name}");
+            write_atomic(&path, &text).expect("save");
+            assert_eq!(plan(name, endpoint), (Installed::AlreadyInstalled, text), "{agent:?} {name}");
+        };
+        apply("sheet", &release, Installed::Installed);
+        apply("sheet-dev", &dev, Installed::Installed);
+        assert_eq!(plan("sheet", &release).0, Installed::AlreadyInstalled, "{agent:?}");
+        apply("sheet-dev", &custom, Installed::Updated);
+        assert_eq!(plan("sheet", &release).0, Installed::AlreadyInstalled, "{agent:?}");
+        apply("sheet-dev", &dev_stdio, Installed::Switched);
+        assert_eq!(plan("sheet", &release).0, Installed::AlreadyInstalled, "{agent:?}");
+        apply("sheet", &release_stdio, Installed::Switched);
+        assert_eq!(plan("sheet-dev", &dev_stdio).0, Installed::AlreadyInstalled, "{agent:?}");
+        apply("sheet-dev", &dev, Installed::Switched);
+        assert_eq!(plan("sheet", &release_stdio).0, Installed::AlreadyInstalled, "{agent:?}");
+    }
+}
+
+#[test]
+fn dev_ignores_the_old_shared_entry_even_when_it_points_to_the_dev_port() {
+    let h = tempfile::tempdir().expect("home");
+    let home = h.path();
+    let dev = Endpoint::Http("http://127.0.0.1:4101/mcp".into());
+    for agent in [Agent::ClaudeCode, Agent::Codex, Agent::OpenCode] {
+        install_agent(agent, &dev, home).expect("old shared entry");
+        assert_eq!(super::configuration("sheet-dev", agent, &dev, home), Configuration::Missing);
+        let (path, status) = super::install_agent("sheet-dev", agent, &dev, home).expect("add dev");
+        assert_eq!(status, Installed::Installed);
+        assert!(std::fs::read_to_string(path).expect("config").contains("sheet-dev"));
+        assert_eq!(install_agent(agent, &http(), home).expect("repair release").1, Installed::Updated);
+        assert_eq!(super::configuration("sheet-dev", agent, &dev, home), Configuration::Current);
+        assert_eq!(configuration(agent, &http(), home), Configuration::Current);
+    }
+}
+
+#[test]
+fn dev_does_not_migrate_opencodes_legacy_release_entry() {
+    let h = tempfile::tempdir().expect("home");
+    let path = h.path().join(".config/opencode/opencode.jsonc");
+    write_atomic(&path, r#"{
+      "mcp": {
+        // keep the release connection
+        "sheet": {"type":"remote","url":"release","enabled":false}
+      }
+    }"#).expect("legacy");
+    let dev = Endpoint::Http("http://127.0.0.1:4101/mcp".into());
+    super::install_agent("sheet-dev", Agent::OpenCode, &dev, h.path()).expect("add dev");
+    let text = std::fs::read_to_string(path).expect("config");
+    assert!(text.contains("// keep the release connection"));
+    let cfg = jsonc_value(&text);
+    assert_eq!(cfg["mcp"]["sheet"], serde_json::json!({"type":"remote","url":"release","enabled":false}));
+    assert!(cfg["mcp"]["servers"].get("sheet").is_none());
+    assert_eq!(cfg["mcp"]["servers"]["sheet-dev"]["url"], "http://127.0.0.1:4101/mcp");
+}
+
+#[test]
 fn repairing_back_to_the_default_library_keeps_an_explicit_database() {
     let h = tempfile::tempdir().expect("home");
     let exe = launcher(h.path()).with_file_name("sheet");
@@ -114,7 +191,7 @@ fn repairing_back_to_the_default_library_keeps_an_explicit_database() {
     let default = Endpoint::bundled(&exe, &h.path().join("sheet.db")).expect("default library");
     for agent in Agent::ALL {
         let config = h.path().join(agent.id());
-        let plan = |endpoint: &Endpoint| planned_config(agent, endpoint, &config).expect("plan");
+        let plan = |endpoint: &Endpoint| planned_config("sheet", agent, endpoint, &config).expect("plan");
         let (status, text) = plan(&custom);
         assert_eq!(status, Installed::Installed);
         write_atomic(&config, &text).expect("install");

@@ -78,7 +78,7 @@ impl Editor {
     pub fn component_request(&self, id: &str, action: &str) -> Result<String, String> {
         let instance = self.doc.instances.get(id).ok_or("Select the instance again before copying a request.")?;
         let component = self.doc.components.get(&instance.component_id).ok_or("The component is no longer available.")?;
-        let read = format!("Read getComponent for Sheet designId {}, instanceId {id}.", self.design.id);
+        let read = format!("Use only the “{}” MCP server. Call catalog (op=getComponent) for designId {}, instanceId {id}.", sheet_server::MCP_SERVER_NAME, self.design.id);
         if action == "connect" {
             return Ok(format!("{read} Help me connect this component to my project. Compare the definition with the repository, preserve the existing Sheet componentId and instances, and show me any differences before using importComponent. Don't edit files or replace local work without my approval."));
         }

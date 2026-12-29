@@ -9,6 +9,11 @@ Deliver **editable work in Sheet**. `writeHtml` imports HTML and CSS as layers a
 
 ## Start in the right place
 
+Use `sheet-dev` for Sheet Dev or a `sheet-dev://` link and `sheet` for the
+installed app or a `sheet://` link. Keep all calls on the intended connection.
+If it is unavailable, stop and help reconnect it. If both are connected and
+the target library is unclear, ask which to use before editing.
+
 Use the live Sheet MCP schemas. Clients may prefix names. Groups take flat
 `{op,…}` arguments. Standalone tools like `writeHtml` take no `op`. See the
 [tool mapping](references/mcp-tools.md#tool-mapping) or [connection help](references/mcp-tools.md#connect-from-any-client)
