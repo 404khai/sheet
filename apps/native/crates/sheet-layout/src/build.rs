@@ -567,7 +567,7 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
             }
         }
     }
-    collect(&b.tree, &mut b.meta, styled, root, (0.0, 0.0), (0.0, 0.0), &mut boxes);
+    collect(&b.tree, &mut b.meta, styled, root, (0.0, 0.0), (0.0, 0.0), (false, false), &mut boxes);
     // Free Taffy's scratch tree before allocating the shared boxes. On a
     // large page the two trees can overlap by hundreds of megabytes.
     drop(b);
@@ -842,6 +842,7 @@ fn collect(
     id: NodeId,
     origin: (f32, f32),
     exact_origin: (f32, f32),
+    parent_exact: (bool, bool),
     boxes: &mut Vec<LaidBox>,
 ) -> Option<usize> {
     let m = meta.get_mut(usize::from(id))?;
@@ -855,16 +856,33 @@ fn collect(
     let text = matches!(m.content, Content::Text(_));
     let board = style.position == Position::Absolute && st.nodes[m.styled].parent == Some(0);
     let inset = &style.inset;
-    let axis = |size: &Length, start: &Length, end: &Length, before: f32, after: f32| {
-        let direct = positioned && before == 0.0 && after == 0.0;
-        let anchor = if start.is_auto() { end } else { start };
+    let margin = &style.margin;
+    let mismatched_x = exact.size.width != rounded.size.width
+        || exact.padding.left != rounded.padding.left
+        || exact.padding.right != rounded.padding.right
+        || exact.border.left != rounded.border.left
+        || exact.border.right != rounded.border.right;
+    let mismatched_y = exact.size.height != rounded.size.height
+        || exact.padding.top != rounded.padding.top
+        || exact.padding.bottom != rounded.padding.bottom
+        || exact.border.top != rounded.border.top
+        || exact.border.bottom != rounded.border.bottom;
+    let axis = |size: &Length, start: &Length, end: &Length, before: &Length, after: &Length, parent_exact: bool, mismatched: bool| {
+        let direct = positioned && before.fixed() == Some(0.0) && after.fixed() == Some(0.0);
         let fixed = size.fixed().is_some() || (size.is_auto() && start.fixed().is_some() && end.fixed().is_some());
-        let offset = if text || (direct && !board && anchor.fixed().is_some()) { exact } else { rounded };
-        let extent = if text || (direct && fixed) { exact } else { rounded };
-        (offset, extent)
+        let exact_extent = text || parent_exact || (direct && !board && fixed);
+        let exact_offset = text || parent_exact || (direct && !board && if start.is_auto() {
+            end.fixed().is_some() && exact_extent
+        } else {
+            start.fixed().is_some()
+        });
+        let offset = if exact_offset { exact } else { rounded };
+        let extent = if exact_extent { exact } else { rounded };
+        let child_exact = exact_extent && (parent_exact || mismatched);
+        (offset, extent, child_exact)
     };
-    let (left, horizontal) = axis(&style.width, &inset.left, &inset.right, exact.margin.left, exact.margin.right);
-    let (top, vertical) = axis(&style.height, &inset.top, &inset.bottom, exact.margin.top, exact.margin.bottom);
+    let (left, horizontal, child_exact_x) = axis(&style.width, &inset.left, &inset.right, &margin.left, &margin.right, parent_exact.0, mismatched_x);
+    let (top, vertical, child_exact_y) = axis(&style.height, &inset.top, &inset.bottom, &margin.top, &margin.bottom, parent_exact.1, mismatched_y);
     let x = origin.0 + left.location.x + dx;
     let y = origin.1 + top.location.y + dy;
     let (w, h) = (horizontal.size.width, vertical.size.height);
@@ -885,7 +903,7 @@ fn collect(
     let kids = tree.children(id);
     let mut child_indices = Vec::with_capacity(kids.len());
     for &k in kids {
-        if let Some(c) = collect(tree, meta, st, k, (x, y), (ex, ey), boxes) {
+        if let Some(c) = collect(tree, meta, st, k, (x, y), (ex, ey), (child_exact_x, child_exact_y), boxes) {
             child_indices.push(c);
         }
     }

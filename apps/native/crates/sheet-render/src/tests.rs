@@ -1238,6 +1238,10 @@ fn selected_static_faces_report_real_weights_including_substitutions() {
 fn system_ui_uses_the_macos_ui_face_even_after_a_missing_family() {
     let native = fonts::sample("System Font", 400, false, "Window");
     assert!(!native.is_empty());
+    assert!(!native[0].substituted, "{native:?}");
+    let sans = fonts::sample("sans-serif", 400, false, "Window");
+    assert!(!sans.is_empty());
+    assert_ne!(native[0].family, sans[0].family, "native={native:?} sans={sans:?}");
     for name in ["system-ui", "-apple-system", "BlinkMacSystemFont", "ui-sans-serif", "Missing Face, system-ui"] {
         let fonts = fonts::sample(name, 400, false, "Window");
         assert_eq!(fonts[0].family, native[0].family, "{name}");

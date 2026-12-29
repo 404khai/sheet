@@ -308,6 +308,69 @@ fn fixed_box_keeps_subpixel_content_and_bounds() {
 }
 
 #[test]
+fn auto_margin_with_zero_free_space_stays_rounded() {
+    let page = lay_html(
+        r#"<main style="position:absolute;left:0;top:0;width:100px;height:100px">
+        <div id="box" style="position:absolute;left:0.25px;right:0.25px;top:0.25px;bottom:0.25px;width:99.5px;height:99.5px;margin:auto"></div>
+        </main>"#,
+    );
+    assert_eq!(named(&page, "box"), [0.0, 0.0, 100.0, 100.0]);
+}
+
+#[test]
+fn end_anchored_percentage_size_keeps_edge_aligned() {
+    let page = lay_html(
+        r#"<main style="position:absolute;left:0;top:0;width:101px;height:101px">
+        <div id="h" style="position:absolute;right:0;top:0;width:25%;height:10px"></div>
+        <div id="v" style="position:absolute;left:0;bottom:0;width:10px;height:25%"></div>
+        </main>"#,
+    );
+    let h = named(&page, "h");
+    let v = named(&page, "v");
+    assert_eq!(h[0] + h[2], 101.0);
+    assert_eq!(h[0], h[0].round());
+    assert_eq!(v[1] + v[3], 101.0);
+    assert_eq!(v[1], v[1].round());
+}
+
+#[test]
+fn top_level_board_keeps_rounded_extent() {
+    let page = lay_html(
+        r#"<main id="board" style="position:absolute;left:10.5px;top:20.25px;width:100.5px;height:50.5px"></main>"#,
+    );
+    let [x, y, w, h] = named(&page, "board");
+    assert_eq!((x, y, w, h), (x.round(), y.round(), w.round(), h.round()));
+    assert_eq!([x, y, w, h], [11.0, 20.0, 100.0, 51.0]);
+}
+
+#[test]
+fn flow_child_aligns_inside_fractional_positioned_parent() {
+    for (left, width) in [(10.5, 100.5), (10.25, 100.25)] {
+        let page = lay_html(&format!(
+            r#"<main style="position:absolute;left:0;top:0;width:200px;height:100px">
+            <div id="parent" style="position:absolute;left:{left}px;top:0;width:{width}px;height:20px">
+                <div id="child" style="width:100%;height:20px"></div>
+            </div></main>"#
+        ));
+        let p = named(&page, "parent");
+        let c = named(&page, "child");
+        assert_eq!(p, [left, 0.0, width, 20.0]);
+        assert_eq!(c, [left, 0.0, width, 20.0]);
+        assert_eq!(c[0] + c[2], p[0] + p[2]);
+    }
+    let padded = lay_html(
+        r#"<main style="position:absolute;left:0;top:0;width:200px;height:100px">
+        <div id="parent" style="position:absolute;left:10.5px;top:0;width:100px;height:20px;padding:0 0.25px;box-sizing:border-box">
+            <div id="child" style="width:100%;height:20px"></div>
+        </div></main>"#,
+    );
+    let p = named(&padded, "parent");
+    let c = named(&padded, "child");
+    assert_eq!(p, [10.5, 0.0, 100.0, 20.0]);
+    assert_eq!(c, [10.75, 0.0, 99.5, 20.0]);
+}
+
+#[test]
 fn math_functions_resolve_against_the_containing_block() {
     for (container, value, want) in [
         (400, "clamp(120px, 10%, 300px)", 120.0),
