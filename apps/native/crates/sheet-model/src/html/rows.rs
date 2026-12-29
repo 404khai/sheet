@@ -6,7 +6,7 @@ use super::{ExpansionBudget, IconResolver, Raw, decode, expand_icon};
 const MAX_ROWS: usize = 128;
 const COLUMNS: usize = 16;
 const LAYER_BYTES: usize = 1024;
-// In the parser's raw text, a literal '&' occupies five bytes until Builder decodes it.
+// The longest escape written back to Raw::Text is five bytes per input byte.
 const RAW_TEXT_BYTES: usize = LAYER_BYTES * "&amp;".len();
 
 const FORMAT: &str = "Use data-sheet-repeat='rows:Tea|3;Coffee|4' with {0}, {1} in the row. Supply every field and use each one. Nothing was imported.";
@@ -34,32 +34,58 @@ struct Row<'a> {
 
 impl Row<'_> {
     fn fill(&mut self, mut source: &str, key: Option<&str>) -> Result<String, String> {
-        let buffer_limit = if key.is_none() { RAW_TEXT_BYTES } else { LAYER_BYTES };
-        if source.len() > buffer_limit { return Err(SIZE.into()); }
-        // Literal text in the template still contains HTML entities. Attribute
-        // values, including the row cells, have already been decoded.
-        let literal_len = |s: &str| if key.is_none() && s.contains('&') { decode(s).len() } else { s.len() };
-        let mut bytes = 0;
+        if key.is_none() && source.len() > RAW_TEXT_BYTES {
+            return Err("A repeated text template exceeds 5,120 bytes before decoding HTML entities. Shorten it or use ordinary HTML. Nothing was imported.".into());
+        }
+        if key.is_some() && source.len() > LAYER_BYTES { return Err(SIZE.into()); }
         let mut out = String::new();
-        while let Some((prefix, rest)) = source.split_once('{') {
+        let mut remaining = LAYER_BYTES;
+        // Charge decoded UTF-8 bytes before escaping for Builder's Raw::Text pass.
+        let mut append = |value: &str, from_entity: bool| -> Result<(), String> {
+            remaining = remaining.checked_sub(value.len()).ok_or(SIZE)?;
+            if key.is_some() || (!from_entity && !value.contains('&')) {
+                out.push_str(value);
+            } else {
+                for c in value.chars() {
+                    match c {
+                        '&' => out.push_str("&amp;"),
+                        '\r' if from_entity => out.push_str("&#13;"),
+                        '\n' if from_entity => out.push_str("&#10;"),
+                        _ => out.push(c),
+                    }
+                }
+            }
+            Ok(())
+        };
+        loop {
+            // Decode each literal separately so a cell cannot complete an entity
+            // started by the template. Attributes and cells are already decoded.
+            let (literal, rest) = match source.split_once('{') {
+                Some((prefix, rest)) => (prefix, Some(rest)),
+                None => (source, None),
+            };
+            if key.is_none() && literal.contains('&') {
+                // In <pre>, Builder normalizes raw line endings before decoding
+                // references. Keep encoded newlines distinct from source newlines.
+                for line in literal.split_inclusive(['\r', '\n']) {
+                    let body = line.trim_end_matches(['\r', '\n']);
+                    append(&decode(body), true)?;
+                    append(&line[body.len()..], false)?;
+                }
+            } else {
+                append(literal, false)?;
+            }
+            let Some(rest) = rest else { break };
             let (index, suffix) = rest.split_once('}').ok_or(FORMAT)?;
             let index = index.parse::<usize>().map_err(|_| FORMAT)?;
             let field = *self.fields.get(index).ok_or(FORMAT)?;
-            bytes += literal_len(prefix) + field.len();
-            if bytes > LAYER_BYTES { return Err(SIZE.into()); }
-            self.used |= 1 << index;
-            out.push_str(prefix);
-            match key {
-                None if field.contains('&') => out.push_str(&field.replace('&', "&amp;")),
-                Some("style") if !field.parse::<f64>().is_ok_and(f64::is_finite) =>
-                    return Err("Use numbers in style placeholders, with units in the template. Nothing was imported.".into()),
-                _ => out.push_str(field),
+            append(field, false)?;
+            if key == Some("style") && !field.parse::<f64>().is_ok_and(f64::is_finite) {
+                return Err("Use numbers in style placeholders, with units in the template. Nothing was imported.".into());
             }
-            if out.len() > buffer_limit { return Err(SIZE.into()); }
+            self.used |= 1 << index;
             source = suffix;
         }
-        if bytes + literal_len(source) > LAYER_BYTES || out.len() + source.len() > buffer_limit { return Err(SIZE.into()); }
-        out.push_str(source);
         Ok(out)
     }
 

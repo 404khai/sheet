@@ -115,15 +115,18 @@ the following creates two buttons with different icons and text.
 Separate rows with `;` and cells with `|`. Reference every column by its
 zero-based index, starting at `{0}`. Each row must have the same number
 of cells. Use ordinary HTML for values containing either separator.
-Cells fill text and attribute values once. They cannot introduce markup.
+Cells fill text and attribute values once. A cell cannot complete an HTML
+entity in the template. With cell `#65`, `&{0};` displays the literal `&#65;`.
 
 Use lowercase HTML with `class`, `style`, `data-name`, `title` or `aria-label`.
 Icons also accept `name`, `library`, `variant`, `size` and `stroke-width`.
 Only numbers can fill inline style placeholders. Keep units in the template,
 as in `style="height:{1}px"`. Put shared rules in `<style>` outside the group.
 Leave out IDs, nested repeats and component tags. A group can have up to
-128 rows with up to 16 cells each. Keep each text node and each layer's
-attributes within 1 KiB. Expanded layers count toward the import limit.
+128 rows with up to 16 cells each. A template text node can contain up to
+5,120 bytes before entity decoding. After substitution, keep each decoded
+text node and each layer's combined attributes within 1 KiB of UTF-8.
+Expanded layers count toward the import limit.
 
 ## Pages and naming
 

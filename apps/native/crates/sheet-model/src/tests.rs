@@ -1903,6 +1903,51 @@ fn repeated_row_text_limits_count_literal_utf8_bytes_before_escaping() {
 }
 
 #[test]
+fn repeated_row_entities_cannot_cross_cell_boundaries() {
+    let doc = Document::empty("d", "Rows", 0.);
+    for (cell, template, expected) in [
+        ("#65", "&{0};", "&#65;"),
+        ("copy", "&{0};", "&copy;"),
+        ("x", "&copy;{0}", "©x"),
+        ("x", "{0}&copy; &amp;copy;", "x© &copy;"),
+        ("#65", "&#38;{0}; / &{0}; / {0}&amp;", "&#65; / &#65; / #65&"),
+        ("x", "&#123;0&#125;{0}", "{0}x"),
+    ] {
+        let markup = format!("<p data-sheet-repeat='rows:{cell}' title='&amp;{{0}};'>{template}</p>");
+        let rows = doc.import_html(&markup, crate::html::Target::Append { parent: None }).expect("rows");
+        let imported = doc.apply(&Transaction::new("Rows", rows.operations)).expect("apply").document;
+        let root = &imported.roots[0];
+        assert_eq!(imported.element(root).expect("row").attributes["title"], format!("&{cell};"));
+        let index = imported.index();
+        let Node::Text(text) = &imported.nodes[&index.children(root)[0]] else { panic!("text") };
+        assert_eq!(text.text, expected, "{template}");
+    }
+    // A numeric carriage return is decoded after raw line endings are normalized.
+    let plan = |html| {
+        seed_ids(123);
+        doc.import_html(html, crate::html::Target::Append { parent: None }).expect("preformatted text")
+    };
+    let repeated = plan("<pre data-sheet-repeat='rows:x'>&#13;{0}\r\n&amp;&#13;</pre>");
+    let explicit = plan("<pre>&#13;x\r\n&amp;&#13;</pre>");
+    assert_eq!(repeated.operations, explicit.operations);
+}
+
+#[test]
+fn repeated_rows_distinguish_raw_template_and_decoded_text_limits() {
+    let doc = Document::empty("d", "Rows", 0.);
+    let plan = |body: &str| doc.import_html(
+        &format!("<p data-sheet-repeat='rows:x' data-name='{{0}}'>{body}</p>"),
+        crate::html::Target::Append { parent: None },
+    );
+    let reference = format!("&#x{}41;", "0".repeat(26));
+    assert_eq!(reference.len(), 32);
+    assert!(plan(&reference.repeat(160)).is_ok());
+    let raw = plan(&reference.repeat(161)).expect_err("over the raw template limit");
+    assert!(raw.contains("5,120 bytes") && raw.contains("before decoding"), "{raw}");
+    assert!(plan(&"a".repeat(1025)).expect_err("over the decoded limit").contains("1 KiB"));
+}
+
+#[test]
 fn repeated_rows_are_bounded_and_cells_never_become_markup() {
     let doc = Document::empty("d", "Rows", 0.);
     let plan = |body: &str| doc.import_html(body, crate::html::Target::Append { parent: None });
