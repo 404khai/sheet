@@ -3317,6 +3317,7 @@ fn svg_panel_exports_and_copies_the_same_union_or_page_and_previews_the_svg() {
     rt.click("export/format/json");
     rt.frame(0.016);
     assert!(rt.find("export/save").is_some() && rt.find("export/group-note").is_none());
+    assert!(rt.find("export/multi").is_none(), "JSON always covers the entire document");
 }
 
 /// Exercise both panel buttons, including Rune's file dialog and clipboard acknowledgement.

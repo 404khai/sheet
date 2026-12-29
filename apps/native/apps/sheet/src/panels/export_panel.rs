@@ -302,7 +302,7 @@ fn notes(t: &Theme, ed: &Editor, scope: &Scope) -> Option<El> {
         if (f.is_image() || matches!(f, Format::Html | Format::EffectUi)) && let Some(check) = export_check(t, ed, root, !f.is_image()) {
             notes.push(check);
         }
-    } else if let Scope::Selection { rest, .. } = scope {
+    } else if f == Format::Svg && let Scope::Selection { rest, .. } = scope {
         notes.push(hint(t, tr!("{{0}} layers in one SVG, without the stage background.", rest.len() + 1)).key("export/multi"));
     }
     if f == Format::Svg && !ed.exports.last_svg_notes.is_empty() {
