@@ -39,3 +39,16 @@ pub fn material_behind_content(window: &NSWindow, material: NSVisualEffectMateri
     frame_view.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Below, Some(&content));
     Some(view)
 }
+
+/// Ask macOS's allocator to return freed large allocations to the OS immediately instead of
+/// holding them in deferred-reclaim caches across rapid captures.
+pub fn reclaim_memory() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: libc::size_t) -> libc::size_t;
+    }
+    // SAFETY: Passing a null zone asks libmalloc to relieve pressure across all zones; goal = 0
+    // means "as much as possible". Safe to call from any thread.
+    unsafe {
+        let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}

@@ -2528,11 +2528,25 @@ impl Paint<'_> {
             if bounds.is_some_and(|area| self.clipped_outside(c, area)) {
                 continue;
             }
-            if let Some(child) = lists.paint(self, c, [0.0, 0.0], live, wrap) {
+            let cropped = bounds.and_then(|area| self.cropped_container(c, area, live, wrap));
+            if let Some(child) = cropped.or_else(|| lists.paint(self, c, [0.0, 0.0], live, wrap)) {
                 world = world.child(child);
             }
         }
         world
+    }
+
+    /// An added page is one root, so the frames a crop leaves out are skipped inside it.
+    fn cropped_container(&self, root: usize, area: [f32; 4], live: &dyn Fn(&str) -> Option<El>, wrap: &impl Fn(&str, [f32; 4], bool, El) -> El) -> Option<El> {
+        let i = self.canvas_container(0).filter(|&i| i == root)?;
+        let b = &self.layout.boxes[i];
+        if !b.children.iter().any(|&c| self.clipped_outside(c, area)) { return None; }
+        let origin = [b.rect[0], b.rect[1]];
+        let frames = in_paint_order(self.layout, self.styled, &b.children).iter().copied()
+            .filter(|&c| !self.clipped_outside(c, area))
+            .filter_map(|c| Some((c, self.boxed_with(c, origin, live, wrap)?)))
+            .collect();
+        self.boxed_container(i, [0.0, 0.0], frames, live, wrap)
     }
 }
 

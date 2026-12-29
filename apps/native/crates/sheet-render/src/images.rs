@@ -176,6 +176,32 @@ struct Entry {
 // Group by decode side so even thumbnail lookups can borrow a long data URL.
 type Slots = HashMap<u32, HashMap<Arc<str>, Entry>>;
 
+#[derive(Default)]
+struct SlotStore(Mutex<Slots>);
+
+impl std::ops::Deref for SlotStore {
+    type Target = Mutex<Slots>;
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for SlotStore {
+    fn drop(&mut self) {
+        let had_decoded = self.0.get_mut().is_ok_and(|slots| {
+            let had = slots.values().any(|m| m.values().any(|e| matches!(e.slot, Slot::Ready { .. })));
+            slots.clear();
+            slots.shrink_to_fit();
+            had
+        });
+        if had_decoded {
+            sheet_appkit::reclaim_memory();
+        }
+    }
+}
+
+/// Sizes read from headers for layout, or `None` when the source could not be measured.
+type Measured = HashMap<Arc<str>, Arc<OnceLock<Option<(f32, f32)>>>>;
+
 fn fit_supplied(pixels: &Pixels, side: u32) -> Option<Pixels> {
     let (w, h) = pixels.size();
     let longest = w.max(h);
@@ -193,7 +219,8 @@ type Untrusted = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 #[derive(Clone)]
 pub struct Images {
     pub(crate) three: Arc<OnceLock<crate::three::Stills>>,
-    slots: Arc<Mutex<Slots>>,
+    slots: Arc<SlotStore>,
+    measured: Arc<Mutex<Measured>>,
     sync_done: Arc<Condvar>,
     wake: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
     assets: AssetSource,
@@ -224,7 +251,7 @@ impl Default for Images {
 impl Images {
     /// `background`: load remote images on a thread instead of inline.
     pub fn new(assets: AssetSource, background: bool) -> Images {
-        Images { three: Arc::default(), slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, decode_side: MAX_SIDE, sources: Sources::All, remote_via: None, ask: None, download: None, untrusted: None, measures: false }
+        Images { three: Arc::default(), slots: Arc::default(), measured: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, decode_side: MAX_SIDE, sources: Sources::All, remote_via: None, ask: None, download: None, untrusted: None, measures: false }
     }
 
     /// A store that decodes nothing itself: `ask` is told each source once, and the owner
@@ -293,6 +320,7 @@ impl Images {
     /// asked for later.
     pub fn sweep<R>(&self, f: impl FnOnce() -> R) -> R {
         if let Some(cache) = self.three.get() { cache.clear(); }
+        self.forget_measured(|_| false);
         let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
         let out = f();
         if let Ok(mut slots) = self.slots.lock() {
@@ -450,6 +478,48 @@ impl Images {
     pub fn get(&self, src: &str) -> Option<(Pixels, (f32, f32))> {
         let src = src.trim();
         self.observed(src, self.side_of(src))
+    }
+
+    /// The natural size [`Self::get`] gives `src`. A store that loads inline reads it from the
+    /// file's header, so laying out a page decodes none of the pictures it does not paint.
+    pub fn natural_size(&self, src: &str) -> Option<(f32, f32)> {
+        let src = src.trim();
+        let full = || self.get(src).map(|(_, size)| size);
+        let remote = src.starts_with("https://") || src.starts_with("http://");
+        let held = || self.slots.lock().is_ok_and(|slots| slots.get(&self.side_of(src)).is_some_and(|entries| entries.contains_key(src)));
+        if remote || self.background || self.measures || self.ask.is_some() || cfg!(target_arch = "wasm32") || self.denied(src).is_some() || held() {
+            return full();
+        }
+        let cell = {
+            let mut measured = self.measured.lock().ok()?;
+            match measured.get(src) {
+                Some(cell) => cell.clone(),
+                None => measured.entry(Arc::from(src)).or_default().clone(),
+            }
+        };
+        let size = *cell.get_or_init(|| {
+            let read = std::panic::AssertUnwindSafe(|| measure(src, &self.assets, self.download.as_ref(), self.untrusted.as_ref(), MAX_SIDE));
+            let failed = match std::panic::catch_unwind(read) {
+                Ok(Slot::Ready { size, .. }) => return Some(size),
+                Ok(Slot::Failed(failure)) => failure,
+                _ => return None,
+            };
+            // Keep the failure, so a missing or slow source is not read a second time.
+            if let Ok(mut slots) = self.slots.lock() {
+                let used = self.epoch.load(Ordering::Relaxed);
+                slots.entry(self.side_of(src)).or_default().entry(Arc::from(src)).or_insert(Entry { slot: Slot::Failed(failed), used });
+            }
+            None
+        });
+        if size.is_none() { return full(); }
+        if asset_id(src).is_none() && !src.starts_with("data:") {
+            EXTERNAL.set(true);
+        }
+        size
+    }
+
+    fn forget_measured(&self, keep: impl Fn(&str) -> bool) {
+        if let Ok(mut measured) = self.measured.lock() { measured.retain(|key, _| keep(key)); }
     }
 
     /// The size [`Self::get`] loads `src` at. Only stored and local images are scaled down for a store
@@ -680,7 +750,8 @@ impl Images {
 
     /// A source-free reason for an omitted image. Never initiate a read while inspecting a frame.
     pub(crate) fn skipped(&self, src: &str) -> Option<&'static str> {
-        self.skipped_at(src.trim(), MAX_SIDE)
+        let src = src.trim();
+        self.skipped_at(src, self.side_of(src))
     }
 
     fn skipped_at(&self, src: &str, side: u32) -> Option<&'static str> {
@@ -701,6 +772,7 @@ impl Images {
     /// The last editor closed. Retire full-size originals and pending loads.
     /// Token checks discard a late decoder's result.
     pub fn release_originals(&self) {
+        self.forget_measured(|_| false);
         let Ok(mut slots) = self.slots.lock() else { return };
         if !slots.is_empty() {
             let retired = std::mem::take(&mut *slots);
@@ -723,6 +795,7 @@ impl Images {
     }
 
     fn forget_where(&self, matches: impl Fn(&str) -> bool) {
+        self.forget_measured(|key| !matches(key));
         if let Ok(mut slots) = self.slots.lock() {
             let mut removed = false;
             slots.retain(|_, entries| {

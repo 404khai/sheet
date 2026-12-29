@@ -92,7 +92,7 @@ fn prepare(doc: &Document, roots: &[String], size: (f32, f32), images: &Images, 
     if let Some(merged) = lay_out_roots_parallel(doc, roots, size, images, record) {
         return merged;
     }
-    let natural = |src: &str| images.get(src).map(|(_, s)| s);
+    let natural = |src: &str| images.natural_size(src);
     let mut host = RuneHost { images: &natural };
     let (styled, layout) = style_and_lay_out(doc, roots, size, &mut host, Default::default());
     (styled, layout, DisplayLists::default())
@@ -259,7 +259,7 @@ fn lay_out_roots_parallel(
                     needs_network.set(true);
                     return None;
                 }
-                images.get(src).map(|(_, s)| s)
+                images.natural_size(src)
             };
             let mut host = RuneHost { images: &natural };
             settle_containers(first, size, &mut host, |sizes| split.style(doc, chunk, env, &sheets, sizes))
@@ -320,7 +320,7 @@ pub fn container_sizes(styled: &StyledTree, layout: &Layout) -> sheet_css::Conta
 }
 
 pub fn lay_out_live_in(doc: &Document, page: &PageId, viewport: (f32, f32), images: &Images, state: sheet_css::cascade::DynamicState<'_>) -> (StyledTree, Layout) {
-    let natural = |src: &str| images.get(src).map(|(_, s)| s);
+    let natural = |src: &str| images.natural_size(src);
     let mut host = RuneHost { images: &natural };
     style_and_lay_out_in(doc, &doc.visible_root_ids(page), page_box(doc, page), viewport, &mut host, state)
 }
@@ -408,7 +408,7 @@ pub fn relayout_root_mut(
     }
     let size = layout.size;
     let viewport = page_box(doc, page);
-    let natural = |src: &str| images.get(src).map(|(_, s)| s);
+    let natural = |src: &str| images.natural_size(src);
     let mut host = RuneHost { images: &natural };
     let (mut one_styled, mut one) = style_and_lay_out_in(doc, &[root.to_owned()], size, viewport, &mut host, Default::default());
     let Some(&new_box) = one.by_node.get(root) else { return false };
@@ -474,7 +474,7 @@ pub fn relayout_root_live(doc: &Document, page: &PageId, images: &Images, styled
     // Use the existing containing block size so an anchored absolute root still
     // splices cleanly even when in-flow siblings expanded the page height.
     let size = layout.size;
-    let natural = |src: &str| images.get(src).map(|(_, s)| s);
+    let natural = |src: &str| images.natural_size(src);
     let mut host = RuneHost { images: &natural };
     let (mut one_styled, mut one) = style_and_lay_out_in(doc, &[root.to_owned()], size, viewport, &mut host, state);
     let new_box = *one.by_node.get(root)?;

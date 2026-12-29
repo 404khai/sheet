@@ -201,6 +201,61 @@ fn overview_scale(w: f32, h: f32) -> Result<f32, CaptureError> {
     Ok(if (1.0..1.25).contains(&scale) { 1. } else { scale })
 }
 
+/// Largest device-pixel side any image in `scene.region` needs at `scale`, when every such image
+/// is an untransformed `<img>` fitted within its own box (`fill`, `contain`, or `scale-down`).
+/// Decoding larger than this wastes CPU and GPU texture memory without adding visible detail.
+#[cfg(not(target_arch = "wasm32"))]
+fn needed_image_side(scene: &Scene, scale: f32) -> Option<u32> {
+    use sheet_css::paint::Image;
+    use sheet_css::style::ObjectFit;
+    use sheet_layout::Content;
+
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let [rx, ry, rw, rh] = scene.region;
+    let mut max_side = 0.0_f32;
+    let mut has_image = false;
+    for b in &scene.layout.boxes {
+        if b.anonymous {
+            continue;
+        }
+        let node = &scene.styled.nodes[b.styled];
+        let s = &node.style;
+        let is_img = matches!(b.content, Content::Image { .. });
+        let has_bg_url = s.effects.as_deref().is_some_and(|fx| {
+            fx.background_images.iter().any(|img| matches!(img, Image::Url(_)))
+                || fx.mask_images.iter().any(|img| matches!(img, Image::Url(_)))
+        });
+        let is_shader = node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE);
+        if !is_img && !has_bg_url && !is_shader {
+            continue;
+        }
+        // Any transform on this box or an ancestor can scale the image up beyond its layout box.
+        let transformed = std::iter::successors(Some(b.styled), |&i| scene.styled.nodes[i].parent)
+            .any(|i| !scene.styled.nodes[i].style.transforms().is_empty());
+        if !transformed {
+            let [x0, y0, x1, y1] = b.paint_bounds;
+            if x1 <= rx || x0 >= rx + rw || y1 <= ry || y0 >= ry + rh {
+                continue;
+            }
+        }
+        if has_bg_url || is_shader || transformed {
+            return None;
+        }
+        if !matches!(s.object_fit, ObjectFit::Fill | ObjectFit::Contain | ObjectFit::ScaleDown) {
+            return None;
+        }
+        has_image = true;
+        max_side = max_side.max(b.rect[2].max(b.rect[3]) * scale);
+    }
+    if !has_image || max_side <= 0.0 || !max_side.is_finite() {
+        return None;
+    }
+    let side = max_side.ceil() as u32;
+    (side < 4096).then_some(side.max(1))
+}
+
 /// Apply the root-local crop and output scale after layout, just before rasterization.
 pub fn preview(doc: Arc<Document>, opts: &CaptureOptions<'_>, request: PreviewOptions) -> Result<Preview, CaptureError> {
     let mut scene = scene(doc, opts, request.region.is_none())?;
@@ -208,6 +263,10 @@ pub fn preview(doc: Arc<Document>, opts: &CaptureOptions<'_>, request: PreviewOp
     let [left, top, w, h] = scene.region;
     let (region, scale) = request.fit(w, h, opts.pixel_ratio)?;
     scene.region = [left + region[0], top + region[1], region[2], region[3]];
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(side) = needed_image_side(&scene, scale) {
+        scene.images = scene.images.at_most(side);
+    }
     let transparent = request.preserve_alpha && opts.format != ImageFormat::Jpeg && opts.root.is_some_and(|id| {
         let page = super::page_of(&scene.doc, id);
         page.as_deref() != Some(id) && scene.doc.stage_color(&page).is_none()

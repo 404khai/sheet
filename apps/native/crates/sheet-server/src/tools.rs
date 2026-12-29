@@ -182,13 +182,14 @@ pub(crate) fn design_images(db: &Db, doc: &Arc<Document>) -> sheet_render::Image
         // the allowlist once, on first use, against exactly this revision.
         let doc = doc.clone();
         let ids = std::sync::OnceLock::<std::collections::HashSet<String>>::new();
+        // Opening a connection parses the whole schema, so one serves every asset of the request.
+        let reader = std::sync::Mutex::new(None::<Db>);
         Arc::new(move |id| {
             let allowed = ids.get_or_init(|| sheet_render::asset_ids_in(&doc).into_iter().collect());
-            if allowed.contains(id) {
-                Db::read_asset_at(&path, id).ok().flatten().map(|(_, bytes)| bytes)
-            } else {
-                None
-            }
+            if !allowed.contains(id) { return None; }
+            let mut reader = reader.lock().unwrap_or_else(|e| e.into_inner());
+            if reader.is_none() { *reader = Db::open_assets(&path).ok(); }
+            reader.as_ref()?.asset_bytes(id).ok().flatten().map(|(_, bytes)| bytes)
         })
     } else {
         // Snapshot the design's asset bytes while this connection is available.

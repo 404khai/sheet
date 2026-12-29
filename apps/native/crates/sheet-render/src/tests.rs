@@ -2261,6 +2261,128 @@ fn webp_encode_keeps_rgba_and_starts_with_riff_webp() {
     assert!(decoded.get_pixel(1, 0).0[3] < 16, "transparent samples stay near-transparent, got {:?}", decoded.get_pixel(1, 0).0);
 }
 
+/// Page 1 or an added page with three frames: `a`, `b` overlapping its right edge, and `c` far away.
+fn pictured_frames(added: bool) -> (Document, Vec<String>) {
+    use sheet_model::frames::{PageSpec, page_node};
+    let frame = |left: i32, asset: &str| format!(
+        "<div style='position:absolute;left:{left}px;top:0;width:40px;height:40px'><img src='asset:{asset}' style='display:block'></div>");
+    let doc = Document::empty("shots", "Shots", 0.0);
+    let html = [frame(0, "a"), frame(30, "b"), frame(500, "c")].concat();
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("frames");
+    let mut doc = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("insert").document;
+    let frames = doc.visible_roots(&None);
+    if added {
+        let page = page_node(PageSpec { name: "Two", order: 9000., width: 900., height: 700., background: None, open: true });
+        let id = page.id().to_owned();
+        let mut ops = vec![sheet_model::Operation::NodeInsert { node: page }];
+        ops.extend(frames.iter().enumerate().map(|(i, f)| sheet_model::Operation::NodeMove { id: f.clone(), parent_id: Some(id.clone()), order: i as f64 }));
+        doc = doc.apply(&sheet_model::Transaction::new("Page", ops)).expect("page").document;
+    }
+    (doc, frames)
+}
+
+fn picture_store() -> Images {
+    Images::new(Arc::new(|id| {
+        let color = match id { "a" => [255, 0, 0, 255], "b" => [0, 0, 255, 255], _ => [0, 255, 0, 255] };
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(40, 40, image::Rgba(color)).write_to(&mut png, image::ImageFormat::Png).ok()?;
+        Some(png.into_inner())
+    }), false)
+}
+
+#[test]
+fn a_frame_capture_decodes_only_the_pictures_it_shows() {
+    for added in [false, true] {
+        let (doc, frames) = pictured_frames(added);
+        let images = picture_store();
+        let options = CaptureOptions { images: &images, ..opts(Some(&frames[0]), 1.0) };
+        let Some(shot) = capture_or_skip(doc, &options) else { return };
+        let image = decode(&shot);
+        assert_eq!(image.dimensions(), (40, 40));
+        assert!(near(image.get_pixel(10, 20), [255, 0, 0]));
+        assert!(near(image.get_pixel(35, 20), [0, 0, 255]), "an overlapping frame still shows");
+        assert_eq!(images.len(), 2, "the far frame is measured, not decoded (added page: {added})");
+    }
+}
+
+#[test]
+fn laying_out_measures_pictures_without_decoding_them() {
+    let (doc, _) = pictured_frames(true);
+    let page = doc.roots.iter().find(|id| doc.is_page_node(id)).cloned();
+    let images = picture_store();
+    let (_, layout) = lay_out(&doc, &page, &images);
+    assert!(images.is_empty());
+    let sized = layout.boxes.iter().filter(|b| matches!(b.content, sheet_layout::Content::Image { .. }) && b.rect[2..] == [40.0, 40.0]).count();
+    assert_eq!(sized, 3);
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = reads.clone();
+    let broken = Images::new(Arc::new(move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(b"not a picture".to_vec())
+    }), false);
+    assert!(broken.natural_size("asset:x").is_none());
+    assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(broken.error("asset:x").is_some(), "a picture that cannot be measured is reported as failed");
+}
+
+#[test]
+fn a_clipped_offscreen_frame_is_skipped_by_single_frame_capture() {
+    let frame = |left: i32, asset: &str| format!(
+        "<div style='position:absolute;overflow:hidden;left:{left}px;top:0;width:40px;height:40px'><img src='asset:{asset}' style='display:block'></div>");
+    let doc = Document::empty("shots", "Shots", 0.0);
+    let html = [frame(0, "a"), frame(30, "b"), frame(500, "c")].concat();
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("frames");
+    let doc = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("insert").document;
+    let frames = doc.visible_roots(&None);
+    let read_c = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = read_c.clone();
+    let images = Images::new(Arc::new(move |id| {
+        if id == "c" { flag.store(true, std::sync::atomic::Ordering::Relaxed); }
+        let color = match id { "a" => [255, 0, 0, 255], "b" => [0, 0, 255, 255], _ => [0, 255, 0, 255] };
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(40, 40, image::Rgba(color)).write_to(&mut png, image::ImageFormat::Png).ok()?;
+        Some(png.into_inner())
+    }), false);
+    let options = CaptureOptions { images: &images, ..opts(Some(&frames[0]), 1.0) };
+    let Some(shot) = capture_or_skip(doc, &options) else { return };
+    let image = decode(&shot);
+    assert_eq!(image.dimensions(), (40, 40));
+    assert!(near(image.get_pixel(10, 20), [255, 0, 0]));
+    assert!(near(image.get_pixel(35, 20), [0, 0, 255]), "an overlapping frame still shows");
+    assert!(!read_c.load(std::sync::atomic::Ordering::Relaxed), "an offscreen clipped frame is not even measured");
+}
+
+#[test]
+fn a_scaled_preview_decodes_images_at_output_size() {
+    let doc = Document::empty("scale", "Scale", 0.0);
+    let html = "<div style='position:absolute;left:0;top:0;width:200px;height:100px'>\
+        <img src='asset:big' style='display:block;width:200px;height:100px'>\
+        <img src='asset:missing' style='position:absolute;left:0;top:0;width:20px;height:20px'>\
+    </div>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("frame");
+    let doc = Arc::new(doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("insert").document);
+    let frame = doc.visible_roots(&None)[0].clone();
+    let images = Images::new(Arc::new(|id| {
+        if id != "big" { return None; }
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(400, 200, image::Rgba([20, 120, 220, 255]))
+            .write_to(&mut png, image::ImageFormat::Png).ok()?;
+        Some(png.into_inner())
+    }), false);
+    let options = CaptureOptions { images: &images, ..opts(Some(&frame), 1.0) };
+    let request = crate::capture::PreviewOptions::new(0.5, None, None).expect("options");
+    let shot = match crate::capture::preview(doc, &options, request) {
+        Ok(shot) => shot,
+        Err(CaptureError::Gpu(_) | CaptureError::Cpu(_)) => return,
+        Err(e) => panic!("preview failed: {e}"),
+    };
+    assert_eq!((shot.image.width, shot.image.height), (100, 50));
+    assert_eq!(shot.skipped_images.len(), 1);
+    assert_eq!(shot.skipped_images[0].reason, "missing");
+    let decoded = images.thumb("asset:big", 100).expect("decoded at preview side");
+    assert_eq!(decoded.size(), (100, 50));
+}
+
 #[test]
 fn webp_capture_matches_png_bounds_when_gpu_is_available() {
     let mut opts = opts(Some("b"), 1.0);

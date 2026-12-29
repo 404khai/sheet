@@ -1471,10 +1471,15 @@ impl Db {
 
     /// Worker threads read assets without running migrations or acquiring a SQLite write lock.
     pub fn read_asset_at(path: &Path, id: &str) -> Result<Option<(String, Vec<u8>)>, DbError> {
+        Self::open_assets(path)?.asset_bytes(id)
+    }
+
+    /// A read-only connection for a caller that reads many assets from the library at `path`.
+    pub fn open_assets(path: &Path) -> Result<Db, DbError> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|source| DbError::Open { path: path.into(), source })?;
         conn.busy_timeout(BUSY_TIMEOUT).map_err(sql("set busy timeout"))?;
-        Db { conn, asset_dir: Some(path.with_file_name("assets")), shared: Arc::default(), focus_stamp: Default::default(), outbox: Default::default() }.asset_bytes(id)
+        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared: Arc::default(), focus_stamp: Default::default(), outbox: Default::default() })
     }
 
     /// Names the bytes stored under an asset's ID, which loading a project's files can replace.
