@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { read } from '../scripts/attempts.mjs';
 import { profiles } from '../scripts/profiles.mjs';
 import { brief, makeArgs } from '../scripts/protocol.mjs';
-import { attempt, prompts } from '../scripts/trio.mjs';
+import { attempt, prompts, runSeries } from '../scripts/trio.mjs';
 
 test('each design has a fresh target and the same isolated Codex profile as Signal', async () => {
   assert.deepEqual(Object.keys(prompts), ['Signal', 'Ledger', 'Meridian']);
@@ -57,4 +61,29 @@ test('failed attempts and extra frames cannot qualify for a comparison', async (
     assert.equal(report.status, 'excluded');
   }
   await assert.rejects(attempt('/test', '/scratch', 'Other'), /Unknown brief/);
+});
+
+test('the series saves usage on Ctrl-C and never starts another paid attempt', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  for (const [interrupted, tokens] of [[true, 40], [true, null], [false, 40]]) {
+    const root = mkdtempSync(join(tmpdir(), 'trio-test-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const started = [];
+    const reasons = ['A tool returned an error.'];
+    if (interrupted) reasons.push('Interrupted by operator.');
+    const report = { status: 'excluded', reasons, seconds: 1, tokens, tool_calls: [], tool_errors: 1 };
+    const code = await runSeries(root, {
+      build: () => 'same', hash: 'same',
+      async run(dir, cwd, name) {
+        started.push({ dir, cwd, name });
+        return report;
+      },
+    });
+    assert.equal(code, interrupted ? 130 : 0);
+    assert.deepEqual(started.map((s) => s.name), interrupted ? ['Signal'] : Object.keys(prompts));
+    for (const { dir, cwd } of started) {
+      assert.deepEqual(read(join(dir, 'measurement.json')), report);
+      assert.equal(existsSync(cwd), false);
+    }
+  }
 });

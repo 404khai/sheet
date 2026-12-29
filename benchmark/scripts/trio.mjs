@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import { contextSignals, createAttempt, root, save } from './attempts.mjs';
 import { codexArgs, codexPreflight, codexProfile } from './codex-profile.mjs';
-import { launchEnvironment, measure } from './measure.mjs';
+import { interruptedReason, launchEnvironment, measure } from './measure.mjs';
 import { binary, brief, digest, instructions, sheetConfig } from './protocol.mjs';
 import { inspectSheet, prepareSheet } from './sheet.mjs';
 
@@ -69,6 +69,10 @@ async function main(argv) {
     prompts, model: codexProfile.model, effort: codexProfile.effort, cli_version: version,
     sheet_mcp_sha256: hash, instructions_sha256: digest(instructions), node: process.version,
   });
+  process.exitCode = await runSeries(folder, { build, hash, run: attempt });
+}
+
+export async function runSeries(folder, { build, hash, run }) {
   for (const name of Object.keys(prompts)) {
     if (build() !== hash) throw Error('Sheet changed during the series.');
     const dir = createAttempt(join(folder, name));
@@ -76,7 +80,7 @@ async function main(argv) {
     try {
       console.log('Starting', name);
       save(join(dir, 'context.json'), contextSignals(cwd, undefined, undefined, 'codex'));
-      const report = await attempt(dir, cwd, name);
+      const report = await run(dir, cwd, name);
       if (build() !== hash) {
         report.status = 'excluded';
         report.reasons.push('Sheet changed during the attempt.');
@@ -84,12 +88,15 @@ async function main(argv) {
       save(join(dir, 'measurement.json'), report);
       console.log(name, report.status, report.seconds, 'seconds,', report.tokens, 'tokens,',
         report.tool_calls.length, 'calls,', report.tool_errors, 'errors.', report.reasons.join(' '));
+      // Ctrl-C can arrive after the final usage event but before the CLI exits.
+      if (report.reasons.includes(interruptedReason)) return 130;
       if (!report.tokens) throw Error('No measured usage. Check the diagnostics before continuing.');
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
   }
   console.log('Inspect the original frames and check each brief before comparing.');
+  return 0;
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)
