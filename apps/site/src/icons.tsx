@@ -9,7 +9,10 @@ import alignVertical from '../../native/apps/sheet/icons/glyphwork/solid/align-v
 import alignBottom from '../../native/apps/sheet/icons/glyphwork/solid/align-bottom.svg?inline'
 import arrow from '../../native/apps/sheet/icons/glyphwork/solid/arrow-right.svg?inline'
 import agent from '../../native/apps/sheet/icons/glyphwork/solid/bot.svg?inline'
-import external from '../../native/apps/sheet/icons/glyphwork/solid/arrow-up-right.svg?inline'
+import branch from '../../native/apps/sheet/icons/glyphwork/solid/git-branch.svg?inline'
+import atom from '../../native/apps/sheet/icons/glyphwork/solid/atom.svg?inline'
+import link from '../../native/apps/sheet/icons/glyphwork/solid/link.svg?inline'
+import split from '../../native/apps/sheet/icons/glyphwork/solid/split-diff.svg?inline'
 import book from '../../native/apps/sheet/icons/glyphwork/solid/book-open.svg?inline'
 import check from '../../native/apps/sheet/icons/glyphwork/solid/check.svg?inline'
 import down from '../../native/apps/sheet/icons/glyphwork/solid/chevron-down.svg?inline'
@@ -52,7 +55,7 @@ import close from '../../native/apps/sheet/icons/glyphwork/solid/x.svg?inline'
 
 const icons = {
   alignStart, alignHorizontal, alignEnd, alignTop, alignVertical, alignBottom, info, rotate, search, sliders,
-  agent, alignCenter, alignLeft, alignRight, arrow, external, book, check, down, next, code, component,
+  agent, alignCenter, alignLeft, alignRight, arrow, branch, atom, link, split, book, check, down, next, code, component,
   copy, corner, cursor, file, frame, globe, group, hand, hash, history, home, image, images, layers, comment,
   minus, moon, pen, play, plus, reset, shapes, sidebar, sparkles, square, stop, sun, type, close,
 }

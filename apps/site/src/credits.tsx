@@ -77,7 +77,7 @@ export function Credits() {
         ))}
       </ul>
       <a className="credits-join" href={REPO}>
-        <GitHubMark /> {t('Contribute on GitHub')} <Icon name="external" />
+        <GitHubMark /> {t('Contribute on GitHub')} <Icon name="arrow" />
       </a>
     </section>
   )

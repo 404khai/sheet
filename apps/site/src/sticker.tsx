@@ -2,7 +2,7 @@ import { motion, useMotionValue, useReducedMotion, useTransform, type MotionStyl
 import { useRef, type ReactNode } from 'react'
 import './sticker.css'
 
-export function Sticker({ name, children, style }: { name: 'pointer' | 'chat' | 'plane' | 'star' | 'heart'; children?: ReactNode; style?: MotionStyle }) {
+export function Sticker({ name, children, style }: { name: 'pointer' | 'chat' | 'plane' | 'star' | 'heart' | 'inspector' | 'questions'; children?: ReactNode; style?: MotionStyle }) {
   const reduce = useReducedMotion()
   return (
     <motion.span

@@ -1,12 +1,23 @@
 .questions {
-  width: min(800px, 100% - 2 * var(--gutter));
-  margin: clamp(112px, 11vw, 174px) auto;
+  display: grid;
+  grid-template-columns: minmax(0, 36fr) minmax(0, 64fr);
+  align-items: start;
+  gap: 6%;
+  width: min(1110px, 100% - var(--gutter) * 2);
+  margin: clamp(100px, 10vw, 155px) auto;
 }
-
-.questions h2 {
-  text-align: center;
-  font-size: clamp(2.375rem, 4vw, 3.375rem);
-  margin-bottom: 46px;
+.faq-heading {
+  position: sticky;
+  top: 118px;
+  display: grid;
+  justify-items: start;
+}
+.faq-heading .sticker { width: min(65%, 225px); margin-left: -7%; margin-bottom: 20px; aspect-ratio: 1; }
+.dark .faq-heading .sticker-art { filter: drop-shadow(0 1px 0 #fffa) drop-shadow(1px -1px 0 #fffa); }
+.faq-heading .section-title { font-size: clamp(2.5rem, 4vw, 3.65rem); }
+.faq-heading .text-link { margin-top: 12px; }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .faq-heading .sticker:hover .sticker-art { transform: rotate(-6deg) translateY(-4px); }
 }
 
 .faq-list { isolation: isolate; }
@@ -98,8 +109,11 @@
 }
 
 @media (max-width: 780px) {
-  .questions { width: min(608px, 100% - 20px); margin-block: 88px; }
-  .questions h2 { font-size: clamp(2.125rem, 8vw, 2.625rem); margin: 0 12px 30px; }
+  .questions { width: min(608px, 100% - 20px); display: block; margin-block: 88px; }
+  .faq-heading { position: static; grid-template-columns: 1fr auto; margin: 0 12px 28px; }
+  .faq-heading .section-title { font-size: clamp(2rem, 8.7vw, 2.65rem); }
+  .faq-heading .sticker { grid-area: 1/2 / span 2; width: min(100px, 22vw); margin: 0; }
+  .faq-heading .text-link { margin-top: 6px; }
   .question { padding: 17px 14px; gap: 14px; font-size: 1.0625rem; }
   .faq-item + .faq-item::before { inset-inline: 14px; }
   .answer > div { padding-inline: 14px; }

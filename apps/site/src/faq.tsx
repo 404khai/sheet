@@ -1,7 +1,9 @@
 import { useLayoutEffect, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
-import { REPO, RELEASES } from './download'
+import { REPO, RELEASES, WEB_EDITOR } from './download'
 import { rich, t, type Message } from './i18n'
+import { Icon } from './icons'
+import { Sticker } from './sticker'
 import './faq.css'
 
 const questions: { id: string; title: Message; answer: Message }[] = [
@@ -11,6 +13,11 @@ const questions: { id: string; title: Message; answer: Message }[] = [
     answer: 'Yes. Sheet is open source under the <license>MIT license</license>. You don’t need an account or a subscription. If you connect a paid agent, its usual charges still apply.',
   },
   {
+    id: 'imports',
+    title: 'Can I move my work from Figma or Paper?',
+    answer: 'Yes. Open a .fig file, import a Figma link with a personal access token, or use a public Paper link. You can also paste selected layers. Check the <imports>import report</imports> for anything Sheet approximated or left out.',
+  },
+  {
     id: 'without-ai',
     title: 'Can I design without an AI agent?',
     answer: 'Yes. Draw frames, arrange layers with flexbox or grid, and edit the CSS yourself. You can build and test a prototype without connecting an agent.',
@@ -18,7 +25,12 @@ const questions: { id: string; title: Message; answer: Message }[] = [
   {
     id: 'storage',
     title: 'Where are my designs saved?',
-    answer: 'On your computer. Sheet stores your designs in a SQLite database and keeps your assets in a folder next to it. Back them up together. If you use an agent, its provider’s data policies apply to what you share with it.',
+    answer: 'On your computer. Library designs and assets are stored locally. In a <projects>project folder</projects>, Sheet also writes readable files under designs/. Cloud sync is optional when pairing a browser.',
+  },
+  {
+    id: 'browser',
+    title: 'Can I use Sheet in a browser?',
+    answer: 'Choose <b>Pair</b> in the desktop app and enter the one-time code in the <web>web editor</web>. Pair only a browser you trust. It can edit your whole library. To let someone view a single design, use a <sharing>public link</sharing> instead.',
   },
   {
     id: 'setup',
@@ -36,9 +48,14 @@ const questions: { id: string; title: Message; answer: Message }[] = [
     answer: 'In <b>Components</b>, select <b>+ → Paste JSX or TSX</b>. Sheet turns supported markup into editable layers without running your JavaScript. If your component uses hooks or event handlers, paste just the part that renders the interface.',
   },
   {
+    id: 'libraries',
+    title: 'Can I build a component library?',
+    answer: 'Yes. Make components with props, slots, and variants. Save your own library or bring in <kits>shadcn/ui and other registries</kits>. Shared CSS variables let you switch a whole design between themes.',
+  },
+  {
     id: 'formats',
     title: 'Which formats can I export?',
-    answer: 'Export a page or a selection as HTML, or ask your agent for React (JSX or TSX) or Tailwind. Choose PNG or JPG for a still image, or JSON for the whole document. Your original stays editable in Sheet.',
+    answer: 'Export PNG, JPG, WebP, SVG, PDF, HTML, or JSON. Save a Three.js scene as TypeScript or a mobile screen as an Expo project. Agents can also export React and Tailwind. <exports>See all formats</exports>.',
   },
   {
     id: 'install',
@@ -47,7 +64,14 @@ const questions: { id: string; title: Message; answer: Message }[] = [
   },
 ]
 
+const workflows = `${REPO}/blob/main/docs/workflows.md`
 const links = {
+  imports: (text: string) => <a href={`${workflows}#import-designs-and-html`}>{text}</a>,
+  web: (text: string) => <a href={WEB_EDITOR}>{text}</a>,
+  projects: (text: string) => <a href={`${REPO}/blob/main/docs/projects.md`}>{text}</a>,
+  kits: (text: string) => <a href={`${workflows}#component-libraries`}>{text}</a>,
+  sharing: (text: string) => <a href={`${workflows}#let-someone-view-a-design`}>{text}</a>,
+  exports: (text: string) => <a href={`${workflows}#exports-and-hand-off-links`}>{text}</a>,
   license: (text: string) => <a href={`${REPO}/blob/main/LICENSE`}>{text}</a>,
   source: (text: string) => <a href={`${REPO}#run-from-source`}>{text}</a>,
   latest: (text: string) => <a href={`${RELEASES}/latest`}>{text}</a>,
@@ -85,7 +109,11 @@ export function Questions() {
 
   return (
     <section className="questions" id="faq" aria-labelledby="faq-title">
-      <h2 id="faq-title">{t('Frequently asked questions')}</h2>
+      <div className="faq-heading">
+        <Sticker name="questions" />
+        <h2 className="section-title" id="faq-title">{rich('Still <em>curious?</em>', { em: text => <em>{text}</em> })}</h2>
+        <a className="text-link" href={`${REPO}/tree/main/docs`}>{t('Read the docs')} <Icon name="arrow" /></a>
+      </div>
       <div className="faq-list" onPointerLeave={() => setHovered(undefined)}>
         {questions.map(({ id, title, answer }, index) => {
           const expanded = id === open

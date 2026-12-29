@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { animate, motion, useMotionValue, useReducedMotion, useTransform, type MotionValue } from 'motion/react'
+import { SourceCode } from './code'
 import { CopyButton } from './copy-button'
 import { t } from './i18n'
 import { Icon, type IconName } from './icons'
@@ -17,7 +18,7 @@ type PanelProps = {
 const covers = ['Summer', 'Autumn', 'Winter'] as const
 const tabs = [
   ['Design', 'sliders', 'Design'], ['Review', 'comment', 'Comments'],
-  ['History', 'history', 'History'], ['Export', 'external', 'Export'],
+  ['History', 'history', 'History'], ['Export', 'code', 'Export'],
 ] as const
 const typography = [
   { family: 'Geist Serif', weight: 'Regular', size: 187, font: '400 13cqw/1.18 Geist Serif, serif' },
@@ -26,7 +27,22 @@ const typography = [
 ] as const
 const families = typography.map(({ family }) => family)
 
-type TitleStyle = { font: string; color: string }
+type TitleStyle = { font: string; color: string; text: string }
+const defaultTitle = 'Dolomites'
+const zoomSteps = [38, 46, 54, 60]
+const fit = zoomSteps.indexOf(54)
+
+function titleFont(index: number, text: string) {
+  const { font, size } = typography[index]
+  if (!text || text === defaultTitle) return font
+  // The text box in the example is 800px wide on a 1440px artboard.
+  const pen = document.createElement('canvas').getContext('2d')
+  if (!pen) return font
+  pen.font = font.replace(/\d+cqw/, '100px')
+  const width = pen.measureText(text).width - 5.5 * text.length
+  const pixels = Math.min(size, 780 * 100 / Math.max(1, width))
+  return font.replace(/\d+cqw/, (pixels / 14.4).toFixed(2) + 'cqw')
+}
 
 const layers: [IconName, string, number][] = [
   ['hash', 'Desktop', 0], ['group', 'Navigation', 1], ['component', 'Logo', 2],
@@ -35,7 +51,7 @@ const layers: [IconName, string, number][] = [
   ['component', 'Arrows', 2],
 ]
 
-function CanvasHeader({ scene, select, agent }: PanelProps) {
+function CanvasHeader({ scene, select, agent, zoom, setZoom }: PanelProps & { zoom: number; setZoom: (step: number) => void }) {
   const playing = scene === 'Play'
   return (
     <div className="canvas-header">
@@ -47,7 +63,11 @@ function CanvasHeader({ scene, select, agent }: PanelProps) {
         <PresenceMark name={agent === 'Codex' ? 'Claude Code' : 'Codex'} />
         <PresenceMark name={agent} />
       </div>
-      <div className="zoom raised" aria-hidden="true"><Icon name="minus" /> 54% <Icon name="plus" /></div>
+      <div className="zoom raised">
+        <button aria-label={t('Zoom out')} disabled={zoom === 0} onClick={() => setZoom(zoom - 1)}><Icon name="minus" /></button>
+        <button title={t('Reset view')} aria-label={`${zoomSteps[zoom]}% · ${t('Reset view')}`} onClick={() => setZoom(fit)}>{zoomSteps[zoom]}%</button>
+        <button aria-label={t('Zoom in')} disabled={zoom === zoomSteps.length - 1} onClick={() => setZoom(zoom + 1)}><Icon name="plus" /></button>
+      </div>
     </div>
   )
 }
@@ -71,7 +91,7 @@ function Inspector({ scene, select, children }: Pick<PanelProps, 'scene' | 'sele
   )
 }
 
-function Layers({ scene }: { scene: Scene }) {
+function Layers({ scene, text }: { scene: Scene; text: string }) {
   return (
     <div className="layers-panel panel" aria-hidden="true">
       <div className="panel-home"><Icon name="home" /></div>
@@ -95,7 +115,7 @@ function Layers({ scene }: { scene: Scene }) {
             data-selected={label === (scene === 'Design' ? 'Dolomites' : scene === 'Review' ? 'Landscape' : 'Desktop')}
           >
             <Icon name={icon} />
-            {label}
+            {label === defaultTitle ? text : label}
           </div>
         ))}
       </div>
@@ -135,7 +155,9 @@ function Toolbar() {
   )
 }
 
-function Properties({ x, y, font, color, changeFont, changeColor }: {
+function Properties({ x, y, font, color, text, changeText, changeFont, changeColor }: {
+  text: string
+  changeText: (value: string) => void
   x: MotionValue<number>
   y: MotionValue<number>
   font: number
@@ -152,7 +174,7 @@ function Properties({ x, y, font, color, changeFont, changeColor }: {
     <div className="properties" role="group" aria-label={t('Title properties')}>
       <div className="layer-info" aria-hidden="true">
         <span>Desktop <Icon name="next" /> Hero <Icon name="next" /></span>
-        <h4><Icon name="type" /> Dolomites <code>{t('Text')}</code></h4>
+        <h4><Icon name="type" /> <span>{text}</span> <code>{t('Text')}</code></h4>
       </div>
       <div aria-hidden="true">
         <h4>{t('Layout')}
@@ -186,7 +208,11 @@ function Properties({ x, y, font, color, changeFont, changeColor }: {
       </div>
       <div>
         <strong className="panel-heading">{t('Text')}</strong>
-        <span className="control" aria-hidden="true">Dolomites</span>
+        <input className="control cover-text" aria-label={t('Edit title')} value={text} maxLength={18}
+          onFocus={event => event.currentTarget.select()}
+          onChange={event => changeText(event.target.value)}
+          onBlur={() => changeText(text.trim() || defaultTitle)}
+          onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />
         <Picker
           className="control family"
           label={t('Title font')}
@@ -231,10 +257,10 @@ function Discussion({ agent, onApply }: { agent: Agent; onApply: () => void }) {
       <div className="thread">
         <b>1 · Landscape</b>
         <strong>{t('You')}</strong>
-        <p>{t('Can we try the winter photo for the cover?')}</p>
+        <p>{t('Could we try the winter illustration?')}</p>
         <strong><AgentMark name={agent} /> {agent}</strong>
-        <p>{t('I swapped the photo. Slide across to compare.')}</p>
-        <img src="/art/winter.webp" alt={t('Winter cover')} />
+        <p>{t('I changed the cover. Slide across to compare.')}</p>
+        <img src="/art/journal/winter.webp" alt={t('Winter cover')} />
         <button className="mini-primary" onClick={onApply}>{t('Resolve')}</button>
       </div>
     </div>
@@ -249,7 +275,7 @@ function History({ cover, change }: { cover: number; change: (index: number) => 
         <button key={label} aria-pressed={index === cover} onClick={() => change(index)}>
           <Icon name="history" />
           {t(`${label} cover`)}
-          <img src={`/art/${label.toLowerCase()}.webp`} alt="" />
+          <img src={`/art/journal/${label.toLowerCase()}.webp`} alt="" />
         </button>
       ))}
     </div>
@@ -258,15 +284,14 @@ function History({ cover, change }: { cover: number; change: (index: number) => 
 
 function Export({ cover, x, y, title }: { cover: number; x: number; y: number; title: TitleStyle }) {
   const [react, setReact] = useState(true)
-  const src = `${window.location.origin}/art/${covers[cover].toLowerCase()}.webp`
+  const src = `${window.location.origin}/art/journal/${covers[cover].toLowerCase()}.webp`
   const offset = `translate(${x.toFixed(1)}%, ${y.toFixed(1)}%)`
+  const escaped = title.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   const snippet = react
     ? `export function Cover() {
   return (
     <section style={{
       background: 'center / cover url(${src})',
-      display: 'grid',
-      placeItems: 'center',
       aspectRatio: '16 / 10',
       containerType: 'inline-size'
     }}>
@@ -282,12 +307,27 @@ function Export({ cover, x, y, title }: { cover: number; x: number; y: number; t
         font: '${title.font}',
         color: '${title.color}',
         transform: '${offset}'
-      }}>Dolomites</h1>
+      }}>{${JSON.stringify(title.text)}}</h1>
     </section>
   )
 }`
-    : `<section style="background: center / cover url(${src}); aspect-ratio: 16 / 10; container-type: inline-size">
-  <h1 style="display: grid; place-items: center; margin: 0; height: 100%; box-sizing: border-box; padding-bottom: 1.5cqw; letter-spacing: -0.055em; color: ${title.color}; font: ${title.font}; transform: ${offset}">Dolomites</h1>
+    : `<section style="
+  background: center / cover url(${src});
+  aspect-ratio: 16 / 10;
+  container-type: inline-size;
+">
+  <h1 style="
+    display: grid;
+    place-items: center;
+    margin: 0;
+    height: 100%;
+    box-sizing: border-box;
+    padding-bottom: 1.5cqw;
+    letter-spacing: -0.055em;
+    color: ${title.color};
+    font: ${title.font};
+    transform: ${offset};
+  ">${escaped}</h1>
 </section>`
 
   return (
@@ -297,7 +337,7 @@ function Export({ cover, x, y, title }: { cover: number; x: number; y: number; t
         <button aria-pressed={react} onClick={() => setReact(true)}>React</button>
         <button aria-pressed={!react} onClick={() => setReact(false)}>HTML</button>
       </div>
-      <pre tabIndex={0}><code>{snippet}</code></pre>
+      <SourceCode key={String(react)} text={snippet} numbered />
       <CopyButton key={snippet} text={snippet} label={t(react ? 'Copy React' : 'Copy HTML')} />
     </div>
   )
@@ -323,7 +363,7 @@ function Compare({ playing, stop }: { playing: boolean; stop: () => void }) {
 
   return (
     <>
-      <motion.img className="landscape" src="/art/winter.webp" style={{ clipPath: clip }} alt="" />
+      <motion.img className="landscape" src="/art/journal/winter.webp" style={{ clipPath: clip }} alt="" />
       <motion.div aria-hidden="true" className="divider" style={{ x: translate }}>
         <span><Icon name="next" /><Icon name="next" /></span>
       </motion.div>
@@ -345,7 +385,8 @@ function Compare({ playing, stop }: { playing: boolean; stop: () => void }) {
   )
 }
 
-function LandingTitle({ x, y, active, stop, title }: {
+function LandingTitle({ x, y, active, stop, title, changeText }: {
+  changeText: (text: string) => void
   x: MotionValue<number>
   y: MotionValue<number>
   active: boolean
@@ -353,6 +394,7 @@ function LandingTitle({ x, y, active, stop, title }: {
   title: TitleStyle
 }) {
   const reduce = useReducedMotion()
+  const [original, edit] = useState<string>()
   const grab = useRef<{ id: number; dx: number; dy: number; w: number; h: number } | null>(null)
   const left = useTransform(x, (v) => `${v}%`)
   const top = useTransform(y, (v) => `${v}%`)
@@ -374,6 +416,7 @@ function LandingTitle({ x, y, active, stop, title }: {
   function move(event: KeyboardEvent) {
     const step = event.shiftKey ? 5 : 1
     switch (event.key) {
+      case 'F2': edit(title.text); break
       case 'ArrowLeft': x.jump(Math.max(-20, x.get() - step)); break
       case 'ArrowRight': x.jump(Math.min(20, x.get() + step)); break
       case 'ArrowUp': y.jump(Math.max(-22, y.get() - step)); break
@@ -394,11 +437,31 @@ function LandingTitle({ x, y, active, stop, title }: {
         </div>
       )}
       <motion.div className="title-position" style={{ x: left, y: top }}>
-        <button
+        {active && original !== undefined ? (
+          <input autoFocus className="design-title" aria-label={t('Edit title')}
+            value={title.text} maxLength={18} spellCheck={false}
+            style={{ font: title.font, color: title.color }}
+            onFocus={event => event.currentTarget.select()}
+            onChange={event => changeText(event.target.value)}
+            onBlur={() => {
+              changeText(title.text.trim() || defaultTitle)
+              edit(undefined)
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Enter') event.currentTarget.blur()
+              if (event.key === 'Escape') {
+                event.stopPropagation()
+                changeText(original)
+                edit(undefined)
+              }
+            }}
+          />
+        ) : <button
           disabled={!active}
-          aria-label={t('Dolomites title. Drag or use arrow keys to move. Enter to center.')}
+          aria-description={t('Drag or use arrow keys to move. Enter to center. F2 to edit.')}
           className="design-title"
-          style={title}
+          style={{ font: title.font, color: title.color }}
+          onDoubleClick={() => edit(title.text)}
           onKeyDown={move}
           onPointerDown={(event) => {
             if (!event.isPrimary || event.button !== 0 || grab.current) return
@@ -423,14 +486,14 @@ function LandingTitle({ x, y, active, stop, title }: {
           }}
           onLostPointerCapture={finish}
         >
-          Dolomites
+          {title.text}
           {active && (
             <span className="selection" aria-hidden="true">
               <i /><i /><i /><i />
               <span>800 × 252</span>
             </span>
           )}
-        </button>
+        </button>}
       </motion.div>
     </>
   )
@@ -440,8 +503,11 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
   const [layersOpen, setLayersOpen] = useState(true)
   const [cover, setCover] = useState(() => isChristmasWeek() ? covers.indexOf('Winter') : 0)
   const [font, setFont] = useState(0)
-  const [color, setColor] = useState('#e5e5e5')
-  const title = { font: typography[font].font, color }
+  const [color, setColor] = useState('#fff9ec')
+  const [text, setText] = useState(defaultTitle)
+  const [zoom, setZoom] = useState(fit)
+  const face = useMemo(() => titleFont(font, text), [font, text])
+  const title = { font: face, color, text }
   const reduce = useReducedMotion()
   const x = useMotionValue(0)
   const y = useMotionValue(0)
@@ -486,10 +552,10 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
             <Icon name="sidebar" />
           </button>
         </div>
-        {layersOpen && <Layers scene={scene} />}
+        {layersOpen && <Layers scene={scene} text={text} />}
         <div className="canvas">
-          <CanvasHeader scene={scene} select={select} agent={agent} />
-          <div className="artboard">
+          <CanvasHeader scene={scene} select={select} agent={agent} zoom={zoom} setZoom={setZoom} />
+          <div className="artboard" style={{ scale: scene === 'Play' ? 1 : zoomSteps[zoom] / zoomSteps[fit] }}>
             <div className="art-label" aria-hidden="true">Desktop</div>
             <motion.div
               className="cover"
@@ -502,7 +568,7 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
                   key={name}
                   className="landscape"
                   data-visible={index === current}
-                  src={`/art/${name.toLowerCase()}.webp`}
+                  src={`/art/journal/${name.toLowerCase()}.webp`}
                   fetchPriority={index ? 'low' : 'high'}
                   alt={index === current ? t(`${name} in the Italian Dolomites`) : ''}
                 />
@@ -516,9 +582,8 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
                   Alto
                 </span>
                 <span>Destinations</span><span>Journal</span><span>About</span>
-                <span>Plan a trip <Icon name="external" /></span>
               </div>
-              <LandingTitle x={x} y={y} active={designing} title={title} stop={() => select(scene)} />
+              <LandingTitle changeText={setText} x={x} y={y} active={designing} title={title} stop={() => select(scene)} />
               {designing && (
                 <div className="agent-cursor" aria-hidden="true">
                   <span>{agent === 'Claude Code' ? 'Claude' : agent === 'GitHub Copilot' ? 'Copilot' : agent}</span>
@@ -537,7 +602,7 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
           <Toolbar />
         </div>
         <Inspector key={scene} scene={scene} select={select}>
-          {designing && <Properties x={x} y={y} font={font} color={color} changeFont={setFont} changeColor={setColor} />}
+          {designing && <Properties text={text} changeText={setText} x={x} y={y} font={font} color={color} changeFont={setFont} changeColor={setColor} />}
           {comparing && <Discussion agent={agent} onApply={() => { setCover(2); select('Design') }} />}
           {scene === 'History' && <History cover={cover} change={(n) => { select(scene); setCover(n) }} />}
           {scene === 'Export' && <Export cover={cover} x={x.get()} y={y.get()} title={title} />}

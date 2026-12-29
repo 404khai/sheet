@@ -1,20 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { motion, useReducedMotion, useSpring } from 'motion/react'
-import chromeStore from '../../native/apps/sheet/icons/chrome-web-store.svg?inline'
-import { WEB_CAPTURE } from './download'
+import { motion, useReducedMotion } from 'motion/react'
 import { Editor } from './editor'
-import { t } from './i18n'
+import { rich, t } from './i18n'
 import { Icon, type IconName } from './icons'
-import { HomebrewInstall } from './install-command'
 import type { Agent } from './marks'
-import { Sticker } from './sticker'
+import { currentTheme } from './theme'
+import { Product, type Competitor } from './products'
 import { SponsorButton } from './sponsor'
 import './editor.css'
 
 const scenes = [
   {
     id: 'Design', icon: 'cursor',
-    text: 'Drag the title to move it. Each layer is a web element with its own CSS.',
+    text: 'Drag the title to move it. Double-click to edit the text.',
   },
   {
     id: 'Review', icon: 'comment',
@@ -38,50 +36,41 @@ export type Scene = typeof scenes[number]['id']
 
 const duration = 4800
 
-function Hero({ children }: { children: ReactNode }) {
-  const face = useRef<HTMLSpanElement>(null)
-  const reduce = useReducedMotion()
-  const x = useSpring(0, { stiffness: 320, damping: 22 })
-  const y = useSpring(0, { stiffness: 320, damping: 22 })
+type HeroActions = { onCompare: (name: Competitor) => void; onTheme: () => void }
+
+function Hero({ children, onCompare, onTheme }: HeroActions & { children: ReactNode }) {
   return (
-    <div
-      className="hero"
-      onPointerMove={(event) => {
-        if (reduce || !face.current) return
-        const box = face.current.getBoundingClientRect()
-        const dx = event.clientX - box.left - box.width / 2
-        const dy = event.clientY - box.top - box.height / 2
-        const distance = Math.max(90, Math.hypot(dx, dy))
-        x.set(dx / distance * box.width * .065)
-        y.set(dy / distance * box.height * .08)
-      }}
-      onPointerLeave={() => { x.set(0); y.set(0) }}
-    >
+    <div className="hero">
+      <div className="sky" aria-hidden="true" />
+      <button className="sky-toggle" onClick={onTheme}
+        aria-label={t(currentTheme() === 'light' ? 'Make it night' : 'Bring back the sun')}>
+        <svg viewBox="0 0 120 120" aria-hidden="true">
+          <path d="M22 6q0 12 10 12-10 0-10 12 0-12-10-12 10 0 10-12M95 84q0 14 12 14-12 0-12 14 0-14-12-14 12 0 12-14" />
+        </svg>
+      </button>
       <SponsorButton />
       <h1 id="site-heading">
-        <span>{t('Design#hero')}<Sticker name="pointer">
-          <svg className="click-lines" viewBox="0 0 40 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round">
-            <path d="M10 18 2 13M19 11 17 2M30 14 36 7" />
-          </svg>
-        </Sticker>{t(' with your#hero')}</span>{' '}
-        <span>{t('coding agent.#hero')}<Sticker name="chat">
-          <span ref={face} className="eyes">
-            <motion.span className="eyes" style={{ x, y }}>
-              <img src="/art/stickers/eye.webp" alt="" /><img src="/art/stickers/eye.webp" alt="" />
-            </motion.span>
-          </span>
-        </Sticker></span>
+        {rich('Design <em>freely.</em>', { em: (text) => (
+          <em>{text}
+            <svg className="flourish" viewBox="0 0 310 30" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M5 23C70 6 223-2 303 13C255 11 158 16 107 25" />
+            </svg>
+          </em>
+        ) })}
       </h1>
       <p className="intro">
-        {t('Sheet is an open-source canvas for designing interfaces. Ask your agent for a layout, then edit every layer by hand.')}
+        {rich('Sheet is the free, open-source alternative to <figma>Figma</figma> and <paper>Paper</paper>.', {
+          figma: () => <a href="#compare" onClick={() => onCompare('Figma')}><Product name="Figma" /></a>,
+          paper: () => <a href="#compare" onClick={() => onCompare('Paper')}><Product name="Paper" /></a>,
+        })}{' '}
+        <span>{t('Design offline, work with AI agents, and track changes in Git.')}</span>
       </p>
       <div className="actions">{children}</div>
-      <HomebrewInstall />
     </div>
   )
 }
 
-export function Showcase({ download, agent }: { download: ReactNode; agent: Agent }) {
+export function Showcase({ download, agent, ...actions }: HeroActions & { download: ReactNode; agent: Agent }) {
   const [scene, setScene] = useState<Scene>('Design')
   const [playing, setPlaying] = useState(false)
   const [visible, setVisible] = useState(false)
@@ -128,13 +117,12 @@ export function Showcase({ download, agent }: { download: ReactNode; agent: Agen
 
   return (
     <section className="showcase" aria-labelledby="site-heading">
-      <div className="sky" aria-hidden="true" />
-      <Hero>
+      <Hero {...actions}>
         {download}
-        <a className="button secondary" href={WEB_CAPTURE}>
-          <img src={chromeStore} width="22" height="22" alt="" />
-          {t('Install Chrome extension')}
-        </a>
+        <button className="button primary" onClick={watch} aria-controls="demo">
+          <Icon name={playing ? 'stop' : reduce ? 'cursor' : 'play'} />
+          {t(playing ? 'Stop tour' : reduce ? 'Try the demo' : 'Watch demo')}
+        </button>
       </Hero>
       <figure
         id="demo"

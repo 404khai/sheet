@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getRelease, macChips, platforms, RELEASES, REPO, type MacChip, type Platform } from './download'
 import { rich, t } from './i18n'
 import { DownloadIcon, Icon } from './icons'
-import { InstallCommand } from './install-command'
+import { HomebrewInstall, InstallCommand } from './install-command'
 import { PlatformMark } from './marks'
 
 function instructions(platform: Platform, file: string) {
@@ -21,17 +21,20 @@ function instructions(platform: Platform, file: string) {
 
 function MacInstall() {
   return (
-    <div className="mac-install">
-      <p>
-        {t('Sheet isn’t notarized by Apple. If macOS blocks Sheet and you trust this download, run this command in Terminal to remove quarantine.')}
-      </p>
-      <InstallCommand text="sudo xattr -d com.apple.quarantine /Applications/Sheet.app" label={t('Copy quarantine command')} />
-      <p>
-        {rich('Enter your administrator password if prompted. Or choose <a>Open Anyway</a> in System Settings → Privacy & Security.', {
-          a: (text) => <a href="https://support.apple.com/en-us/102445">{text}</a>,
-        })}
-      </p>
-    </div>
+    <details className="mac-help">
+      <summary>{t('If macOS blocks Sheet')}</summary>
+      <div className="mac-install">
+        <p>
+          {t('Sheet isn’t notarized by Apple. If macOS blocks Sheet and you trust this download, run this command in Terminal to remove quarantine.')}
+        </p>
+        <InstallCommand text="sudo xattr -d com.apple.quarantine /Applications/Sheet.app" label={t('Copy quarantine command')} />
+        <p>
+          {rich('Enter your administrator password if prompted. Or choose <a>Open Anyway</a> in System Settings → Privacy & Security.', {
+            a: (text) => <a href="https://support.apple.com/en-us/102445">{text}</a>,
+          })}
+        </p>
+      </div>
+    </details>
   )
 }
 
@@ -99,13 +102,18 @@ export function DownloadDialog({ initial, onClose }: { initial: Platform; onClos
             <DownloadIcon /> {t('Download {0}', file.slice(file.indexOf('.')))}
           </a>
         ) : (
-          <a className="button primary" href={`${RELEASES}/latest`}>{t('Find downloads on GitHub')} <Icon name="external" /></a>
+          <a className="button primary" href={`${RELEASES}/latest`}>{t('Find downloads on GitHub')} <Icon name="arrow" /></a>
         )}
-        {platform === 'macOS' && <MacInstall />}
+        {platform === 'macOS' && (
+          <div className="install-options">
+            {chip === 'arm64' && <HomebrewInstall />}
+            <MacInstall />
+          </div>
+        )}
         <p className="build-note">
           {release?.native === false && `${t('The editor shown here is newer than {0}.', release.version)} `}
           {!release && release !== undefined && `${t('The native preview may be ahead of the latest release.')} `}
-          <a href={`${REPO}#run-from-source`}>{t('Build from source')} <Icon name="external" /></a>
+          <a href={`${REPO}#run-from-source`}>{t('Build from source')} <Icon name="arrow" /></a>
         </p>
       </div>
     </dialog>

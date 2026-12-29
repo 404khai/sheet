@@ -1,44 +1,54 @@
+.collaboration {
+  background: #fdfaf3;
+  padding: clamp(80px, 7.5vw, 122px) 0;
+  overflow: clip;
+}
+.dark .collaboration { background: #141721; }
 .agents {
-  padding-block: clamp(92px, 8vw, 124px);
-  background: var(--tint);
-  border-block: 1px solid var(--line);
-}
-
-.agent-setup {
-  width: min(1100px, 100% - 2 * var(--gutter));
+  text-align: center;
   margin: auto;
-  display: grid;
-  grid-template-columns: 40% minmax(0, 1fr);
-  align-items: center;
-  gap: 5%;
+  width: min(1120px, 100% - var(--gutter) * 2);
 }
-
-.agent-setup h2 { font-size: clamp(2.05rem, 4.05vw, 3.15rem); }
-.agents .description { margin-top: 16px; max-width: 22em; }
+.agent-heading {
+  position: relative;
+  margin: auto;
+  width: fit-content;
+  max-width: 76%;
+  font-size: clamp(2.5rem, 5vw, 4.7rem);
+}
+.agent-heading .sticker { position: absolute; margin: 0; }
+.agent-heading .sticker-pointer { right: calc(100% + .35em); bottom: -.14em; }
+.agent-heading .sticker-chat { left: calc(100% + .3em); top: -.24em; rotate: 10deg; }
+.agents .description {
+  margin: 22px auto 0;
+  max-width: 32em;
+  text-wrap: balance;
+}
 
 .clients {
-  --tile-size: clamp(28px, 3.5vw, 44px);
+  --tile-size: clamp(48px, 5.2vw, 66px);
   display: flex;
-  justify-content: space-between;
-  margin: 24px -4px -4px;
-  max-width: 444px;
+  justify-content: center;
+  margin: clamp(35px, 4vw, 56px) auto 28px;
+  max-width: 730px;
+  gap: clamp(2px, 1.1vw, 16px);
 }
 .clients button {
   position: relative;
   display: grid;
   place-items: center;
   flex: 1;
-  height: 48px;
-  border-radius: var(--radius-sm);
+  min-height: calc(var(--tile-size) + 10px);
+  border-radius: var(--radius-lg);
 }
 .clients button::after {
   content: '';
   position: absolute;
-  bottom: -5px;
-  width: 4px;
-  height: 4px;
-  border-radius: var(--radius-sm);
-  background: var(--secondary);
+  bottom: -3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--blue);
   opacity: 0;
   transform: scale(.7);
   transition: opacity 140ms ease, transform 180ms var(--ease-out);
@@ -47,7 +57,7 @@
 .clients button::before {
   content: attr(data-client);
   position: absolute;
-  inset: auto auto calc(100% + 6px) 50%;
+  inset: auto auto calc(100% + 10px) 50%;
   padding: 5px 9px;
   border-radius: var(--radius-sm);
   color: var(--button-ink);
@@ -60,112 +70,110 @@
   transform: translate(-50%, 3px) scale(.98);
   transition: opacity 120ms ease, transform 150ms var(--ease-out);
 }
+.clients button:focus-visible::before { opacity: 1; }
 .connection {
-  padding: 12px;
-  border-radius: var(--radius-lg);
+  padding: 17px 20px;
+  margin-inline: auto;
+  width: min(100%, 720px);
+  text-align: left;
+  border-radius: 21px;
   background: var(--paper);
-  box-shadow: 0 0 0 1px var(--line), 0 2px 4px #00000005, 0 12px 36px -18px #0002;
+  box-shadow: inset 0 0 0 1px var(--line), 0 2px 6px #00000005, 0 16px 38px -21px #3a241c22;
 }
-.connection-bar {
+.connection-bar, .command-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 12px;
 }
 .agent-picker {
-  --tile-size: 31px;
-  min-height: 40px;
+  --tile-size: 32px;
+  min-height: 42px;
   gap: 9px;
-  padding-inline: 7px 11px;
-  border-radius: var(--radius-sm);
-  font-size: .96875rem;
+  padding-inline: 9px 11px;
+  border-radius: 11px;
+  font-size: .98rem;
   font-weight: 500;
 }
-.agent-picker .glyph {
-  width: 13px;
-  height: 13px;
+.agent-picker .glyph { width: 13px; height: 13px; }
+.setup-method { padding: 4px; background: var(--tint); border-radius: 13px; }
+.setup-method button {
+  min-height: 34px;
+  padding-inline: 15px;
+  border-radius: 10px;
+  color: var(--secondary);
+  font-size: .89rem;
+  transition: color 140ms, background-color 140ms;
+}
+.setup-method button[aria-pressed=true] {
+  box-shadow: 0 1px 5px #0001, 0 0 0 1px var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 500;
 }
 .connection .copy-button {
-  border-radius: var(--radius-sm);
+  border-radius: 11px;
   min-height: 40px;
-  min-width: 145px;
+  min-width: 137px;
 }
-.connection-body {
-  display: grid;
-  align-items: center;
-  border-radius: var(--radius-sm);
-  background: var(--charcoal);
-  color: var(--on-dark);
-  min-height: 110px;
-  padding: 20px;
+.connection-body, .connection-help {
+  margin-top: 16px;
+  font-size: 1rem;
   line-height: 1.6;
+  color: var(--secondary);
 }
-.dark .connection-body { box-shadow: inset 0 0 0 1px var(--line); }
-.connection-body pre {
-  min-width: 0;
-  font-size: .90625rem;
-  letter-spacing: -.02em;
+.connection-help { padding: 2px 4px 0; text-wrap: pretty; }
+.connection-help strong { color: var(--ink); }
+.connection-help .text-link { font-size: .93rem; margin-bottom: -6px; }
+.connection > a { margin-top: 14px; }
+.connection-body .command-line {
+  padding: 16px;
+  border-radius: 11px;
+  background: var(--tint);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: .85rem;
+  letter-spacing: -.025em;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: all;
 }
-.connection-tip {
-  margin: 14px 8px 6px;
-  color: var(--secondary);
-  font-size: .9375rem;
-  text-wrap: pretty;
-}
-.connection-tip span { display: block; }
+.command-actions { margin-top: 12px; }
+.connection-tip { flex: 1; min-width: 195px; font-size: .905rem; text-wrap: pretty; }
 
 @media (hover: hover) and (pointer: fine) {
   .clients button:hover::before {
     opacity: 1;
-    transform: translate(-50%) scale(1);
-    transition-delay: 280ms;
+    transform: translateX(-50%);
+    transition-delay: 150ms;
   }
 }
-.clients button:focus-visible::before { opacity: 1; }
-
 @media (prefers-reduced-motion: no-preference) {
-  .agent-picker .app-tile, .connection-body > *, .connection-tip span {
-    animation: setup-in 180ms var(--ease-out);
+  .agent-picker .app-tile, .connection-body, .connection-help, .connection-body .command-line {
+    animation: appear 210ms var(--ease-out);
   }
+  .clients button:is(:hover, :focus-visible) .app-tile { transform: translateY(-7px) scale(1.13) rotate(-4deg); }
+  .clients button:has(+ :hover) .app-tile, .clients button:hover + button .app-tile { transform: translateY(-3px) scale(1.05); }
 }
-@keyframes setup-in {
-  from { opacity: 0; transform: translateY(3px); }
-}
-
-@media (max-width: 1000px) {
-  .connection-body { padding: 16px; min-height: 106px; }
-  .connection-body pre { font-size: .8125rem; }
-  .connection-tip { font-size: .875rem; }
-}
-
-@media (max-width: 840px) {
-  .agents { padding-block: 68px; }
-  .agent-setup {
-    grid-template-columns: 100%;
-    gap: 30px;
-    width: min(575px, 100% - 42px);
-  }
-  .agent-setup h2 { font-size: min(10.05vw, 2.5rem); }
-  .agents .description { max-width: 26em; }
-  .clients { --tile-size: min(9vw, 48px); margin-top: 16px; }
+@media (max-width: 780px) {
+  .agents { width: min(575px, 100% - 42px); }
+  .clients { --tile-size: min(8.7vw, 52px); gap: .6vw; }
+  .agent-heading .section-title { font-size: min(10vw, 2.85rem); }
+  .agent-heading .sticker-pointer { right: calc(100% + 4px); }
+  .agent-heading .sticker-chat { left: calc(100% + 5px); top: 2px; }
+  .agents .description { font-size: 1rem; margin-top: 18px; }
   .clients button:first-child::before { left: 0; translate: 30% 0; }
   .clients button:last-child::before { left: auto; right: 0; translate: 50% 0; }
-  .connection-body { min-height: 100px; font-size: .875rem; }
+  .connection { padding: 14px; }
+  .connection-body .command-line { padding: 13px; font-size: .81rem; }
 }
-@media (max-width: 480px) {
-  .connection { padding: 9px; }
-  .connection-bar { margin-bottom: 10px; }
-  .agent-picker { --tile-size: 28px; padding-inline: 7px; gap: 6px; font-size: .875rem; min-height: 44px; }
-  .connection .copy-button { min-width: 132px; font-size: .8125rem; padding-inline: 8px; min-height: 44px; }
-  .connection-tip { margin: 12px 6px 6px; min-height: 3em; }
-}
-@media (max-width: 360px) {
-  .agent-picker { --tile-size: 24px; font-size: .8125rem; gap: 4px; padding-inline: 5px; }
-  .connection .copy-button { padding-inline: 6px; min-width: 116px; gap: 5px; }
-  .connection-body { padding: 12px; min-height: 116px; }
+@media (max-width: 495px) {
+  .agent-picker { font-size: .9rem; }
+  .clients { margin: 26px auto 20px; }
+  .connection-bar { flex-direction: column; align-items: stretch; gap: 12px; }
+  .setup-method { display: flex; }
+  .setup-method button { flex: 1; }
+  .command-actions { gap: 14px; }
+  .command-actions .copy-button { width: 100%; }
+  .connection-help { font-size: .945rem; }
 }

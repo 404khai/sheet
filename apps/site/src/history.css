@@ -1,0 +1,210 @@
+.git-history {
+  display: grid;
+  width: min(1110px, 100% - var(--gutter) * 2);
+  margin: clamp(95px, 9.5vw, 154px) auto;
+  grid-template-columns: minmax(0, 1fr) 42%;
+  gap: 7%;
+  align-items: center;
+}
+.git-copy { grid-area: 1 / 2; }
+.git-copy .description { margin-top: 20px; }
+.text-link {
+  display: inline-flex;
+  gap: 8px;
+  min-height: 44px;
+  align-items: center;
+  font-weight: 500;
+  color: var(--hero-ink);
+}
+.text-link .glyph { transition: transform 230ms var(--ease-out); }
+.text-link:hover .glyph { transform: translateX(4px); }
+.git-copy .text-link { margin-top: 7px; }
+.commits { margin-top: 24px; }
+.commit-head, .commits button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: .957rem;
+  padding: 11px 12px;
+}
+.commit-head { padding-left: 9px; font-size: .88rem; font-weight: 500; }
+.commit-head .glyph { font-size: 19px; }
+.commit-head span:last-child, .commits button code { margin-left: auto; font-size: .84rem; color: var(--secondary); }
+.commits button {
+  position: relative;
+  width: 100%;
+  text-align: left;
+  min-height: 50px;
+  color: var(--secondary);
+  border-radius: 12px;
+  transition: background-color 200ms, color 180ms;
+}
+.commits button code { font-size: .78rem; }
+.commits button:is(:hover, [aria-pressed=true]) { background-color: var(--well); color: var(--ink); }
+.commits button[aria-pressed=true] { background-color: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--blue); }
+.commits button[aria-pressed=true] code { color: inherit; }
+.commit-mark {
+  width: 13px;
+  flex: none;
+  border: 2px solid currentColor;
+  height: 13px;
+  border-radius: 50%;
+  position: relative;
+  margin-right: 5px;
+  color: var(--secondary);
+}
+.commits button[aria-pressed=true] .commit-mark { color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 2px var(--paper); }
+.commits button::before, .commits button::after {
+  content: '';
+  position: absolute;
+  left: 17.5px;
+  height: calc(50% - 6.5px);
+  border-left: 2px solid var(--outline);
+}
+.commits button::before { top: 0; }
+.commits button::after { bottom: 0; }
+.commits button:first-of-type::before, .commits button:last-of-type::after { display: none; }
+
+.git-visual {
+  position: relative;
+  container-type: inline-size;
+  display: grid;
+  min-height: 100%;
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: 1.16;
+  align-items: center;
+  justify-items: center;
+  border-radius: 28px;
+  color: #524933;
+  background: radial-gradient(circle, #89560933 .9px, transparent 1px) center/18px 18px, #fff4d8;
+}
+.dark .git-visual { background: radial-gradient(circle, #fff2 .9px, transparent 1px) center/18px 18px, #352c26; color: #fae3c9; }
+.git-file {
+  position: absolute;
+  top: 7%;
+  display: flex;
+  align-items: center;
+  font: 400 clamp(.69rem, 2.45cqw, .8125rem)/1.4 var(--mono);
+  gap: .55em;
+  letter-spacing: -.03em;
+}
+.git-file .glyph { font-size: 1.25em; }
+.ticket-tilt {
+  position: relative;
+  width: 82%;
+  aspect-ratio: 2;
+  rotate: -7deg;
+  filter: drop-shadow(0 2px 3px #58340518) drop-shadow(0 3cqw 2cqw #6b380e2b);
+  transition: rotate 370ms var(--ease-out);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ticket-tilt { animation: flip-ticket 310ms var(--ease-out); }
+  @keyframes flip-ticket { from { opacity: .2; transform: translateY(3%) scale(.96); } }
+}
+.git-visual[data-split=true] .ticket-tilt { rotate: 0deg; }
+.ticket-version, .boarding-pass { position: absolute; inset: 0; }
+.boarding-pass {
+  --ticket: #ff642f;
+  display: grid;
+  grid-template-columns: 76% 24%;
+  background: var(--ticket);
+  color: #211a11;
+  font: 600 3.1cqw/1 Geist, sans-serif;
+  letter-spacing: -.07em;
+  mask: radial-gradient(circle 1.7cqw at 76% 0, transparent 95%, #000) top/100% 51% no-repeat,
+    radial-gradient(circle 1.7cqw at 76% 100%, transparent 95%, #000) bottom/100% 51% no-repeat;
+  border-radius: 2cqw;
+}
+.boarding-pass::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: url('/art/murmur-paper.webp') center/cover;
+  mix-blend-mode: multiply;
+  opacity: .6;
+  pointer-events: none;
+}
+.boarding-pass[data-version="1"] { --ticket: #3158ee; color: #fff9e4; }
+.boarding-pass[data-version="2"] { --ticket: #fff; color: #363b46; }
+.ticket-main { padding: 3.7cqw 4cqw 4.1cqw; }
+.airline, .airports, .flight-data { display: flex; align-items: center; justify-content: space-between; }
+.airline > span:first-child { display: flex; gap: .3em; align-items: center; }
+.airline svg { width: 4.6cqw; }
+.airline > span:last-child, .flight-data, .ticket-stub small {
+  font: 500 1.52cqw/1.26 var(--mono);
+  letter-spacing: .025em;
+}
+.airports { margin: 3.1cqw 0 3.7cqw; font-size: 11.7cqw; line-height: 1.03; }
+.airports svg { width: 12.5cqw; margin-bottom: 2cqw; }
+.airports small { display: block; font-size: 2.1cqw; letter-spacing: -.035em; font-weight: 500; margin: .5cqw 0 0 .45cqw; }
+.airports div:last-child { text-align: right; }
+.flight-data { padding-top: 2.7cqw; border-top: 1px solid currentColor; }
+.flight-data b { display: block; font: 610 2.4cqw/1.4 Geist, sans-serif; letter-spacing: -.035em; }
+.ticket-stub {
+  background: #fff8df;
+  border-left: .35cqw dashed #29231677;
+  color: #101015;
+  padding: 3.7cqw 3cqw;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.3cqw;
+}
+.ticket-sun { width: 100%; }
+.ticket-sun svg { width: 100%; }
+.boarding-pass:not([data-version="0"]) .ticket-sun, .boarding-pass[data-version="2"] .airline svg { display: none; }
+.boarding-pass:not([data-version="0"]) .ticket-stub { color: inherit; background: none; border-color: currentColor; }
+.barcode {
+  flex: 1;
+  width: 84%;
+  background: repeating-linear-gradient(0deg, currentColor 0 .2cqw, transparent .2cqw .47cqw,
+    currentColor .47cqw .9cqw, transparent .9cqw 1.35cqw, currentColor 1.35cqw 1.51cqw, transparent 1.51cqw 1.8cqw,
+    currentColor 1.8cqw 2.57cqw, transparent 2.57cqw 3cqw);
+}
+.ticket-tilt input, .split-line {
+  position: absolute;
+  inset: -14% 0;
+  height: 128%;
+  margin: 0;
+  touch-action: pan-y;
+}
+.ticket-tilt input { width: 100%; opacity: 0; cursor: ew-resize; }
+.split-line { width: 2px; background: #131313; display: flex; align-items: center; justify-content: center; }
+.split-line > span {
+  display: flex;
+  flex: none;
+  background: black;
+  color: white;
+  padding: 11px 6px;
+  border-radius: 12px;
+}
+.split-line .glyph:first-child { transform: rotate(180deg); }
+.ticket-tilt:has(input:focus-visible) .split-line > span { outline: 3px solid var(--accent); outline-offset: 3px; }
+.diff-controls { display: flex; align-items: center; gap: 2cqw; position: absolute; bottom: 7%; }
+.diff-controls code { font-size: clamp(.62rem, 2.35cqw, .8rem); }
+.diff-controls button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 15px;
+  font-size: .9rem;
+  font-weight: 500;
+  border-radius: 12px;
+  transition: transform 200ms;
+}
+.diff-controls button:active { transform: scale(.96); }
+@media (max-width: 930px) {
+  .git-history { gap: 4%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .git-visual { aspect-ratio: auto; }
+  .commits button code { display: none; }
+}
+@media (max-width: 780px) {
+  .git-history { margin-block: 84px; width: min(575px, 100% - 42px); grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .git-copy { grid-area: auto; display: contents; }
+  .git-visual { grid-row: 4; min-height: 325px; aspect-ratio: 1.15; margin: 16px 0 0; width: 100%; border-radius: 22px; }
+  .commits { grid-row: 5; margin-top: 18px; }
+  .commits button { font-size: .91rem; }
+  .diff-controls button { font-size: .82rem; padding: 0 11px; }
+}

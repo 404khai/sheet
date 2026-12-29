@@ -26,9 +26,9 @@ function readStored(): Language {
 /** Puts the language on the document, which fonts, line breaks and screen readers go by. */
 export function applyLanguage() {
   document.documentElement.lang = language
-  document.title = t('Sheet | Open-source UI design with your coding agent')
+  document.title = t('Sheet | The open-source alternative to Figma and Paper')
   document.querySelector('meta[name="description"]')?.setAttribute('content',
-    t('Work with Claude Code, Codex, or Grok Build on the same canvas. Edit any layer, review drafts, and export React or HTML. Free for macOS, Windows, and Linux.'))
+    t('Design interfaces offline on macOS, Windows, and Linux. Import Figma and Paper designs, edit with AI agents, and track changes in Git. Free, with no account required.'))
 }
 
 export function chooseLanguage(name: LanguageName) {

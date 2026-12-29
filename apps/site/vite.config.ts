@@ -16,7 +16,18 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
         transformIndexHtml: () => [{ tag: 'meta', attrs: { name: 'robots', content: 'noindex, nofollow' } }],
       },
     ],
-    build: { outDir: mode === 'sponsors' ? '.wrangler/sponsor-preview' : 'dist' },
+    build: {
+      outDir: mode === 'sponsors' ? '.wrangler/sponsor-preview' : 'dist',
+      // Cache the shared UI runtime independently of copy and contributor updates.
+      // Three.js and Paper Shaders stay in their own on-demand chunks.
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [{ name: 'ui', test: /node_modules\/(react|react-dom|scheduler|framer-motion|motion[^/]*)\// }],
+          },
+        },
+      },
+    },
     define: { __CONTRIBUTORS__: JSON.stringify(snapshot?.people ?? []) },
     server: { host: '127.0.0.1', port: 1422, strictPort: true },
   }

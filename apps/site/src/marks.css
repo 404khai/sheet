@@ -36,7 +36,7 @@
   object-fit: contain;
   filter: drop-shadow(0 .5px .35px #0001);
 }
-.app-tile:is([data-app="Claude Code"], [data-app="Codex"], [data-app="Grok Build"], [data-app="Prime Agent"], [data-app="GitHub Copilot"], [data-app="VS Code"], [data-app="React"]) .tile-face > * {
+.app-tile:is([data-app="Claude Code"], [data-app="Codex"], [data-app="Grok Build"], [data-app="Prime Agent"], [data-app="GitHub Copilot"], [data-app="VS Code"]) .tile-face > * {
   filter: brightness(0) invert(1) drop-shadow(0 .5px .45px #0002);
 }
 .app-tile[data-app="Claude Code"] { --enamel: #e56439; }
@@ -44,16 +44,8 @@
 .app-tile:is([data-app="Grok Build"], [data-app="Prime Agent"]) { --enamel: #18191a; }
 .app-tile[data-app="GitHub Copilot"] { --enamel: #7441cc; }
 .app-tile[data-app="VS Code"] { --enamel: #087fce; }
-.app-tile[data-app="Figma"] { --enamel: #212125; }
-.app-tile[data-app="HTML"] { --enamel: #ef541f; }
-.app-tile[data-app="React"] { --enamel: #0086a8; }
 .app-tile[data-app="Antigravity"] img { height: 72%; }
-.app-tile[data-app="Figma"] img { height: 80%; }
-.app-tile[data-app="Website"] svg { height: 81%; }
 @media (prefers-reduced-motion: no-preference) {
-  :is(.clients, .source-options) .app-tile { transition: transform 220ms var(--ease-out); }
-  :is(.clients, .source-options) button:active .app-tile { transform: scale(.96) translateY(1px); }
-}
-@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
-  :is(.clients, .source-options) button:hover:not(:active) .app-tile { transform: translateY(-3px) scale(1.055); }
+  .clients .app-tile { transition: transform 220ms var(--ease-out); }
+  .clients button:active .app-tile { transform: scale(.96) translateY(1px); }
 }

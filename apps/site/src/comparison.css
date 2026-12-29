@@ -1,0 +1,112 @@
+.comparison {
+  --highlight: #eff8cf;
+  margin: clamp(95px, 9.5vw, 154px) auto;
+  width: min(1010px, 100% - var(--gutter) * 2);
+}
+.dark .comparison { --highlight: #25311f; }
+.compare-heading {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: clamp(24px, 3vw, 50px);
+  margin-bottom: 56px;
+}
+.compare-heading .description {
+  margin-top: 16px;
+  max-width: 32em;
+}
+.compare-heading .sticker {
+  width: clamp(115px, 13vw, 180px);
+  aspect-ratio: 1;
+  flex: none;
+  rotate: -6deg;
+}
+.dark .compare-heading .sticker-art { filter: drop-shadow(0 1px 0 #fff8) drop-shadow(1px -1px 0 #fff8); }
+.compare-picker { display: none; }
+.comparison table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: center;
+  font-size: clamp(.94rem, 1.28vw, 1.0625rem);
+  line-height: 1.45;
+}
+.comparison :is(td, th) { padding: 20px 10px; }
+.comparison tr > :first-child { text-align: left; width: 22%; padding-left: 0; }
+.comparison tr > :nth-child(2) { background: var(--highlight); color: var(--hero-ink); font-weight: 500; }
+.comparison thead th { font-size: clamp(1.25rem, 1.8vw, 1.45rem); }
+.comparison thead th:nth-child(2) { border-radius: 22px 22px 0 0; }
+.comparison thead th img { height: 1.16em; vertical-align: -.2em; margin-right: .42em; }
+.comparison thead th:nth-child(2) img { height: 1.55em; vertical-align: -.35em; }
+.comparison tbody td { color: var(--secondary); }
+.comparison tbody :is(td, th) { border-top: 1px solid var(--line); transition: background-color 200ms ease; }
+.comparison tbody tr:last-child td:nth-child(2) { border-radius: 0 0 22px 22px; }
+.compare-notes {
+  margin-top: 26px;
+  font-size: .865rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 20px;
+  color: var(--secondary);
+}
+.compare-notes summary {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  color: var(--ink);
+  font-weight: 500;
+  cursor: pointer;
+  width: fit-content;
+  margin-left: auto;
+}
+.compare-notes summary::-webkit-details-marker { display: none; }
+.compare-notes details p { margin-top: 12px; }
+.compare-notes [open] summary .glyph { transform: rotate(180deg); }
+.compare-notes details > div { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-block: 10px; }
+.compare-notes a { text-decoration: underline; text-underline-offset: 3px; }
+.compare-notes b { color: var(--ink); min-width: 4em; }
+@media (hover: hover) {
+  .comparison tbody tr:hover > * { background: var(--tint); }
+  .comparison tbody tr:hover td:nth-child(2) { background: color-mix(in srgb, var(--highlight), #aed650 20%); }
+  .compare-heading .sticker:hover .sticker-art { transform: scale(1.08) rotate(9deg); }
+  .compare-notes a:hover { color: var(--ink); }
+}
+@media (max-width: 780px) {
+  .comparison { width: min(610px, 100% - 36px); margin-block: 86px; }
+  .compare-heading { align-items: start; gap: 9px; margin-bottom: 25px; }
+  .compare-heading .sticker { width: 19vw; max-width: 104px; }
+  .compare-heading .description { margin-top: 12px; font-size: 1rem; }
+  .comparison table[data-compare=Figma] tr > :nth-child(4),
+  .comparison table[data-compare=Paper] tr > :nth-child(3) { display: none; }
+  .compare-picker {
+    display: flex;
+    justify-content: center;
+    width: fit-content;
+    padding: 4px;
+    background: var(--tint);
+    margin: 0 auto 20px;
+    border-radius: 14px;
+  }
+  .compare-picker button { min-height: 42px; padding: 0 16px; border-radius: 11px; }
+  .compare-picker button[aria-pressed=true] {
+    background: var(--paper);
+    box-shadow: 0 2px 6px #0001, 0 0 0 1px var(--line);
+  }
+  .comparison table { font-size: .875rem; }
+  .comparison :is(td, th) { padding: 16px 6px; overflow-wrap: anywhere; }
+  .comparison tr > :first-child { width: 28%; }
+  .comparison thead th { font-size: 1.0625rem; }
+  .compare-notes { display: grid; gap: 5px; }
+  .compare-notes summary { min-height: 42px; margin-left: 0; }
+}
+@media (max-width: 490px) {
+  .compare-heading { display: grid; grid-template-columns: 1fr 74px; gap: 0 10px; align-items: center; }
+  .compare-heading > div { display: contents; }
+  .compare-heading .sticker { grid-column: 2; grid-row: 1; width: 74px; }
+  .compare-heading .description { grid-column: 1/-1; }
+  .comparison table { font-size: .808rem; }
+  .comparison thead th { font-size: .98rem; }
+}
+.comparison th a:hover .product-name { text-decoration: underline; text-underline-offset: 5px; }

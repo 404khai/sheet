@@ -1,19 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
 import { Agents } from './agents'
 import { Christmas } from './christmas'
-import { detectPlatform, REPO } from './download'
+import { detectPlatform, REPO, WEB_CAPTURE, WEB_EDITOR } from './download'
+import { Comparison } from './comparison'
 import { Credits } from './credits'
 import { DownloadDialog } from './download-dialog'
 import { Handoff } from './handoff'
-import { ImportDesign, Review } from './workflow'
+import { GitHistory } from './history'
+import { ImportDesign, Review, type ImportSource } from './workflow'
 import { Questions } from './faq'
 import { chooseLanguage, languages, t, useLanguage, type LanguageName } from './i18n'
 import { Icon, DownloadIcon } from './icons'
-import { HomebrewInstall } from './install-command'
 import { GitHubMark, PlatformMark, type Agent } from './marks'
 import { Picker } from './picker'
+import type { Competitor } from './products'
 import { Prototype } from './prototype'
+import { SceneDemo } from './scene'
 import { Showcase } from './showcase'
+import { Toolkit } from './toolkit'
 import { PaperPlane } from './sticker'
 import { chooseTheme, currentTheme, followSystem } from './theme'
 
@@ -25,25 +29,6 @@ function Brand() {
       <img src="/sheet.png?v=kit" width="36" height="36" alt="" />
       Sheet
     </a>
-  )
-}
-
-function ThemeToggle() {
-  const [theme, setTheme] = useState(currentTheme)
-  useEffect(() => followSystem(setTheme), [])
-  const next = theme === 'light' ? 'dark' : 'light'
-  return (
-    <button
-      className="icon-button theme"
-      aria-label={t(`Switch to ${next} theme`)}
-      onClick={() => {
-        chooseTheme(next)
-        setTheme(next)
-      }}
-    >
-      <Icon name="moon" />
-      <Icon name="sun" />
-    </button>
   )
 }
 
@@ -103,7 +88,11 @@ function GitHub() {
 
 const links = [
   ['demo', 'cursor', 'Interactive editor'],
+  ['compare', 'split', 'Compare'],
   ['import', 'layers', 'Import designs'],
+  ['git', 'branch', 'Git history'],
+  ['three', 'atom', '3D scenes'],
+  ['tools', 'shapes', 'Design tools'],
   ['agents', 'agent', 'Connect an agent'],
   ['review', 'comment', 'Review edits'],
   ['play', 'play', 'Play a prototype'],
@@ -111,7 +100,7 @@ const links = [
   ['faq', 'book', 'FAQ'],
 ] as const
 
-function Header({ onDownload }: { onDownload: () => void }) {
+function Header({ onDownload, onTheme }: { onDownload: () => void; onTheme: () => void }) {
   const mast = useRef<HTMLElement>(null)
   const menu = useRef<HTMLDetailsElement>(null)
   useEffect(() => {
@@ -161,18 +150,29 @@ function Header({ onDownload }: { onDownload: () => void }) {
                 <Icon name={icon} />{t(title)}
               </a>
             ))}
+            <a href={WEB_EDITOR}><Icon name="link" />{t('Web editor')}</a>
+            <a href={WEB_CAPTURE}><Icon name="globe" />{t('Install Chrome extension')}</a>
+            <a className="menu-docs" href={`${REPO}/tree/main/docs`}><Icon name="book" />{t('Docs')}</a>
           </div>
         </details>
+        <a href="#compare">{t('Compare')}</a>
         <a href="#agents">{t('Agents')}</a>
         <a href="#faq">{t('FAQ')}</a>
+        <a href={`${REPO}/tree/main/docs`}>{t('Docs')}</a>
+      </nav>
+      <div className="mast-actions">
         <GitHub />
         <Christmas />
         <LanguagePicker />
-        <ThemeToggle />
+        <button className="icon-button theme" onClick={onTheme}
+          aria-label={t(currentTheme() === 'light' ? 'Switch to dark theme' : 'Switch to light theme')}>
+          <Icon name="moon" />
+          <Icon name="sun" />
+        </button>
         <button className="small-download" aria-haspopup="dialog" onClick={onDownload}>
           {t('Download')} <DownloadIcon />
         </button>
-      </nav>
+      </div>
     </header>
   )
 }
@@ -195,7 +195,6 @@ function Closing({ onDownload }: { onDownload: () => void }) {
       <h2>{t('Start with a blank Sheet.')}</h2>
       <p className="intro">{t('Free and open source. No account needed.')}</p>
       <DownloadButton onClick={onDownload} />
-      <HomebrewInstall />
       <div id="platforms">
         <button onClick={onDownload} aria-haspopup="dialog">{t('macOS, Windows & Linux')} <Icon name="next" /></button>
       </div>
@@ -207,6 +206,22 @@ export function App() {
   useLanguage()
   const [downloading, setDownloading] = useState(false)
   const [agent, setAgent] = useState<Agent>('Claude Code')
+  const [source, setSource] = useState<ImportSource>('Figma')
+  const [other, setOther] = useState<Competitor>('Figma')
+  const [theme, setTheme] = useState(currentTheme)
+  useEffect(() => followSystem(setTheme), [])
+
+  function switchTheme() {
+    const next = theme === 'light' ? 'dark' : 'light'
+    chooseTheme(next)
+    setTheme(next)
+  }
+
+  function compare(name: Competitor) {
+    setOther(name)
+    setSource(name)
+  }
+
   const open = () => setDownloading(true)
 
   useEffect(() => {
@@ -225,13 +240,19 @@ export function App() {
   return (
     <>
       <a href="#main" className="skip">{t('Skip to content')}</a>
-      <Header onDownload={open} />
+      <Header onDownload={open} onTheme={switchTheme} />
       <main id="main">
-        <Showcase download={<DownloadButton onClick={open} />} agent={agent} />
+        <Showcase download={<DownloadButton onClick={open} />} agent={agent} onCompare={compare} onTheme={switchTheme} />
+        <Comparison other={other} select={compare} />
         <div id="features">
-          <ImportDesign />
-          <Agents active={agent} select={setAgent} />
-          <Review agent={agent} />
+          <ImportDesign source={source} select={setSource} />
+          <GitHistory />
+          <SceneDemo />
+          <Toolkit />
+          <div className="collaboration">
+            <Agents active={agent} select={setAgent} />
+            <Review agent={agent} />
+          </div>
           <Prototype />
           <Handoff />
         </div>

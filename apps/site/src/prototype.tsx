@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import { motion, useReducedMotion, useSpring } from 'motion/react'
-import { t } from './i18n'
+import { rich, t } from './i18n'
+import { REPO } from './download'
 import { Icon } from './icons'
 import './prototype.css'
 
@@ -46,8 +47,53 @@ function Connection({ selection }: { selection: number }) {
   )
 }
 
+function WorkflowNotes() {
+  const guide = `${REPO}/blob/main/docs/workflows.md`
+  return (
+    <div className="workflow-notes">
+      <a href={`${guide}#component-libraries`}>
+        <svg viewBox="0 0 64 58" aria-hidden="true">
+          <g transform="rotate(-8 32 29)" fill="#b397fb">
+            <path d="M31 55 17 42 31 30 45 42Z" />
+            <path d="M3 28 17 16 30 28 17 41ZM33 28 47 16 60 28 47 41Z" />
+            <path className="diamond" fill="#ffcc5d" d="M17 14 31 2 45 14 31 26Z" />
+          </g>
+        </svg>
+        <h3>{t('Components and variables')}</h3>
+        <p>{t('Reuse a shadcn/ui component or your own JSX. Switch the palette above to change both screens at once.')}</p>
+      </a>
+      <a href={`${guide}#motion-inspector`}>
+        <svg viewBox="0 0 64 58" fill="none" aria-hidden="true">
+          <path d="M6 45C23 43 23 14 56 15" />
+          <path d="M5 45 25 43M56 15 38 7" strokeWidth="1.5" />
+          <path d="M3 41h7v7H3zM52 11h7v7h-7z" fill="#ffcb5c" />
+          <circle cx="25" cy="43" r="3" fill="#fffdf5" />
+          <circle cx="38" cy="7" r="3" fill="#fffdf5" />
+          <circle className="timing-ball" cx="0" cy="0" r="8" fill="#ff704d" />
+        </svg>
+        <h3>{t('Motion and states')}</h3>
+        <p>{t('Set hover states, adjust easing, or save a CSS keyframe animation to use again.')}</p>
+      </a>
+      <a href={`${guide}#open-sheet-in-a-browser`}>
+        <svg viewBox="0 0 64 58" aria-hidden="true">
+          <g className="web-window" transform="rotate(6 32 29)">
+            <rect x="4" y="7" width="56" height="43" rx="7" fill="#89caff" />
+            <path d="M4 19h56M11 13h1m5 0h1m5 0h1" />
+            <path d="m19 39 8-7 6 3 8-7 6 10" fill="none" />
+            <circle cx="24" cy="27" r="3" fill="#ffdf53" />
+          </g>
+        </svg>
+        <h3>{t('Browser editing and sharing')}</h3>
+        <p>{t('Pair a trusted browser with a one-time code, or send a live, view-only link to a single design.')}</p>
+      </a>
+    </div>
+  )
+}
+
 export function Prototype() {
   const [screen, setScreen] = useState<'canvas' | 'list' | 'trail'>('canvas')
+  const [frames, setFrames] = useState(true)
+  const [night, setNight] = useState(false)
   const [selection, setSelection] = useState(0)
   const [saved, setSaved] = useState<string[]>([])
   const player = useRef<HTMLButtonElement>(null)
@@ -88,12 +134,14 @@ export function Prototype() {
       if (playing && event.key === 'Escape') stop()
     }}>
       <div className="feature-heading">
-        <h2 id="prototype-title">{t('Try the flow before you build it.')}</h2>
-        <p className="description">{t('Link frames and test transitions on the canvas or in a browser. Try it here: pick a trail, save it, then go back to the list.')}</p>
+        <h2 className="section-title" id="prototype-title">{rich('From frames to <em>flow.</em>', { em: text => <em>{text}</em> })}</h2>
+        <p className="description">{t('Test transitions and controls right on the canvas. Pick a trail, save it, and go back to see your bookmark.')}</p>
       </div>
       <div
         className="flow"
         data-playing={playing}
+        data-frames={frames}
+        data-night={night}
         onPointerMove={navigate}
         onPointerDown={navigate}
         onPointerLeave={() => pointTo(0)}
@@ -105,7 +153,13 @@ export function Prototype() {
           ))}
         </div>
         <div className="flow-toolbar">
-          <span><Icon name="frame" />{t('Alto · Mobile')}</span>
+          <button role="switch" className="frame-toggle" aria-label={t('Device frames')} aria-checked={frames} onClick={() => setFrames(!frames)}>
+            <span className="switch" /><span>{t('Device frames')}</span><Icon name="frame" />
+          </button>
+          <button className="palette-mode" aria-label={t(night ? 'Use the day palette' : 'Use the night palette')}
+            title={t(night ? 'Use the day palette' : 'Use the night palette')} onClick={() => setNight(!night)}>
+            <Icon name="sun" /><Icon name="moon" />
+          </button>
           <button ref={player} className="button primary" onClick={() => playing ? stop() : setScreen('list')} aria-pressed={playing}>
             <Icon name={playing ? 'stop' : 'play'} />{t(playing ? 'Stop' : 'Play prototype')}
           </button>
@@ -177,6 +231,7 @@ export function Prototype() {
           <motion.img ref={needle} style={{ rotate: bearing }} src="/art/stickers/compass-needle.webp" loading="lazy" alt="" />
         </div>
       </div>
+      <WorkflowNotes />
     </section>
   )
 }

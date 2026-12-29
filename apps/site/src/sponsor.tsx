@@ -112,7 +112,7 @@ function Murmur() {
   return (
     <a className="sponsor-product" href="https://murmur.dipxsy.app/" target="_blank" rel="noopener noreferrer">
       <img src="/art/murmur-summer.webp" alt="" width="44" height="44" />
-      <span><strong>Murmur Pro <Icon name="external" /></strong>{t('Lifetime access, sent to your checkout email')}</span>
+      <span><strong>Murmur Pro</strong>{t('Lifetime access, sent to your checkout email')}</span>
     </a>
   )
 }

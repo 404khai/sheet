@@ -1,18 +1,15 @@
-/* Keep the sponsor button in the clear sky between the mast and the headline. */
-.showcase:has(.sponsor-button) { padding-top: clamp(104px, 13vh, 136px); }
+.hero:has(.sponsor-button) { padding-top: clamp(84px, 6.8vw, 110px); }
 
 .sponsor-button {
   --rim: #f9fcff;
   display: flex;
   align-items: center;
-  min-height: 40px;
+  min-height: 34px;
   gap: 9px;
-  margin: 0 auto 23px;
-  padding: 6px 15px 6px 7px;
+  margin: 0 auto 12px;
+  padding: 4px 12px 4px 6px;
   border-radius: 30px;
-  background: color-mix(in srgb, var(--paper) 52%, transparent);
-  box-shadow: inset 0 1px #fffc, 0 0 0 1px #1e467623, 0 2px 3px #1e46760d;
-  font-size: .9375rem;
+  font-size: .83rem;
   font-weight: 500;
   transition: background-color 200ms ease, box-shadow 200ms ease, transform 180ms var(--ease-out);
 }
@@ -23,8 +20,6 @@
 
 .dark .sponsor-button {
   --rim: #263445;
-  background: #d7efff10;
-  box-shadow: inset 0 1px #fff2, 0 0 0 1px #c5dcff24, 0 2px 3px #0001;
 }
 
 .sponsor-faces { display: flex; padding-right: 2px; }
@@ -81,10 +76,6 @@
 .sponsor-heart svg { width: 55%; position: absolute; left: 86%; top: -34%; color: #e74842; opacity: 0; }
 
 @media (hover: hover) and (pointer: fine) {
-  .sponsor-button:hover {
-    background-color: color-mix(in srgb, var(--paper) 85%, transparent);
-    box-shadow: inset 0 1px #ffffff40, 0 0 0 1px var(--line), 0 4px 12px #11235514;
-  }
   .sponsor-face:hover { z-index: 1; transform: translateY(-3px) scale(1.09); }
   .sponsor-face:hover .sponsor-tip { opacity: 1; transform: translate(-50%, 0); transition-delay: 150ms; }
   .sponsor-button:hover .sponsor-heart { transform: rotate(-9deg) scale(1.14); }
@@ -126,7 +117,6 @@
   line-height: 1.4;
 }
 .sponsor-product strong { display: block; font-size: 1rem; color: var(--ink); transition: color 160ms ease; }
-.sponsor-product .glyph { font-size: .8em; vertical-align: -.015em; }
 .sponsor-product img {
   border-radius: var(--radius-md);
   box-shadow: 0 0 0 1px var(--line);
@@ -208,8 +198,8 @@
 .sponsor-thanks:has(.sponsor-heart) h2 { width: auto; }
 
 @media (max-width: 680px) {
-  .showcase:has(.sponsor-button) { padding-top: 93px; }
-  .sponsor-button { margin-bottom: 22px; font-size: .875rem; }
+  .hero:has(.sponsor-button) { padding-top: 81px; }
+  .sponsor-button { font-size: .8rem; }
   .sponsor-dialog > div { padding: 26px 19px 20px; }
   .sponsor-dialog h2 { font-size: 1.75rem; }
   .sponsor-socials { gap: 8px; }

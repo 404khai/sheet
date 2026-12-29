@@ -1,60 +1,131 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import codeIcon from '../../native/apps/sheet/icons/export/code.svg?inline'
+import printIcon from '../../native/apps/sheet/icons/export/document.svg?inline'
+import pictureIcon from '../../native/apps/sheet/icons/export/image.svg?inline'
+import phoneIcon from '../../native/apps/sheet/icons/export/mobile.svg?inline'
+import sceneIcon from '../../native/apps/sheet/icons/export/scene.svg?inline'
+import vectorIcon from '../../native/apps/sheet/icons/export/vector.svg?inline'
+import { SourceCode } from './code'
 import { CopyButton } from './copy-button'
 import { rich, t } from './i18n'
 import { Icon } from './icons'
 import './handoff.css'
 
 const fills = {
-  Ink: '#161a1a',
-  Cobalt: '#1447e6',
+  Ink: '#000000',
+  Cobalt: '#0757f8',
   Pine: '#005f5a',
   Clay: '#b33f12',
 }
 
-function snippet(react: boolean, tailwind: boolean, label: string, styles: Record<string, string>) {
-  const css = Object.entries(styles)
+const formats = ['React', 'HTML', 'Expo'] as const
+type Format = typeof formats[number]
+
+function snippet(format: Format, tailwind: boolean, label: string, color: string, radius: number) {
   const text = label.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  const jsx = /[{}]/.test(label) ? `{${JSON.stringify(label)}}` : text
+  if (format === 'Expo') {
+    return `import { Pressable, Text }
+  from 'react-native'
+
+type Props = { onPress: () => void }
+
+export function SaveButton(p: Props) {
+  return (
+    <Pressable {...p} style={{
+      backgroundColor: '${color}',
+      borderRadius: ${radius},
+      paddingVertical: 12,
+      paddingHorizontal: 24,
+    }}>
+      <Text style={{ color: '#fff' }}>
+        ${jsx}
+      </Text>
+    </Pressable>
+  )
+}`
+  }
   const classes = [
-    `bg-[${styles.backgroundColor}] text-[${styles.color}] border-0`,
-    `[background-image:${styles.backgroundImage.replaceAll(' ', '_')}]`,
-    `shadow-[${styles.boxShadow.replaceAll(' ', '_')}]`,
-    `rounded-[${styles.borderRadius}] px-[24px] py-[12px]`,
-    'font-[family-name:Satoshi,sans-serif]',
-    'font-medium text-[16px] leading-[24px]',
+    `bg-[${color}] text-white`,
+    `rounded-[${radius}px] border-0`,
+    'px-[24px] py-[12px]',
+    'font-[family-name:Allo]',
+    'text-[16px] font-medium',
+    'leading-[24px]',
   ]
-  if (react) {
+  if (format === 'React') {
     const props = tailwind
-      ? `className="\n      ${classes.join('\n      ')}\n    "`
-      : `style={{\n${css.map(([key, value]) => `      ${key}: '${value}',`).join('\n')}\n    }}`
+      ? `className="
+${classes.map(line => '        ' + line).join('\n')}
+      "`
+      : `style={{
+        background: '${color}',
+        color: '#fff',
+        border: 0,
+        borderRadius: ${radius},
+        padding: '12px 24px',
+        font: '500 16px/1.5 Allo',
+      }}`
     return `export function SaveButton() {
   return (
-    <button type="button" ${props}>
-      ${/[{}]/.test(label) ? `{${JSON.stringify(label)}}` : text}
+    <button type="button"
+      ${props}>
+      ${jsx}
     </button>
   )
 }`
   }
+
   const props = tailwind
-    ? `class="\n  ${classes.join('\n  ')}\n"`
-    : `style="\n${css.map(([key, value]) => `  ${key.replace(/[A-Z]/g, (s) => `-${s.toLowerCase()}`)}: ${value};`).join('\n')}\n"`
-  return `<button type="button" ${props}>\n  ${text}\n</button>`
+    ? `class="
+${classes.map(line => '  ' + line).join('\n')}
+"`
+    : `style="
+  background: ${color};
+  color: #fff;
+  border: 0;
+  border-radius: ${radius}px;
+  padding: 12px 24px;
+  font: 500 16px/1.5 Allo;
+"`
+  return `<button type="button" ${props}>
+  ${text}
+</button>`
 }
 
-function Code({ text }: { text: string }) {
-  const tokens = text.split(/('[^']*'|"(?:\\.|[^"\\])*"|<\/?button|export|function|return|style|className|class|type)/g)
+const outputs = [
+  [pictureIcon, 'Images', 'PNG · JPG · WebP', 'Export a frame or selection as PNG, JPG, or WebP.'],
+  [vectorIcon, 'Vectors', 'SVG', 'Copy editable SVG paths, shapes, and text.'],
+  [printIcon, 'Documents', 'PDF · JSON', 'Save a PDF page, or the whole document as JSON.'],
+  [codeIcon, 'Web code', 'HTML · React', 'Copy HTML or ask your agent for React and Tailwind.'],
+  [phoneIcon, 'Mobile', 'Expo · TSX', 'Turn a phone or tablet frame into an Expo project or TSX.'],
+  [sceneIcon, '3D', 'Three.js', 'Export a Three.js scene as an editable TypeScript module.'],
+] as const
+
+function OutputShelf() {
+  const [selected, setSelected] = useState(3)
   return (
-    <pre><code>{tokens.map((part, i) => (
-      <span key={i} data-token={i % 2 ? /^['"]/.test(part) ? 'value' : 'keyword' : undefined}>{part}</span>
-    ))}</code></pre>
+    <div className="outputs">
+      <div role="group" aria-label={t('Export formats')}>
+        {outputs.map(([icon, name, formats], index) => (
+          <button key={name} onClick={() => setSelected(index)} aria-pressed={selected === index}>
+            <img src={icon} width="74" height="74" alt="" loading="lazy" />
+            <strong>{t(name)}</strong>
+            <span>{formats}</span>
+          </button>
+        ))}
+      </div>
+      <p aria-live="polite"><span key={selected}>{t(outputs[selected][3])}</span></p>
+    </div>
   )
 }
 
 export function Handoff() {
   const [color, setColor] = useState(fills.Cobalt)
-  const [radius, setRadius] = useState(10)
+  const [radius, setRadius] = useState(14)
   const [edited, setLabel] = useState<string>()
   const label = edited ?? t('Save trail')
-  const [react, setReact] = useState(true)
+  const [format, setFormat] = useState<Format>('React')
   const [tailwind, setTailwind] = useState(false)
   const layer = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -73,25 +144,23 @@ export function Handoff() {
   }, [])
 
   const styles = {
-    backgroundColor: color,
-    backgroundImage: 'linear-gradient(#fff4, #fff0 68%, #0001)',
-    boxShadow: 'inset 0 1px #fff5, inset 0 -1px #0002, 0 0 0 1px #0003, 0 2px 3px #0002',
-    color: '#e5e5e5',
-    font: '500 16px/24px Satoshi, sans-serif',
+    background: color,
+    color: '#fff',
+    font: '500 16px/1.5 Allo',
     padding: '12px 24px',
-    border: 'none',
-    borderRadius: `${radius}px`,
+    border: 0,
+    borderRadius: radius,
   }
-  const text = snippet(react, tailwind, label, styles)
+  const text = snippet(format, tailwind, label, color, radius)
 
   return (
     <section className="handoff" id="export" aria-labelledby="export-title">
       <div className="feature-heading">
         <div className="code-heading">
-          <h2 id="export-title">{rich('Copy a layer<br>as code.')}</h2>
+          <h2 className="section-title" id="export-title">{rich('Take the <em>code.</em>', { em: text => <em>{text}</em> })}</h2>
           <CopyButton key={text} text={text} label={t('Copy code')} keycap />
         </div>
-        <p className="description">{t('Export a selection or a whole page as HTML, or ask your agent for React or Tailwind. Change the button’s label, fill, or corners to see the code update.')}</p>
+        <p className="description">{t('Change the label, fill, or corners. Copy the result for the web or try the Expo version for React Native.')}</p>
       </div>
       <div className="handoff-stage">
         <div className="button-canvas">
@@ -124,21 +193,32 @@ export function Handoff() {
             ))}
             <label className="radius">
               <Icon name="corner" />
-              <input type="range" aria-label={t('Corner radius')} aria-valuetext={t('{0} pixels', radius)} min="8" max="12" value={radius} onChange={(event) => setRadius(event.target.valueAsNumber)} />
+              <input type="range" aria-label={t('Corner radius')} aria-valuetext={t('{0} pixels', radius)} min="0" max="24" value={radius} onChange={(event) => setRadius(event.target.valueAsNumber)} />
               <span>{radius}px</span>
             </label>
           </div>
         </div>
         <div className="button-source">
           <div className="code-bar" role="group" aria-label={t('Code format')}>
-            <button aria-pressed={react} onClick={() => setReact(true)}>React</button>
-            <button aria-pressed={!react} onClick={() => setReact(false)}>HTML</button>
-            <button role="switch" aria-checked={tailwind} onClick={() => setTailwind(!tailwind)}>Tailwind<span className="switch" /></button>
+            {formats.map(item => (
+              <button key={item} aria-pressed={format === item} onClick={() => setFormat(item)}>
+                {item}
+              </button>
+            ))}
+            {format !== 'Expo' && (
+              <button role="switch" aria-checked={tailwind} onClick={() => setTailwind(!tailwind)}>
+                Tailwind<span className="switch" />
+              </button>
+            )}
           </div>
-          <Code text={text} />
-          <CopyButton key={text} text={text} label={t('Copy code')} />
+          <SourceCode key={format + tailwind} text={text} label={label} numbered />
+          <div className="code-actions">
+            <span><Icon name="file" />{format === 'HTML' ? 'button.html' : 'SaveButton.tsx'}</span>
+            <CopyButton key={text} text={text} label={t('Copy code')} />
+          </div>
         </div>
       </div>
+      <OutputShelf />
     </section>
   )
 }
