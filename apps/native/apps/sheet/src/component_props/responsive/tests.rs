@@ -424,6 +424,87 @@ fn shared_styles_cannot_mask_a_prop_through_a_shorthand_in_either_direction() {
 }
 
 #[test]
+fn shared_padding_keeps_a_split_side_when_the_template_longhand_was_suppressed() {
+    let mut app = card();
+    app.with_editor(|ed, db| {
+        let instance = binding(ed).instance;
+        let root = &instance.root_id;
+        ed.patch_styles(db, root, [
+            ("padding".into(), Some("20px".into())),
+            ("padding-top".into(), None),
+            ("margin-bottom".into(), None),
+        ].into(), "Local shorthand and suppressions");
+        let before = ed.doc.clone();
+        let sides = |ed: &Editor| {
+            let p = &ed.styled.nodes[ed.styled.by_id[root]].style.padding;
+            [&p.top, &p.right, &p.bottom, &p.left].map(|s| s.fixed().expect("px"))
+        };
+        assert_eq!(sides(ed), [20.; 4]);
+        ed.shared_style_instance = Some(instance.id.clone());
+        ed.set_style(db, "padding-left", Some("10px".into()));
+        assert_eq!(sides(ed), [20., 20., 20., 10.]);
+        let kept = ed.doc.instances[&instance.id].overrides[root].styles().expect("local sides");
+        assert_eq!(kept["padding-top"].as_deref(), Some("20px"));
+        assert_eq!(kept["margin-bottom"], None, "unrelated suppressions survive");
+        ed.undo(db);
+        assert_eq!(ed.doc.instances, before.instances);
+        assert_eq!(ed.doc.nodes, before.nodes);
+    });
+}
+
+#[test]
+fn shared_style_guard_resolves_logical_and_physical_props_in_the_layers_direction() {
+    for (dir, controlled, blocked, allowed) in [
+        ("ltr", "paddingInline", "padding-left", "padding-top"),
+        ("rtl", "paddingInline", "padding-right", "padding-bottom"),
+        ("ltr", "paddingInlineStart", "padding-left", "padding-right"),
+        ("rtl", "paddingInlineStart", "padding-right", "padding-left"),
+        ("ltr", "paddingLeft", "padding-inline-start", "padding-inline-end"),
+        ("rtl", "paddingLeft", "padding-inline-end", "padding-inline-start"),
+        ("rtl", "marginBlockStart", "margin-top", "margin-bottom"),
+    ] {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            let code = format!("function Chip({{space = '20px'}}) {{ return <section dir='{dir}'><div style={{{{ {controlled}: space }}}}>Label</div></section> }}");
+            ed.paste_component(db, &code);
+            let instance = binding(ed).instance;
+            let part = ed.index.children(&instance.root_id)[0].clone();
+            ed.select(Some(part));
+            ed.shared_style_instance = Some(instance.id);
+            let before = ed.doc.clone();
+            ed.set_style(db, blocked, Some("10px".into()));
+            assert!(ed.status.as_deref().is_some_and(|s| s.contains("prop controls")), "{dir} {controlled} {blocked} {:?}", ed.status);
+            assert_eq!(ed.doc, before);
+            ed.set_style(db, allowed, Some("12px".into()));
+            assert_eq!(ed.style(allowed), Some("12px"), "{dir} {controlled} {allowed}");
+        });
+    }
+}
+
+#[test]
+fn reapplying_a_physical_side_only_unmasks_its_logical_override() {
+    let mut app = card();
+    app.with_editor(|ed, db| {
+        let instance = binding(ed).instance;
+        ed.shared_style_instance = Some(instance.id.clone());
+        ed.set_style(db, "direction", Some("rtl".into()));
+        ed.set_style(db, "padding-left", Some("10px".into()));
+        ed.shared_style_instance = None;
+        ed.set_style(db, "padding-inline", Some("18px 26px".into()));
+        assert_eq!(ed.target_style().unwrap().padding.left.fixed(), Some(26.));
+        ed.shared_style_instance = Some(instance.id);
+        ed.set_style(db, "padding-left", Some("10px".into()));
+        let padding = &ed.target_style().unwrap().padding;
+        assert_eq!((padding.left.fixed(), padding.right.fixed()), (Some(10.), Some(18.)));
+        assert_eq!(ed.style("padding-inline-start"), Some("18px"));
+        assert!(!ed.has_local("padding-inline-end"));
+        ed.undo(db);
+        assert_eq!(ed.style("padding-inline"), Some("18px 26px"));
+    });
+}
+
+#[test]
 fn shared_padding_edits_keep_other_local_sides_and_other_copies_overrides() {
     let mut app = card();
     app.with_editor(|ed, db| {

@@ -1,6 +1,7 @@
 use super::{Editor, StyleGroup, bound_instance, style_operation};
 use rune::TextEdit;
 use sheet_css::cascade::{Declaration, Origin, split_important};
+use sheet_css::style::{Direction, physical_property};
 use sheet_css::{ComputedStyle, StyledTree};
 use sheet_db::Db;
 use sheet_model::{Document, Operation, Override, Transaction, ops::RulePatch};
@@ -35,31 +36,37 @@ pub(super) fn local_value(inspection: &sheet_css::cascade::Inspection, id: &str,
     Ok(())
 }
 
-/// Property names a declaration can set, even when its value comes from a
-/// prop. Use the same shorthand and alias expansion as the cascade.
-fn longhands(name: &str) -> impl Iterator<Item = String> {
+/// Compare declarations in the same physical coordinates as the cascade.
+/// Only comparison keys change. Authored logical properties stay logical.
+fn longhands(name: &str, direction: Direction) -> impl Iterator<Item = String> {
     let sample = match name {
         "font" => "16px sans-serif",
         "flex-flow" => "row nowrap",
         "border-radius" => "0",
         _ => "initial",
     };
-    sheet_css::shorthand::expand(name, sample).into_iter().map(|(key, _)| key)
+    sheet_css::shorthand::expand(name, sample).into_iter().map(move |(key, _)| {
+        physical_property(&key, direction).map_or(key, |side| side.into_owned())
+    })
 }
 
 /// Split a partly masked shorthand instead of clearing its unrelated sides.
 /// Preserve explicit longhands, priorities and unrelated attribute overrides.
-fn unmask_styles(properties: &mut BTreeMap<String, Option<String>>, edited: &HashSet<String>) -> Result<bool, String> {
+fn unmask_styles(properties: &mut BTreeMap<String, Option<String>>, edited: &HashSet<String>, direction: Direction) -> Result<bool, String> {
     let mut changed = false;
     let mut keep: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut put = |name: String, value: Option<String>| {
         let important = |v: &Option<String>| v.as_ref().is_some_and(|s| split_important(s).1);
-        if !keep.get(&name).is_some_and(important) || important(&value) {
+        // A null suppresses the template's declaration. It cannot cancel a
+        // concrete value supplied by another local declaration.
+        if value.is_none() {
+            keep.entry(name).or_default();
+        } else if !keep.get(&name).is_some_and(important) || important(&value) {
             keep.insert(name, value);
         }
     };
     for (name, value) in properties.iter() {
-        let parts: Vec<_> = longhands(name).collect();
+        let parts: Vec<_> = longhands(name, direction).collect();
         if !parts.iter().any(|k| edited.contains(k)) {
             put(name.clone(), value.clone());
             continue;
@@ -78,7 +85,7 @@ fn unmask_styles(properties: &mut BTreeMap<String, Option<String>>, edited: &Has
         }
         changed = true;
         for (key, mut part) in expanded {
-            if edited.contains(&key) { continue; }
+            if edited.contains(physical_property(&key, direction).as_deref().unwrap_or(&key)) { continue; }
             if important { part.push_str(" !important"); }
             put(key, Some(part));
         }
@@ -88,6 +95,10 @@ fn unmask_styles(properties: &mut BTreeMap<String, Option<String>>, edited: &Has
 }
 
 impl Editor {
+    fn style_direction(&self, id: &str) -> Direction {
+        self.styled.by_id.get(id).map(|&i| self.styled.nodes[i].style.direction).unwrap_or_default()
+    }
+
     pub fn target_style(&self) -> Option<&ComputedStyle> {
         let id = self.style_target()?;
         Some(&self.styled.nodes[*self.styled.by_id.get(&id)?].style)
@@ -170,7 +181,9 @@ impl Editor {
         styles.retain(|key, v| element.styles.get(key.as_str()) != v.as_ref() || overrides.is_some_and(|local| {
             // Reapplying the current template value can still unmask a side
             // covered by a local shorthand (or the other way round).
-            local.keys().any(|name| longhands(name).any(|part| longhands(key).any(|k| k == part)))
+            let direction = self.style_direction(id);
+            let changed: HashSet<_> = longhands(key, direction).collect();
+            local.keys().any(|name| longhands(name, direction).any(|part| changed.contains(&part)))
         }));
         if styles.is_empty() { return Ok(Vec::new()); }
         if let Some(instance) = bound_instance(doc, id) {
@@ -221,8 +234,9 @@ impl Editor {
             return Ok(None);
         }
         let dynamic = doc.components.get(&instance.component_id).and_then(|c| c.program.as_ref()).and_then(|p| p.parts.get(template));
-        let edited: HashSet<_> = styles.keys().flat_map(|key| longhands(key)).collect();
-        if dynamic.is_some_and(|part| part.styles.keys().any(|key| longhands(key).any(|k| edited.contains(&k)))) {
+        let direction = self.style_direction(id);
+        let edited: HashSet<_> = styles.keys().flat_map(|key| longhands(key, direction)).collect();
+        if dynamic.is_some_and(|part| part.styles.keys().any(|key| longhands(key, direction).any(|k| edited.contains(&k)))) {
             return Err(tr!("A component prop controls this style. Edit the prop instead.").into());
         }
         if doc.is_bound(template) { return Err(tr!("Select the nested component to edit its styles.").into()); }
@@ -236,7 +250,7 @@ impl Editor {
                 Override::CustomProperties { properties } => (properties, false),
                 Override::Text { .. } => return Ok(None),
             };
-            if unmask_styles(properties, &edited)? {
+            if unmask_styles(properties, &edited, direction)? {
                 let instance_id = instance.id.clone();
                 ops.push(if properties.is_empty() && !attributes {
                     Operation::InstanceClearOverride { instance_id, id: id.into() }
