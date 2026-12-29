@@ -1,5 +1,5 @@
 [
-  {"name":"context","description":"Design lookup and selection.",
+  {"name":"context","description":"Design context.",
     "inputSchema":{"type":"object","required":["op"],"additionalProperties":false,"properties":{
       "op":{"type":"string"},
       "name":{"type":"string"},
@@ -12,14 +12,14 @@
     }},
     "annotations":{"readOnlyHint":true},
     "operations":[
-      {"op":"listDesigns","optional":["name"],"note":"Unique exact name: designId, revision, outline. Else list; blank:true if empty."},
+      {"op":"listDesigns","optional":["name","compact"],"note":"Unique name: designId, revision, outline. Else list. compact: matching list only. blank:true if empty."},
       {"op":"getSelection","optional":["designId","strict","compact","limit","maxBytes","cursor"]},
       {"op":"listPages","required":["designId"]},
       {"op":"listAgents","required":["designId"]},
       {"op":"listShares","optional":["designId"]}
     ]
   },
-  {"name":"inspect","description":"Read canvas or Play state.",
+  {"name":"inspect","description":"Canvas and Play.",
     "inputSchema":{"type":"object","required":["op"],"additionalProperties":false,"properties":{
       "op":{"type":"string"},
       "designId":{"type":"string"},
@@ -44,7 +44,7 @@
     "annotations":{"readOnlyHint":true},
     "operations":[
       {"op":"getTreeSummary","required":["designId"],"optional":["rootId","depth","pageId","query","field","property","limit","maxBytes","cursor"],"note":"field/property need query."},
-      {"op":"getWebDocument","required":["designId"],"optional":["rootId","nodesOnly","nodeIds","fields","ifChangedSince","limit","maxBytes","cursor"],"note":"With nodeIds omit rootId, fields and paging."},
+      {"op":"getWebDocument","required":["designId"],"optional":["rootId","nodesOnly","nodeIds","fields","ifChangedSince","limit","maxBytes","cursor"],"note":"nodeIds excludes rootId, fields, paging."},
       {"op":"getWebHTML","required":["designId"],"optional":["rootId","maxBytes"]},
       {"op":"getWebCSS","required":["designId"],"optional":["rootId","maxBytes"]},
       {"op":"getComputedStyles","required":["designId","nodeIds"],"optional":["includeSources","partial"]},
@@ -53,10 +53,11 @@
       {"op":"getPlayUrl","required":["designId","rootId"],"optional":["device","compare"]}
     ]
   },
-  {"name":"catalog","description":"Find assets, presets, fonts and components.",
+  {"name":"catalog","description":"Find design resources.",
     "inputSchema":{"type":"object","required":["op"],"additionalProperties":false,"properties":{
       "op":{"type":"string"},
       "group":{"type":"string","enum":["phone","tablet","desktop","presentation","smartwatch","paper","social"]},
+      "names":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"string","minLength":1,"maxLength":128}},
       "query":{"type":"string"},
       "library":{"type":"string","enum":["hugeicons","lucide","phosphor"]},
       "limit":{"type":"integer","maximum":100,"default":20,"minimum":1},
@@ -88,7 +89,7 @@
     "annotations":{"readOnlyHint":true},
     "operations":[
       {"op":"listFramePresets","optional":["group"]},
-      {"op":"searchIcons","optional":["query","library","variant","limit"]},
+      {"op":"searchIcons","optional":["query","library","variant","limit","names"],"note":"names instead of query: report missing (default Lucide)."},
       {"op":"listShaders","optional":["compact","shader"]},
       {"op":"listAssets","optional":["designId"]},
       {"op":"checkFonts","required":["families"],"optional":["weight","style","sample"]},
@@ -100,7 +101,7 @@
       {"op":"listUiKits","optional":["kit","component","find"]}
     ]
   },
-  {"name":"review","description":"Read threads. Use comment for writes.",
+  {"name":"review","description":"Read threads.",
     "inputSchema":{"type":"object","required":["op"],"additionalProperties":false,"properties":{
       "op":{"type":"string"},
       "designId":{"type":"string"},
@@ -124,8 +125,8 @@
       {"op":"getCommentContext","required":["designId"],"optional":["commentId","threadId","includeImage","includeActivity","attachmentId"]}
     ]
   },
-  {"name":"getWebScreenshot","description":"PNG of rootId or Page 1 including device chrome. Default max 1.6 MP.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"rootId":{"type":"string"},"width":{"type":"number","minimum":200,"maximum":3840,"default":1440},"pixelRatio":{"type":"number","minimum":1,"maximum":3,"default":1},"previewScale":{"type":"number","minimum":0.01,"maximum":1,"default":1},"maxPixels":{"type":"integer","minimum":1,"maximum":67108864},"region":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number","exclusiveMinimum":0},"height":{"type":"number","exclusiveMinimum":0}},"required":["x","y","width","height"],"additionalProperties":false}},"required":["designId"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
-  {"name":"exportCode","description":"Export React, Tailwind, Effect UI or one Three.js scene (.ts).","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"rootId":{"type":"string"},"format":{"type":"string","enum":["react","tailwind","effect-ui","three"],"default":"react"},"language":{"type":"string","enum":["tsx","jsx","effect-ui"],"default":"tsx"},"path":{"type":"string"},"fullCss":{"type":"boolean","default":false}},"required":["designId"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+  {"name":"getWebScreenshot","description":"PNG of rootId or Page 1 with device. Default 1.6 MP max.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"rootId":{"type":"string"},"width":{"type":"number","minimum":200,"maximum":3840,"default":1440},"pixelRatio":{"type":"number","minimum":1,"maximum":3,"default":1},"previewScale":{"type":"number","minimum":0.01,"maximum":1,"default":1},"maxPixels":{"type":"integer","minimum":1,"maximum":67108864},"region":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number","exclusiveMinimum":0},"height":{"type":"number","exclusiveMinimum":0}},"required":["x","y","width","height"],"additionalProperties":false}},"required":["designId"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+  {"name":"exportCode","description":"Export UI or one Three.js scene (.ts).","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"rootId":{"type":"string"},"format":{"type":"string","enum":["react","tailwind","effect-ui","three"],"default":"react"},"language":{"type":"string","enum":["tsx","jsx","effect-ui"],"default":"tsx"},"path":{"type":"string"},"fullCss":{"type":"boolean","default":false}},"required":["designId"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
   {"name":"design","description":"Designs, pages and frames.",
     "inputSchema":{"type":"object","required":["op"],"additionalProperties":false,"properties":{
       "op":{"type":"string"},
@@ -146,15 +147,15 @@
       {"op":"createDesign","required":["name"],"optional":["project"]},
       {"op":"renameDesign","required":["designId","name"]},
       {"op":"createPage","required":["designId"],"optional":["name","width","height","open","background"]},
-      {"op":"createFrame","required":["designId"],"optional":["preset","statusBar","width","height","name","pageId","left","top"],"note":"Use exact preset from listFramePresets."},
-      {"op":"createHandOffLink","required":["designId"],"note":"Irrevocable 7-day local link; only when asked."},
+      {"op":"createFrame","required":["designId"],"optional":["preset","statusBar","width","height","name","pageId","left","top"],"note":"Presets: listFramePresets."},
+      {"op":"createHandOffLink","required":["designId"],"note":"Irrevocable local link (7 days). Only if asked."},
       {"op":"finishWork","required":["designId"]},
-      {"op":"shareDesign","required":["designId"],"note":"Publish a public view-only link; stopSharing ends access."}
+      {"op":"shareDesign","required":["designId"],"note":"Public read-only link until stopSharing."}
     ]
   },
-  {"name":"writeHtml","description":"Editable HTML + <style>. data-name returns namedIds. <sheet-icon name='...'/>. data-sheet-repeat='height:8 24 12'. -sheet-material:liquid-glass or vibrancy.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"html":{"type":"string"},"parentId":{"type":"string"},"pageId":{"type":"string"},"replaceId":{"type":"string","description":"Rewrites layer; single plain element keeps ID unless renamed."},"label":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0},"idempotencyKey":{"type":"string","maxLength":256,"minLength":1},"cssScope":{"type":"string","enum":["global","local"],"default":"global"},"preview":{"type":"string","enum":["frame","final"]}},"required":["designId","html"],"additionalProperties":false}},
-  {"name":"setText","description":"Edit a text node or sole-text element.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"nodeId":{"type":"string"},"text":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0},"idempotencyKey":{"type":"string","minLength":1,"maxLength":256}},"required":["designId","nodeId","text"],"additionalProperties":false}},
-  {"name":"edit","description":"Edit layers and variables.",
+  {"name":"writeHtml","description":"HTML + <style> → layers. data-name → namedIds. preset wraps a frame. <sheet-icon name='search'/>. data-sheet-repeat='height:8 24' or 'rows:A|1;B|2' with {0},{1}. preview:final → PNG.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"html":{"type":"string"},"preset":{"type":"string","minLength":1},"name":{"type":"string","description":"Preset frame name."},"statusBar":{"type":"object","description":"Phone preset only. time, battery, signal, wifi, tone (auto/light/dark)."},"parentId":{"type":"string"},"pageId":{"type":"string"},"replaceId":{"type":"string","description":"Replaces layer. Plain root can retain ID."},"label":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0},"idempotencyKey":{"type":"string","maxLength":256,"minLength":1},"cssScope":{"type":"string","enum":["global","local"],"default":"global"},"preview":{"type":"string","enum":["frame","final"]}},"required":["designId","html"],"additionalProperties":false}},
+  {"name":"setText","description":"Edit text or sole-text parent.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"nodeId":{"type":"string"},"text":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0},"idempotencyKey":{"type":"string","minLength":1,"maxLength":256}},"required":["designId","nodeId","text"],"additionalProperties":false}},
+  {"name":"edit","description":"Layers and variables.",
     "inputSchema":{"type":"object","required":["op"],"additionalProperties":false,"properties":{
       "op":{"type":"string"},
       "designId":{"type":"string"},
@@ -177,7 +178,7 @@
       "variables":{"type":"object","description":"Names without --; null deletes","additionalProperties":{"type":["string","null"]}},
       "rename":{"type":"object","description":"{old:new}","additionalProperties":{"type":"string"}},
       "changedOnly":{"type":"boolean"},
-      "interactions":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"id":{"type":"string"},"trigger":{"type":"object","required":["kind"]},"action":{"type":"object","required":["kind"]}},"required":["id","trigger","action"]},"description":"Use trigger/action objects."},
+      "interactions":{"type":"array","maxItems":64,"items":{"type":"object","properties":{"id":{"type":"string"},"trigger":{"type":"object","required":["kind"]},"action":{"type":"object","required":["kind"]}},"required":["id","trigger","action"]}},
       "size":{"type":"number","exclusiveMinimum":0,"maximum":2048},
       "strokeWidth":{"type":"number","exclusiveMinimum":0,"maximum":8},
       "width":{"type":"number","exclusiveMinimum":0,"maximum":8192},
@@ -187,7 +188,7 @@
       "variant":{"type":"string","enum":["thin","light","regular","bold","fill","duotone"]}
     }},
     "operations":[
-      {"op":"editLayer","required":["designId","expectedRevision","nodeId","action"],"optional":["idempotencyKey","mapIds","targetId","position"],"note":"Clone: omit targetId and position. Move: require both, omit mapIds."},
+      {"op":"editLayer","required":["designId","expectedRevision","nodeId","action"],"optional":["idempotencyKey","mapIds","targetId","position"],"note":"Move needs targetId+position. mapIds only for clone."},
       {"op":"styleTextRange","required":["designId","nodeId","start","end","expectedRevision","idempotencyKey"],"optional":["color","fontWeight"],"note":"Graphemes [start,end)."},
       {"op":"applyWebTransaction","required":["designId","expectedRevision","transaction"],"optional":["dryRun","checkOverflowIn","verbose"],"note":"transaction:{id,label,operations:[{type:\"node.patch\",id,patch:{kind:\"element\",styles:{color:\"red\"}}}]}"},
       {"op":"setVariables","required":["designId"],"optional":["modes","deleteModes","variables","rename","changedOnly"]},
@@ -196,7 +197,7 @@
       {"op":"styleShader","required":["designId","nodeId"],"optional":["width","height","params"]}
     ]
   },
-  {"name":"insert","description":"Insert assets or a website.",
+  {"name":"insert","description":"Add content.",
     "inputSchema":{"type":"object","required":["op"],"additionalProperties":false,
     "if":{"properties":{"op":{"const":"captureWebsite"}}},
     "then":{"properties":{"width":{"type":"integer","minimum":320,"maximum":3840},"height":{"type":"integer","minimum":200,"maximum":3000}}},
@@ -219,7 +220,7 @@
       "params":{"type":"object"},
       "svg":{"type":"string"},
       "url":{"type":"string"},
-      "replaceId":{"type":"string","description":"Rewrites layer; single plain element keeps ID unless renamed."},
+      "replaceId":{"type":"string","description":"Replaces layer. Plain root can retain ID."},
       "expectedRevision":{"type":"integer","minimum":0},
       "fullPage":{"type":"boolean"},
       "waitMs":{"type":"integer","maximum":8000,"minimum":0},
@@ -236,7 +237,7 @@
     }},
     "operations":[
       {"op":"insertIcon","required":["designId","library","name"],"optional":["parentId","pageId","color","size","variant","strokeWidth"]},
-      {"op":"insertThree","required":["designId","code"],"optional":["name","parentId","pageId","replaceId","width","height","left","top","expectedRevision","idempotencyKey"],"note":"Three.js TS body with THREE, scene, camera (z=5). Add Mesh/Group, Box/Plane/Sphere/Cylinder/Cone/Torus/TorusKnot/Icosahedron/Octahedron/TetrahedronGeometry, opaque Basic/Standard/Normal, ambient/directional/point lights. userData.spin=[x,y,z] rad/s. No imports, DOM or animation callbacks."},
+      {"op":"insertThree","required":["designId","code"],"optional":["name","parentId","pageId","replaceId","width","height","left","top","expectedRevision","idempotencyKey"],"note":"Three.js TS: THREE,scene,camera(z=5). Mesh/Group, Box/Plane/Sphere/Cylinder/Cone/Torus/TorusKnot/Icosahedron/Octahedron/TetrahedronGeometry, opaque Basic/Standard/Normal, ambient/directional/point lights. userData.spin=[x,y,z] rad/s. No imports/DOM/callbacks."},
       {"op":"insertShader","required":["designId","shader"],"optional":["parentId","pageId","width","height","left","top","params"]},
       {"op":"insertSvg","required":["designId","svg"],"optional":["name","parentId","pageId","size","color","left","top"]},
       {"op":"captureWebsite","required":["designId","url"],"optional":["pageId","replaceId","expectedRevision","width","height","fullPage","waitMs"]},
@@ -244,7 +245,7 @@
       {"op":"insertUiKit","required":["designId"],"optional":["kit","code","component","props","example","open","parentId","pageId","left","top","width","expectedRevision","idempotencyKey","preview"],"note":"JSX code or one component."}
     ]
   },
-  {"name":"comment","description":"Write and resolve comments.",
+  {"name":"comment","description":"Write comments.",
     "inputSchema":{"type":"object","required":["op"],"additionalProperties":false,"properties":{
       "op":{"type":"string"},
       "designId":{"type":"string"},
@@ -268,7 +269,7 @@
       {"op":"resolveComment","required":["designId","commentId"],"optional":["resolved","transactionIds"],"note":"Claim first."}
     ]
   },
-  {"name":"sync","description":"Sync code components.",
+  {"name":"sync","description":"Code components.",
     "inputSchema":{"type":"object","required":["op"],"additionalProperties":false,"properties":{
       "op":{"type":"string"},
       "designId":{"type":"string"},
@@ -308,7 +309,7 @@
   {"name":"deleteDesign","description":"Permanently delete design and synced files after approval.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"confirmed":{"type":"boolean","const":true}},"required":["designId","confirmed"],"additionalProperties":false},"annotations":{"destructiveHint":true}},
   {"name":"resetInstance","description":"Reset overrides. Preview dryRun:true; apply only with approval and confirmed:true.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0},"instanceId":{"type":"string"},"slot":{"type":"string"},"confirmed":{"type":"boolean"},"dryRun":{"type":"boolean"}},"required":["designId","instanceId","expectedRevision"],"additionalProperties":false},"annotations":{"destructiveHint":true}},
   {"name":"exportDesign","description":"Export rootId or Page 1. pdf-deck: rootIds in order (null = Page 1); never substitute pdf. Absolute path; confirm overwrites.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"format":{"type":"string","enum":["html","tsx","jsx","effect-ui","three","png","jpg","webp","svg","pdf","pdf-deck","json"]},"styling":{"type":"string","enum":["css","tailwind"],"default":"css"},"path":{"type":"string"},"confirmed":{"type":"boolean"},"rootId":{"type":"string"},"rootIds":{"type":"array","minItems":1,"maxItems":32,"items":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]}},"width":{"type":"number","minimum":200,"maximum":3840,"default":1440},"pixelRatio":{"type":"number","minimum":1,"maximum":3,"default":1},"embedFonts":{"type":"boolean","default":false},"fullCss":{"type":"boolean","default":false}},"required":["designId","format"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true}},
-  {"name":"stopSharing","description":"End public view-only access after approval.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"confirmed":{"type":"boolean","const":true}},"required":["designId","confirmed"],"additionalProperties":false},"annotations":{"destructiveHint":true}},
+  {"name":"stopSharing","description":"End public access after approval.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"confirmed":{"type":"boolean","const":true}},"required":["designId","confirmed"],"additionalProperties":false},"annotations":{"destructiveHint":true}},
   {"name":"replaceIcon","description":"Swap confirmed glyph in place. For colour or weight use edit op=styleIcon.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"nodeId":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0},"confirmed":{"type":"boolean"},"library":{"type":"string","enum":["hugeicons","lucide","phosphor"]},"name":{"type":"string"},"variant":{"type":"string","enum":["thin","light","regular","bold","fill","duotone"],"default":"regular"}},"required":["designId","nodeId","expectedRevision","confirmed","library","name"],"additionalProperties":false},"annotations":{"destructiveHint":true}},
-  {"name":"uploadAsset","description":"Raw base64 PNG/JPEG/WebP (5 MiB, 8192px/side, 16 MP). Reuse idempotencyKey only for identical retries. Returns asset URL.","inputSchema":{"type":"object","properties":{"designId":{"type":"string","minLength":1},"name":{"type":"string","minLength":1,"maxLength":255},"data":{"type":"string","minLength":1,"maxLength":6990508},"idempotencyKey":{"type":"string","minLength":1,"maxLength":256}},"required":["designId","name","data"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}
+  {"name":"uploadAsset","description":"Raw base64 PNG/JPEG/WebP (5 MiB, 8192px/side, 16 MP) → URL. Reuse key only for identical retries.","inputSchema":{"type":"object","properties":{"designId":{"type":"string","minLength":1},"name":{"type":"string","minLength":1,"maxLength":255},"data":{"type":"string","minLength":1,"maxLength":6990508},"idempotencyKey":{"type":"string","minLength":1,"maxLength":256}},"required":["designId","name","data"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}
 ]

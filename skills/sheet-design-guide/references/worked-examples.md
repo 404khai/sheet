@@ -159,18 +159,19 @@ Call `edit` to set tokens:
 }
 ```
 
-Call `design` to create a frame. Use `frameId` as `F` and read
-`device.safeArea` (here 62 top and 34 bottom).
+If `writeHtml` supports `preset`, pass `designId:D`, the latest `expectedRevision`,
+`preset:"iPhone 18 Pro"`, `name:"Pier 11 · Northbound"` and the HTML below.
+Keep the returned `frameId` as `F`.
 
-```json
-{"op":"createFrame","designId":"D","preset":"iPhone 18 Pro","name":"Pier 11 · Northbound"}
-```
+On older servers, first call `design` with
+`{"op":"createFrame","designId":"D","preset":"iPhone 18 Pro","name":"Pier 11 · Northbound"}`.
+Keep its `frameId` as `F`. Then call `writeHtml` with `designId:D`, `parentId:F`,
+the frame call's `revision` as `expectedRevision` and the HTML below. Omit
+`preset` and `name` from that write.
 
-`writeHtml` with `designId: D`, `parentId: F`. Reserve the inset **inside**
-the colored header and below the final control. The built-in status bar
-uses light icons over this dark header. Check them in the preview.
-`getTreeSummary` will give
-the nested list's ID `L`; `rootIds[0]` is the main element, not the list.
+In both cases, keep `writeHtml`'s `namedIds.Sailings` as `L` and its `revision`
+for the next step. Reserve 62 px inside the header and 34 px below the last
+control for the device. Check the built-in status bar in the preview.
 
 ```html
 <style>
@@ -214,12 +215,13 @@ the nested list's ID `L`; `rootIds[0]` is the main element, not the list.
 
 Check `listComponents` before defining a new one. Here each sailing has two
 editable text props. This `applyWebTransaction` assumes a fresh design with
-no matching IDs. Substitute the current revision. Template IDs are chosen by
+no matching IDs. Substitute the revision returned by `writeHtml` (2 for the
+combined write or 3 for the two-step fallback). Template IDs are chosen by
 you; `parentId: null` belongs on the template root.
 
 ```json
 {
-  "op":"applyWebTransaction","designId":"D","expectedRevision":3,
+  "op":"applyWebTransaction","designId":"D","expectedRevision":2,
   "transaction":{
     "id":"sailing-template-01","label":"Define a departure row",
     "operations":[

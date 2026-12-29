@@ -15,6 +15,34 @@ pub(super) fn libraries() -> Value {
     }).collect())
 }
 
+/// Check a whole screen's proposed names before generating a long writeHtml.
+/// Only misses need to go back into the agent's context.
+pub(super) fn check_names(args: &Value, names: &Value) -> Out {
+    if args.get("query").is_some() || args.get("limit").is_some() {
+        return Err(ToolError("Use names for exact checks, or query and limit to search.".into()));
+    }
+    let names = names.as_array().filter(|v| (1..=64).contains(&v.len()))
+        .ok_or("Pass 1 to 64 icon names.")?;
+    let library = match args.get("library") {
+        None => Library::Lucide,
+        Some(value) => value.as_str().and_then(Library::parse)
+            .ok_or_else(|| ToolError(format!("Choose {}.", Library::choices())))?,
+    };
+    let variant = icon_variant(args)?.unwrap_or_default();
+    if !library.has(variant) {
+        return Err(ToolError(format!("{} has no {} variant. Check listIconLibraries.", library.label(), variant.id())));
+    }
+    let mut missing = Vec::new();
+    for name in names {
+        let name = name.as_str().filter(|s| !s.trim().is_empty() && s.len() <= 128)
+            .ok_or("Each icon needs a non-blank name of up to 128 bytes.")?;
+        if !sheet_icons::contains(library, name, variant) {
+            missing.push(name);
+        }
+    }
+    Ok(json!({ "missing": missing }))
+}
+
 fn choice(args: &Value) -> Result<(Library, &str, Variant), ToolError> {
     let library = Library::parse(str_arg(args, "library")?)
         .ok_or_else(|| ToolError(format!("Choose {}. Use listIconLibraries for available variants.", Library::choices())))?;

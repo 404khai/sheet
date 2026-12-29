@@ -42,13 +42,10 @@ classes or conditions. They can also mask a later responsive rule.
 ## Write HTML into a design
 
 `writeHtml` imports plain HTML and optional `<style>` in one undoable step.
-Stream multi-section screens onto the canvas progressively: call `design` with
-`op:"createFrame"` first so the frame appears immediately. Write the shell +
-shared `<style>` (with `:root` variables) and first section with
-`parentId: frameId`, then append each
-remaining section inside the returned shell ID one call at a time. Pass
-`preview:"frame"` on the last section (or `preview:"final"` when done) to
-receive the enclosing frame PNG for inspection without an extra screenshot call.
+Build a screen in one write when it fits. On a long page, split at section
+boundaries and reuse the shell's `namedIds` and shared CSS. Pass
+`preview:"frame"` to keep working or `preview:"final"` to finish with a
+complete frame PNG. Inspect the result before making another edit.
 
 ```json
 {
@@ -87,8 +84,9 @@ Here's a **section** inside an existing shell, assuming the variables exist:
   one, page-level elements become separate top-level objects on Page 1.
 - The response includes `rootIds`, `revision`, `nodes`, `rules` and `warnings`.
   An HTML `id` or `data-name` is **not** a Sheet node ID. Get nested IDs via
-  `getTreeSummary`. Keep a map of frame → content root → important controls.
-- Write one meaningful section at a time (5,000 imported nodes maximum per call); never pack a whole multi-section screen into one monolithic `writeHtml` call.
+  the returned `namedIds` for up to 32 distinct `data-name` labels, or use
+  `getTreeSummary` for other IDs. Save `stylesheetIds` for later edits.
+- Allow up to 5,000 imported nodes per write.
   `cssScope:"local"` restricts new selectors to the inserted elements
   and their descendants; `:root` binds to the new roots. Wrap bare text in an
   element. Keyframes require shared CSS. Existing rules still cascade in.
@@ -100,13 +98,42 @@ Here's a **section** inside an existing shell, assuming the variables exist:
   warnings for dropped content or component props. For interactive behavior,
   use [prototype records](prototypes.md), not inline scripts.
 
+### Repeated rows
+
+If the live `writeHtml` description includes `rows:`, write the repeated
+structure once. Each row becomes separate, editable layers. For example,
+the following creates two buttons with different icons and text.
+
+```html
+<nav>
+  <button data-sheet-repeat="rows:Search|search;Save|bookmark" data-name="{0}">
+    <sheet-icon name="{1}" size="18"/>{0}
+  </button>
+</nav>
+```
+
+Separate rows with `;` and cells with `|`. Reference every column by its
+zero-based index, starting at `{0}`. Each row must have the same number
+of cells. Use ordinary HTML for values containing either separator.
+Cells fill text and attribute values once. A cell cannot complete an HTML
+entity in the template. With cell `#65`, `&{0};` displays the literal `&#65;`.
+
+Use lowercase HTML with `class`, `style`, `data-name`, `title` or `aria-label`.
+Icons also accept `name`, `library`, `variant`, `size` and `stroke-width`.
+Only numbers can fill inline style placeholders. Keep units in the template,
+as in `style="height:{1}px"`. Put shared rules in `<style>` outside the group.
+Leave out IDs, nested repeats and component tags. A group can have up to
+128 rows with up to 16 cells each. A template text node can contain up to
+5,120 bytes before entity decoding. After substitution, keep each decoded
+text node and each layer's combined attributes within 1 KiB of UTF-8.
+Expanded layers count toward the import limit.
+
 ## Pages and naming
 
-Page 1 is empty when a design is created and has no edge. For a new screen,
-variant or design system, call `design` with `op:"createFrame"` and either a
-preset from `listFramePresets` or explicit dimensions. Then stream sections
-inside the new `frameId` (use `cssScope:"local"` for styles specific to the new frame, and
-reuse existing tokens and components). Omit `left` and `top` to find free
+Page 1 starts empty and has no edge. For an independent variant, pass
+`cssScope:"local"` and reuse existing tokens and components. For custom
+placement, call `design` with `op:"createFrame"` and a preset or dimensions.
+Write inside the returned `frameId`. Omit `left` and `top` to find free
 space, or set one to align a row or column. Supplying both sets the exact
 position and can cover existing work. Use canvas coordinates from
 `getComputedStyles` when a specific location is requested. On open pages
@@ -126,11 +153,23 @@ Name layers you will want to find again with `data-name` (`"Nav"`, `"Hero"`,
 
 ### Phone mockups
 
-Use `createFrame` with the requested phone preset. Default to `iPhone 18 Pro`
-(402 × 874) or `Google Pixel 11` (412 × 924) for Android. Pass `frameId` as
-`parentId` to `writeHtml` and keep the frame itself when replacing content.
-The screen supports inline-size container queries. Its body, camera and editable
-status bar draw automatically, even on a blank frame.
+When the live `writeHtml` schema includes `preset`, create a frame and its
+content in one undoable step. Use the requested phone or default to
+`iPhone 18 Pro` (402 × 874, safe top/bottom 62/34 px) or `Google Pixel 11`
+(412 × 924, 60/24 px). `name` labels the frame. Use `pageId` for another page.
+Omit `parentId` and `replaceId` when creating a preset. For example, this
+section starts a new screen.
+
+```json
+{"designId":"D","expectedRevision":0,"idempotencyKey":"wallet-1","preset":"iPhone 18 Pro","name":"Wallet","statusBar":{"tone":"light"},"html":"<main data-name='Wallet body' style='height:100%;box-sizing:border-box;padding:78px 24px 48px;background:#123734;color:white'>Wallet</main>","preview":"frame"}
+```
+
+The response gives the enclosing `frameId` and the content's `rootIds`.
+For a later append or replacement, omit `preset`, `name` and `statusBar`
+and target the existing layer. With an unfamiliar safe area, explicit
+coordinates or an older server, use `createFrame` first and pass its
+`frameId` as `parentId` to `writeHtml`. Both paths support inline-size
+container queries and include the device, camera and editable status bar.
 
 Read `device.safeArea` from the response. Fill the entire screen with the app
 background. Apply the top inset once inside the header and the bottom inset
@@ -361,6 +400,7 @@ custom marks; don't approximate familiar icons with emoji or text characters.
 **Choose by action, then by drawing.** Read the selected SVG’s `icon` in `getSelection` or look at its neighbours with `getWebScreenshot`. Match the same library, optical size, weight, colour and active-state convention. Keep one family per toolbar. If the action is already clear, don't add an icon just to fill space.
 
 - Name the action first: magnifier for search, sliders for filters, pencil for edit, bookmark for save-for-later, heart for favourite, trash for delete. Don't use a gear for every configuration task or a heart for every save action. Use text alongside unfamiliar or destructive actions.
+- For several proposed names, call `catalog` once with `{"op":"searchIcons","names":["search","arrow-right","heart"]}`. This checks Lucide regular by default. Choose one `library` and `variant` per batch of 1–64 names. Only misses appear in `missing`. Case, spaces and hyphens follow the same rules as inline icons. Omit `query` and `limit`.
 - Check `listIconLibraries {}` for supported variants. Search for a **shape** as well as a verb: `searchIcons {"library":"phosphor","query":"magnifying glass","limit":4}`. Names vary by family; a generic magnifier is not the zoom-in icon. Use returned names, not guesses.
 - Compare unfamiliar candidates at the intended size before inserting. Call `catalog` with `op:"previewIcons"` for a left-to-right PNG and a legend without writing to the design:
 

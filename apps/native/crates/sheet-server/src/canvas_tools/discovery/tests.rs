@@ -209,6 +209,20 @@ fn authored_token_and_resolved_style_search_follow_the_cascade() {
 }
 
 #[test]
+fn an_empty_selection_only_marks_a_verified_blank_target() {
+    let f = Fixture::new();
+    f.db.set_editor_focus(&EditorFocus { design_id: f.design.clone(), ..Default::default() }).expect("focus");
+    let compact = json!({"compact":true,"maxBytes":512});
+    assert_eq!(f.call("getSelection", compact.clone())["blank"], true);
+    assert_eq!(f.call("getSelection", json!({}))["blank"], true);
+    assert!(f.call("getSelection", json!({"designId":"another"})).get("blank").is_none());
+    f.call("writeHtml", json!({"html":"<main>Existing</main>"}));
+    assert!(f.call("getSelection", compact).get("blank").is_none());
+    let imported = f.db.get(&f.design).expect("document").document;
+    assert!(!crate::tools::is_blank(&imported, 0));
+}
+
+#[test]
 fn partial_styles_are_opt_in_and_compact_selection_is_guarded() {
     let f = Fixture::new();
     let written = f.call("writeHtml", json!({"html":"<section data-name='Board'><div style='font-weight:700'>Secret</div></section><div>Other</div>"}));

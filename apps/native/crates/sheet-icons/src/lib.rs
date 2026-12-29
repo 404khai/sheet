@@ -507,6 +507,11 @@ pub fn count(library: Library) -> usize {
     library.index(Variant::Regular).entries.len()
 }
 
+/// Exact name lookup using the same index as `icon`, without decoding SVG paths.
+pub fn contains(library: Library, name: &str, variant: Variant) -> bool {
+    library.has(variant) && library.index(variant).get(&normalize(name)).is_some()
+}
+
 /// `None` when the library has no such icon or does not draw `variant`.
 pub fn icon(library: Library, name: &str, variant: Variant) -> Option<Icon> {
     if !library.has(variant) {

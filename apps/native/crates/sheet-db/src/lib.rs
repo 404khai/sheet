@@ -303,6 +303,8 @@ CREATE TABLE IF NOT EXISTS `design` (`id` text NOT NULL, `user_id` text NOT NULL
 CREATE INDEX IF NOT EXISTS `design_user_id_idx` ON `design` (`user_id`);
 -- Revision and listing queries can stay on the index, off the large document rows.
 CREATE INDEX IF NOT EXISTS design_head_idx ON design (user_id, id, revision, archived_at, updated_at, created_at, name);
+-- Name resolution does not need to touch this index on every canvas revision.
+CREATE INDEX IF NOT EXISTS design_active_name_idx ON design (user_id, name, id) WHERE archived_at IS NULL;
 CREATE TABLE IF NOT EXISTS `canvas_transaction` (`design_id` text NOT NULL, `user_id` text NOT NULL, `author_user_id` text, `target_key` text NOT NULL, `transaction_id` text NOT NULL, `base_revision` integer NOT NULL, `revision` integer NOT NULL, `transaction` text NOT NULL, `created_at` integer NOT NULL, PRIMARY KEY(`user_id`, `design_id`, `target_key`, `transaction_id`), FOREIGN KEY (`design_id`,`user_id`) REFERENCES `design`(`id`,`user_id`) ON UPDATE no action ON DELETE cascade);
 CREATE INDEX IF NOT EXISTS `canvas_transaction_target_revision_idx` ON `canvas_transaction` (`user_id`,`design_id`,`target_key`,`revision`);
 CREATE TABLE IF NOT EXISTS canvas_receipt (
@@ -508,9 +510,29 @@ impl Db {
         };
         let q = format!("SELECT id, name, revision, created_at, updated_at
             FROM design INDEXED BY design_head_idx WHERE user_id = ?1 AND {filter} ORDER BY updated_at DESC");
-        let mut stmt = self.conn.prepare_cached(&q).map_err(sql("list design heads"))?;
+        self.read_heads(&q, params![LOCAL_USER])
+    }
+
+    /// Exact, case-sensitive matches only. Avoid materializing every unrelated
+    /// design or its document for a name lookup in a large library.
+    pub fn active_heads_named(&self, name: &str) -> Result<Vec<DesignHead>, DbError> {
+        if let Some(mut rows) = self.outbox.listed() {
+            rows.retain(|d| d.name == name);
+            return Ok(rows);
+        }
+        // Find IDs by name, then read the current revision from the covering
+        // index. The large document rows stay out of both lookups.
+        self.read_heads("SELECT h.id, h.name, h.revision, h.created_at, h.updated_at
+            FROM design AS d INDEXED BY design_active_name_idx
+            CROSS JOIN design AS h INDEXED BY design_head_idx ON h.user_id = d.user_id AND h.id = d.id
+            WHERE d.user_id = ?1 AND d.name = ?2 AND d.archived_at IS NULL ORDER BY h.updated_at DESC",
+            params![LOCAL_USER, name])
+    }
+
+    fn read_heads(&self, query: &str, bindings: impl rusqlite::Params) -> Result<Vec<DesignHead>, DbError> {
+        let mut stmt = self.conn.prepare_cached(query).map_err(sql("list design heads"))?;
         let rows = stmt
-            .query_map(params![LOCAL_USER], |r| Ok(DesignHead { id: r.get(0)?, name: r.get(1)?, revision: r.get(2)?, created_at: r.get(3)?, updated_at: r.get(4)? }))
+            .query_map(bindings, |r| Ok(DesignHead { id: r.get(0)?, name: r.get(1)?, revision: r.get(2)?, created_at: r.get(3)?, updated_at: r.get(4)? }))
             .map_err(sql("list design heads"))?;
         rows.collect::<Result<Vec<_>, _>>().map_err(sql("read design heads"))
     }
@@ -532,14 +554,13 @@ impl Db {
         // A web editor's remote listing and its local copy have no shared snapshot.
         if let Some(list) = self.outbox.listed() { return Ok(DesignLookup::List(list)); }
         let tx = self.conn.unchecked_transaction().map_err(sql("begin design lookup"))?;
-        let list = self.design_heads(Listing::Active)?;
-        let mut matches = list.iter().filter(|head| head.name == name);
-        let lookup = match (matches.next(), matches.next()) {
-            (Some(head), None) => {
+        let matches = self.active_heads_named(name)?;
+        let lookup = match matches.as_slice() {
+            [head] => {
                 let (summary, document) = self.current_design(&head.id)?;
                 DesignLookup::Unique(summary, document)
             }
-            _ => DesignLookup::List(list),
+            _ => DesignLookup::List(self.design_heads(Listing::Active)?),
         };
         tx.commit().map_err(sql("finish design lookup"))?;
         Ok(lookup)
@@ -1794,7 +1815,11 @@ mod tests {
         let mut db = Db::in_memory().expect("db");
         let design = db.create("Board").expect("design");
         let other = db.create("Board").expect("duplicate");
+        db.create("Board 2").expect("other name");
+        assert_eq!(db.active_heads_named("Board").expect("both").len(), 2);
+        assert!(db.active_heads_named("board").expect("case sensitive").is_empty());
         db.set_archived(&other.id, true).expect("archive duplicate");
+        assert_eq!(db.active_heads_named("Board").expect("one active").len(), 1);
         let DesignLookup::Unique(summary, doc) = db.lookup_design("Board").expect("lookup") else { panic!("unique active name") };
         assert_eq!(summary.id, design.id);
         assert_eq!(doc.name, "Board");
@@ -1803,6 +1828,8 @@ mod tests {
         db.record_edits();
         db.take_list(listed.clone());
         db.rename(&design.id, "Local rename").expect("rename local copy");
+        assert_eq!(db.active_heads_named("Board").expect("owner's name")[0].id, design.id);
+        assert!(db.active_heads_named("Local rename").expect("no local fallback").is_empty());
         assert!(matches!(db.lookup_design("Board"), Ok(DesignLookup::List(rows)) if rows == listed));
     }
 
