@@ -159,18 +159,12 @@ Call `edit` to set tokens:
 }
 ```
 
-Call `design` to create a frame. Use `frameId` as `F` and read
-`device.safeArea` (here 62 top and 34 bottom).
-
-```json
-{"op":"createFrame","designId":"D","preset":"iPhone 18 Pro","name":"Pier 11 · Northbound"}
-```
-
-`writeHtml` with `designId: D`, `parentId: F`. Reserve the inset **inside**
-the colored header and below the final control. The built-in status bar
-uses light icons over this dark header. Check them in the preview.
-`getTreeSummary` will give
-the nested list's ID `L`; `rootIds[0]` is the main element, not the list.
+Call `writeHtml` with `designId:D`, the latest `expectedRevision`,
+`preset:"iPhone 18 Pro"`, `name:"Pier 11 · Northbound"` and the HTML below.
+On older servers, call `design` with `op:"createFrame"` first and use
+`parentId` for the write. Keep `frameId` as `F` and `namedIds.Sailings` as
+`L` for the next step. Reserve 62 px inside the header and 34 px below the
+last control for the device. Check the built-in status bar in the preview.
 
 ```html
 <style>

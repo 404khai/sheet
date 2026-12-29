@@ -2,7 +2,7 @@
 # ? marks an optional flat field; a standalone tool repeats its name as its operation.
 
 [context] readOnlyHint
-listDesigns(name?)
+listDesigns(compact?,name?)
 getSelection(compact?,cursor?,designId?,limit?,maxBytes?,strict?)
 listPages(designId)
 listAgents(designId)
@@ -21,7 +21,7 @@ getPlayUrl(compare?,designId,device?,rootId)
 [catalog] readOnlyHint
 listFramePresets(group?)
 listIconLibraries()
-searchIcons(library?,limit?,query?,variant?)
+searchIcons(library?,limit?,names?,query?,variant?)
 previewIcons(icons,size?)
 listShaders(compact?,shader?)
 listAssets(designId?)
@@ -52,7 +52,7 @@ shareDesign(designId)
 finishWork(designId)
 
 [writeHtml]
-writeHtml(cssScope?,designId,expectedRevision?,html,idempotencyKey?,label?,pageId?,parentId?,preview?,replaceId?)
+writeHtml(cssScope?,designId,expectedRevision?,html,idempotencyKey?,label?,name?,pageId?,parentId?,preset?,preview?,replaceId?,statusBar?)
 
 [setText]
 setText(designId,expectedRevision?,idempotencyKey?,nodeId,text)

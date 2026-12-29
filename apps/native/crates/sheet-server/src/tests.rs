@@ -1533,6 +1533,112 @@ fn inline_icons_keep_their_size_in_stretched_rows_and_headless_pngs() {
 }
 
 #[test]
+fn repeated_rows_resolve_each_icon_and_match_the_full_frame_pixels() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let a = db.create("Toolbar").expect("design").id;
+    let b = db.create("Toolbar").expect("reference").id;
+    let write = |id: &str, body: &str| ctx.call("writeHtml", &json!({
+        "designId":id, "expectedRevision":0, "idempotencyKey":"toolbar", "preview":"final",
+        "html":format!("<style>main{{display:flex;gap:12px;width:300px;height:80px}}button{{display:flex;align-items:center}}</style><main>{body}</main>"),
+    })).map_err(|e| e.0);
+    let template = "<button data-name='{0}' data-sheet-repeat='rows:Search|search;Save|bookmark'><sheet-icon name='{1}' size='18'/>{0}</button>";
+    assert!(write(&a, &template.replace("bookmark", "no-such-glyph-xyz")).is_err());
+    assert_eq!(db.revision(&a).expect("unchanged"), Some(0));
+    let rows = write(&a, template).expect("rows");
+    let full = write(&b, "<button data-name='Search'><sheet-icon name='search' size='18'/>Search</button><button data-name='Save'><sheet-icon name='bookmark' size='18'/>Save</button>").expect("reference");
+    assert_eq!(rows["warnings"], json!([]));
+    assert_eq!(rows["nodes"], full["nodes"]);
+    assert_ne!(rows["namedIds"]["Save"], rows["namedIds"]["Search"]);
+    assert_eq!(rows["finished"], true);
+    assert_eq!(rows[crate::tools::CONTENT_KEY][1], full[crate::tools::CONTENT_KEY][1]);
+    assert_eq!(db.get(&a).expect("document").document.portable_html(), db.get(&b).expect("reference").document.portable_html());
+}
+
+#[test]
+fn writing_a_preset_matches_a_separate_frame_and_content_in_one_guarded_edit() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let shared = crate::Shared::new(Default::default(), ctx.presence.clone());
+    let write = |args: Value| crate::tool_catalog::call(&shared, &ctx, "writeHtml", &args).0.map_err(|e| e.0);
+    let id = db.create("Phone").expect("design").id;
+    let old = db.create("Phone").expect("reference").id;
+    let html = "<style>main{padding:62px 20px 34px;background:#ffeede}</style><main data-name='Body'>Hello</main><footer>More</footer>";
+    let preset = "iPhone 18 Pro";
+    let bar = json!({"tone":"dark","battery":62});
+    let mut args = json!({"designId":id,"expectedRevision":0,"idempotencyKey":"screen","html":html,"preset":preset,"name":"Wallet","statusBar":bar});
+    for (field, invalid) in [
+        ("parentId", json!("missing")), ("replaceId", json!("missing")), ("pageId", json!("missing")),
+        ("preset", json!("typo")), ("preset", json!("")), ("preset", json!(false)),
+        ("statusBar", json!({"battery":101})), ("statusBar", Value::Null), ("preset", json!("Desktop")),
+        ("html", json!("<style>p{color:red}</style>")), ("html", json!("<sheet-icon name='no-such-icon'/>")),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = invalid;
+        assert!(write(bad).is_err());
+        assert_eq!(db.revision(&id).expect("unchanged"), Some(0));
+    }
+    let receipt = write(args.clone()).expect("joint edit");
+    assert_eq!(receipt["revision"], 1);
+    assert_eq!(receipt["rootIds"][0], receipt["namedIds"]["Body"]);
+    assert_eq!(receipt["rootIds"].as_array().expect("content").len(), 2);
+    args["preview"] = json!("final");
+    args["statusBar"] = json!({"battery":62,"tone":"dark"});
+    let retry = write(args.clone()).expect("same key, add preview");
+    assert_eq!(retry["duplicate"], true);
+    assert_eq!(retry["finished"], true);
+    assert_eq!(retry["preview"]["rootId"], receipt["frameId"]);
+    let frame = ctx.call("createFrame", &json!({"designId":old,"preset":preset,"name":"Wallet","statusBar":bar})).unwrap_or_else(|e| panic!("{}", e.0));
+    assert_eq!(receipt["device"], frame["device"]);
+    let reference = write(json!({"designId":old,"parentId":frame["frameId"],"html":html,"preview":"final"})).expect("reference");
+    assert_eq!(retry[crate::tools::CONTENT_KEY][1], reference[crate::tools::CONTENT_KEY][1]);
+    let doc = db.get(&id).expect("saved").document;
+    let other = db.get(&old).expect("reference").document;
+    assert_eq!(doc.roots, [receipt["frameId"].as_str().expect("frame")]);
+    assert_eq!(doc.element(&doc.roots[0]).expect("frame").attributes, other.element(&other.roots[0]).expect("frame").attributes);
+    assert_eq!(doc.nodes.len(), other.nodes.len());
+    assert_eq!(doc.portable_html(), other.portable_html());
+    assert_eq!(doc.to_css(), other.to_css());
+    let mut other_bar = args.clone();
+    other_bar["statusBar"] = json!({"tone":"light"});
+    assert!(write(other_bar).is_err());
+    args["preset"] = json!("Android");
+    assert!(write(args.clone()).is_err(), "a different preset changes the retry intent");
+    args["idempotencyKey"] = json!("second");
+    assert_eq!(write(args).expect("stale")["reason"], "stale");
+    assert_eq!(db.revision(&id).expect("no second insert"), Some(1));
+}
+
+#[test]
+fn writing_a_preset_respects_page_bounds_and_never_ignores_frame_options() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let id = db.create("Variants").expect("design").id;
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let write = |mut args: Value| {
+        args["designId"] = json!(id);
+        args["html"] = json!("<style>p{color:red}</style><p>Content</p>");
+        ctx.call("writeHtml", &args).map_err(|e| e.0)
+    };
+    assert!(write(json!({"name":"Unused"})).is_err());
+    assert!(write(json!({"statusBar":{"tone":"light"}})).is_err());
+    let page = ctx.call("createPage", &json!({"designId":id,"width":402,"height":874})).unwrap_or_else(|e| panic!("{}", e.0));
+    let args = json!({"pageId":page["pageId"],"preset":"iPhone 18 Pro","cssScope":"local"});
+    let first = write(args.clone()).expect("first frame");
+    assert_eq!(first["revision"], 2);
+    let saved = db.get(&id).expect("document").document;
+    let frame = first["frameId"].as_str().expect("frame");
+    let body = first["rootIds"][0].as_str().expect("body");
+    assert_eq!(saved.nodes[frame].parent_id(), page["pageId"].as_str());
+    assert_eq!(saved.nodes[body].parent_id(), Some(frame));
+    assert!(saved.element(body).expect("content").attributes.keys().any(|k| k.starts_with("data-scope_")));
+    assert!(write(args).is_err(), "the page is full");
+    assert_eq!(db.get(&id).expect("unchanged").document, saved);
+}
+
+#[test]
 fn write_html_previews_the_committed_frame_and_finishes_only_on_request() {
     let dir = tempfile::tempdir().expect("catalog");
     let presence = crate::Presence::default();
@@ -1845,6 +1951,63 @@ fn hybrid_dispatch_preserves_native_edit_and_comment_contracts() {
     let (threads, failed) = mcp_call(addr, &sid, "review", json!({"op":"listComments","designId":design,"nodeId":frame}));
     assert!(!failed && threads[0]["id"] == comment["id"], "{threads}");
     disconnect(addr, &sid);
+}
+
+#[test]
+fn compact_name_lookup_lists_only_exact_active_matches_without_an_outline() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let shared = crate::Shared::new(Default::default(), Default::default());
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &shared.presence, screenshots: &shared.screenshots, pages: &shared.pages };
+    let context = |args| crate::tool_catalog::call(&shared, &ctx, "context", &args).0.map_err(|e| e.0);
+    let id = db.create("Studio").expect("blank").id;
+    let list = || context(json!({"op":"listDesigns"})).expect("all");
+    let named = || context(json!({"op":"listDesigns","name":"Studio"})).expect("named");
+    let exact = || context(json!({"op":"listDesigns","name":"Studio","compact":true})).expect("filtered");
+    assert_eq!(list()[0]["blank"], true);
+    assert_eq!(named()["blank"], true);
+    assert_eq!(exact()[0]["id"], id);
+    assert!(list()[0]["next"].as_str().is_some_and(|s| s.contains("writeHtml")));
+    assert!(context(json!({"op":"listDesigns","compact":"false","name":"Studio"})).is_err());
+    db.create("Other").expect("unrelated");
+    let second = db.create("Studio").expect("another").id;
+    assert_eq!(named(), list());
+    assert_eq!(exact().as_array().expect("both").len(), 2);
+    assert_eq!(context(json!({"op":"listDesigns","name":"studio","compact":true})).expect("case"), json!([]));
+    db.set_archived(&second, true).expect("archive");
+    ctx.call("writeHtml", &json!({"designId":id,"html":"<main>Content</main>"})).unwrap_or_else(|e| panic!("{}", e.0));
+    assert_eq!(exact(), json!([{"id":id,"name":"Studio","revision":1}]));
+    assert!(named()["outline"].as_str().is_some_and(|s| s.contains("Content")));
+    assert!(named().get("blank").is_none());
+    assert!(list().as_array().expect("all").iter().all(|d| d.get("next").is_none()));
+}
+
+#[test]
+fn checking_icon_names_agrees_with_inline_icons_without_changing_search() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let shared = crate::Shared::new(Default::default(), Default::default());
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &shared.presence, screenshots: &shared.screenshots, pages: &shared.pages };
+    let search = |mut args: Value| {
+        args["op"] = json!("searchIcons");
+        crate::tool_catalog::call(&shared, &ctx, "catalog", &args).0.map_err(|e| e.0)
+    };
+    let names = ["search", "ArrowRight", "not-an-icon-xyz", "arrow right", "arrow-right", "heart", "house"];
+    for (library, variant) in [("lucide", "regular"), ("phosphor", "bold"), ("hugeicons", "regular")] {
+        let misses = names.iter().filter(|n| sheet_icons::inline_icon(library, n, Some(variant)).is_none()).collect::<Vec<_>>();
+        let checked = search(json!({"library":library,"variant":variant,"names":names})).expect("batch");
+        assert_eq!(checked, json!({"missing":misses}));
+    }
+    assert_eq!(search(json!({"names":vec!["search"; 64]})).expect("all available"), json!({"missing":[]}));
+    assert_eq!(search(json!({"library":"lucide","query":"play","limit":1})).expect("search")[0]["name"], "Play");
+    for bad in [
+        json!({"names":[]}), json!({"names":vec!["search"; 65]}), json!({"names":["search",null]}),
+        json!({"names":[" "]}), json!({"names":["x".repeat(129)]}), json!({"names":"heart"}),
+        json!({"names":["heart"],"query":"star"}), json!({"names":["heart"],"limit":1}),
+        json!({"names":["heart"],"library":1}), json!({"names":["heart"],"variant":"bold"}),
+    ] {
+        assert!(search(bad.clone()).is_err(), "{bad}");
+    }
 }
 
 #[test]

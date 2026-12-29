@@ -190,6 +190,18 @@ impl Call<'_> {
         let replace = opt_str(args, "replaceId");
         let parent = opt_str(args, "parentId");
         let page = opt_str(args, "pageId");
+        let preset = discovery::optional_id(args, "preset")?;
+        if preset.is_some() && (parent.is_some() || replace.is_some()) {
+            return Err(ToolError("A preset creates a new frame. Omit parentId and replaceId. Nothing was imported.".into()));
+        }
+        let name = discovery::optional_id(args, "name")?;
+        let bar = args.get("statusBar").map(|v| {
+            v.as_object().map(|settings| settings.iter().collect::<BTreeMap<_, _>>())
+                .ok_or("Pass statusBar as an object, or omit it. Nothing was imported.")
+        }).transpose()?;
+        if preset.is_none() && (name.is_some() || bar.is_some()) {
+            return Err(ToolError("Use name and statusBar only with a new preset frame. Nothing was imported.".into()));
+        }
         let label = match args.get("label") {
             Some(_) => str_arg(args, "label")?,
             None => "Write HTML",
@@ -202,10 +214,22 @@ impl Call<'_> {
         };
         // Rendering is a response option. Keep it out of both the edit fingerprint
         // and the stored receipt, so retrying a committed write never stores a PNG.
-        let mut result = self.edit(args, ("writeHtml", html, replace, parent, page, label, scope == CssScope::Local), |doc| {
+        let intent = ("writeHtml", html, replace, parent, page, label, scope == CssScope::Local);
+        let build = |doc: &Arc<Document>| {
             if let Some(page) = page && !doc.is_page_node(page) {
                 return Err(ToolError(format!("`{page}` is not a page of this design; call listPages for page ids. Nothing was written.")));
             }
+            // Plan against the frame without persisting an empty intermediate revision.
+            // Import validation, components and local CSS see the same parent as a
+            // separate createFrame followed by writeHtml.
+            let frame = if preset.is_some() { Some(self.plan_frame(doc, args)?) } else { None };
+            let staged;
+            let (doc, parent) = if let Some((node, _)) = &frame {
+                staged = doc.apply(&Transaction::new(label, vec![Operation::NodeInsert { node: node.clone() }]))?.document;
+                (&staged, Some(node.id()))
+            } else {
+                (doc.as_ref(), parent)
+            };
             let target = match replace {
                 Some(id) => Target::Replace { id },
                 None => Target::Append { parent: parent.or(page) },
@@ -216,6 +240,9 @@ impl Call<'_> {
                 FramePositioning::Estimate
             };
             let plan = doc.plan_html(html, target, scope, Some(sheet_icons::inline_icon), placement).map_err(ToolError)?;
+            if frame.is_some() && plan.roots.is_empty() {
+                return Err(ToolError("Give the new frame content to import. Nothing was inserted.".into()));
+            }
             if preview {
                 let container = parent.or_else(|| replace.and_then(|id| doc.nodes.get(id)?.parent_id()));
                 let inside_frame = container.is_some_and(|id| !doc.is_page_node(id));
@@ -296,8 +323,19 @@ impl Call<'_> {
                 let page = parent.or(page).map(str::to_owned);
                 crate::frame_placement::place_import(self.db, doc, &page, &mut tx, &plan.roots)?;
             }
+            if let Some((node, info)) = frame {
+                result["frameId"] = json!(node.id());
+                if let Some(device) = info.get("device") { result["device"] = device.clone(); }
+                result["nodes"] = json!(plan.node_count + 1);
+                tx.operations.insert(0, Operation::NodeInsert { node });
+            }
             Ok((tx, result))
-        })?;
+        };
+        // Keep existing receipt fingerprints byte-for-byte compatible.
+        let mut result = match preset {
+            Some(preset) => self.edit(args, (intent, preset, name, bar), build)?,
+            None => self.edit(args, intent, build)?,
+        };
         if preview && result["applied"] == true {
             self.screenshots.attach_frame(self.db, args, &mut result);
         }
@@ -394,12 +432,15 @@ impl Ctx<'_> {
         };
         let ids: Vec<_> = focus.selection.iter().filter(|id| doc.nodes.contains_key(id)).collect();
         let secs = (now_ms() - at).max(0) / 1000;
+        let blank = note.is_none() && focus.page_id.is_none() && focus.selection.is_empty()
+            && crate::tools::is_blank(&doc, revision);
         if compact {
             let page = discovery::Page::new(args, ("getSelection", &focus.design_id, &focus.page_id, revision, &ids))?;
             let mut result = json!({
                 "open":true, "designId":focus.design_id, "name":clip(&doc.name, 60),
                 "pageId":focus.page_id, "revision":revision, "secondsAgo":secs, "selection":[],
             });
+            if blank { result["blank"] = json!(true); }
             if let Some(note) = note { result["note"] = json!(note); }
             return page.collect(result, "selection", &ids, |&id| Ok((id.as_str(), describe(id))));
         }
@@ -407,10 +448,12 @@ impl Ctx<'_> {
             return Err(ToolError("Pass `compact:true` to page the selection without HTML.".into()));
         }
         let nodes: Vec<_> = ids.into_iter().map(|id| describe(id)).collect();
-        Ok(json!({
+        let mut result = json!({
             "open": true, "designId": focus.design_id, "name": doc.name, "pageId": focus.page_id,
             "revision": revision, "selection": nodes, "updatedAt": iso(*at), "secondsAgo": secs, "note": note,
-        }))
+        });
+        if blank { result["blank"] = json!(true); }
+        Ok(result)
     }
 
     pub fn get_computed_styles(&self, args: &Value) -> Out {

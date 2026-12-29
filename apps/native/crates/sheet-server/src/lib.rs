@@ -161,25 +161,14 @@ const MAX_BODY: usize = 8 * 1024 * 1024;
 const WORKERS: usize = 16;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub const INSTRUCTIONS: &str = r#"Use context({op:"listDesigns",name}) for a unique match's ID, revision and outline, or the list if ambiguous or missing. Renames keep the revision. If edit permission depends on the name, confirm the ID independently. Use context op=getSelection only for an active editor or selection. Grouped calls take flat fields next to op, never an args object. Standalone tools take no op.
+pub const INSTRUCTIONS: &str = r#"Groups take flat {op,...}. ? marks optional fields. Standalone tools take no op. For the active editor use context({op:"getSelection",compact:true}). For a name use context({op:"listDesigns",name}) for ID, revision and outline, or compact:true for exact matches only. Renames keep revisions. Verify the ID independently if permission depends on the name.
 
-Design: one dominant idea, 2-3 restrained grounds plus one accent, aligned spacing, clear hierarchy, >=4.5:1 body contrast. No dead space or clipping.
+On a new or blank:true canvas, go straight to writeHtml({designId,expectedRevision,html,preview:"final"}). Page 1 needs no pageId. The PNG is the visual check. Inspect it, fix real defects at their source. finished:true ends presence, otherwise use design op=finishWork when done.
+- One screen per write. Desktop: sized root and shared <style>. Phone: add preset (optional name, statusBar), fill the frame, inset controls once. Defaults "iPhone 18 Pro" 402×874 safe top/bottom 62/34, "Google Pixel 11" 412×924 safe 60/24. Bar and camera included. For unknown sizes use design op=createFrame then write inside parentId:frameId.
+- One distinctive idea, clear hierarchy, aligned spacing, >=4.5:1 body contrast. Check wrapping and clipping. Use system-ui for system text, shared classes, and simple inline SVG (no defs, url(#...) or clip-path). Use <i data-sheet-repeat='height:14 28 20'/> for marks and <li data-sheet-repeat='rows:Tea|3;Coffee|4'><b>{0}</b>{1}</li> for lists. Use <sheet-icon name='search'/> (Lucide) for standard icons. Check unfamiliar names together via catalog op=searchIcons names:[...]. Use previewIcons if ambiguous.
+- Separate variants: cssScope:"local", omit parentId and replaceId. For glass over artwork: -sheet-material:liquid-glass or vibrancy. For requested kits: catalog op=listUiKits then insert op=insertUiKit with JSX. Use insert op=insertThree for 3D, captureWebsite for site copies.
 
-Build in few calls:
-- New design, or blank:true: skip discovery and start building.
-- Desktop screen: one writeHtml with a sized root (<div data-name="…" style="width:1200px;height:800px">), shared <style> classes and preview:"final".
-- Mobile or multi-section: design op=createFrame (omit left/top), then 1-2 writeHtml calls with parentId set to the frame ID, preview:"final" on the last.
-- For phones use the requested preset. Default to "iPhone 18 Pro", or "Google Pixel 11" for Android. The mockup includes an editable status bar. Fill to the edges, inset controls by device.safeArea once and check contrast in the preview. Never draw a second bar or camera.
-- Keep markup lean: <sheet-icon name='search'/> for icons, <i class='bar' data-sheet-repeat='height:14 28 20'/> for repeated marks, CSS gradients, and simple inline <svg> (no <defs>, url(#...) or clip-path).
-- For Apple materials put -sheet-material on the foreground box over artwork. Use liquid-glass or liquid-glass-clear for controls, vibrancy, vibrancy-sidebar or vibrancy-popover for panels. Append dark for dark glass. The canvas and screenshots show it without Play.
-- Match nearby icons. Use catalog op=listIconLibraries for styles, searchIcons for names and previewIcons to compare ambiguous choices. Pick a familiar action, not decoration. Use insert op=insertIcon, edit op=styleIcon or a confirmed replaceIcon on the SVG root.
-- For procedural 3D, insert op=insertThree takes TypeScript with THREE, scene and camera provided. Add meshes to scene. Use mesh.userData.spin = [0, 0.5, 0] for Play. Export with format=three.
-- When asked for shadcn/ui or another UI kit: catalog op=listUiKits, then insert op=insertUiKit with the kit's own JSX (<Card><Button variant="outline">Save</Button></Card>). insert op=addUiKit adds a kit from shadcn's directory.
-- A separate screen or variant: omit parentId and replaceId, use cssScope:"local".
-
-Inspect the PNG once; fix real defects in one targeted call. If preview:"final" returns finished:true, do not call design op=finishWork.
-
-Read narrowly: inspect op=getTreeSummary, or use rootId/nodeIds on supported reads. Pass expectedRevision where supported for dependent writes; reuse idempotency keys only on identical retries. Website copies: insert op=captureWebsite. Code sync: catalog op=previewComponentSync first. Review: comment op=claimComment, fix, then comment op=resolveComment. Sheet keeps no versions; project designs are files in Git. Use Git there when asked."#;
+Read narrowly with inspect op=getTreeSummary, query, rootId or nodeIds. Use expectedRevision on dependent writes and reuse keys only on identical retries. Preview code sync first. Claim review threads before fixing and resolving. Project files use Git."#;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
