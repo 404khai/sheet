@@ -45,11 +45,17 @@ fn intern(name: &str) -> &'static str {
     leaked
 }
 
+#[cfg(target_os = "macos")]
+const UI_FONT: Family = Family::Named("System Font");
+#[cfg(not(target_os = "macos"))]
+const UI_FONT: Family = Family::Sans;
+
 /// The generic families and system aliases Rune draws with a system slot, not by name.
 pub(crate) fn system_family(name: &str) -> Option<Family> {
     match name.to_ascii_lowercase().as_str() {
         "monospace" | "ui-monospace" => Some(Family::SystemMono),
-        "sans-serif" | "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" => Some(Family::Sans),
+        "sans-serif" => Some(Family::Sans),
+        "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" => Some(UI_FONT),
         _ => None,
     }
 }
@@ -62,7 +68,9 @@ fn resolve_family(css: &str) -> Family {
             matches!(p.to_ascii_lowercase().as_str(), "sfmono-regular" | "menlo" | "monaco" | "consolas").then_some(Family::SystemMono)
         });
         if let Some(slot) = slot {
-            return if named.is_empty() { slot } else { Family::Named(intern(&named.join(", "))) };
+            if named.is_empty() { return slot; }
+            if let Family::Named(system) = slot { named.push(system.to_owned()); }
+            break;
         }
         match p.to_ascii_lowercase().as_str() {
             "" => {}
@@ -77,7 +85,8 @@ fn resolve_family(css: &str) -> Family {
 /// A CSS `font-family` list → Rune's family: generic names to Rune's slots, the rest by name.
 pub fn family(css: &str) -> Family {
     match css {
-        "" | "sans-serif" | "system-ui" | "-apple-system" | "ui-sans-serif" => return Family::Sans,
+        "" | "sans-serif" => return Family::Sans,
+        "system-ui" | "-apple-system" | "ui-sans-serif" => return UI_FONT,
         "monospace" | "ui-monospace" => return Family::SystemMono,
         _ => {}
     }

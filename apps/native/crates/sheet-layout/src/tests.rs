@@ -282,6 +282,119 @@ fn named((doc, l): &(Document, Layout), name: &str) -> [f32; 4] {
 }
 
 #[test]
+fn positioned_edges_keep_fractional_sizes_and_ancestor_offsets() {
+    let page = lay_html(
+        r#"<main style="position:absolute;left:0;top:0;width:200px;height:100px">
+        <div style="position:absolute;left:10.5px;top:3.25px;width:100px;height:60px">
+            <div id="rule" style="position:absolute;left:0;top:1.25px;width:0.5px;height:20.5px"></div>
+            <div id="bar" style="position:absolute;left:0.25px;right:0.5px;bottom:1px;height:0.5px"></div>
+            <div id="label" style="position:absolute;left:1.25px;top:4.5px;width:50px;line-height:16.5px">Label</div>
+        </div></main>"#,
+    );
+    assert_eq!(named(&page, "rule"), [10.5, 4.5, 0.5, 20.5]);
+    assert_eq!(named(&page, "bar"), [10.75, 61.75, 99.25, 0.5]);
+    let text = page.1.boxes.iter().find(|b| matches!(b.content, Content::Text(_))).expect("text leaf");
+    assert_eq!(&text.rect[..2], &[11.75, 7.75]);
+}
+
+#[test]
+fn fixed_box_keeps_subpixel_content_and_bounds() {
+    let (_, layout) = lay_html(r#"<div style="position:fixed;left:8.5px;top:12.25px;width:10.5px;height:8.5px;padding:0.25px;box-sizing:border-box"></div>"#);
+    let b = &layout.boxes[layout.boxes[0].children[0]];
+    assert_eq!(b.rect, [8.5, 12.25, 10.5, 8.5]);
+    assert_eq!(b.content_size, (10.0, 8.0));
+    assert_eq!(b.hit_bounds, [8.5, 12.25, 19.0, 20.75]);
+    assert_eq!(b.paint_bounds, b.hit_bounds);
+}
+
+#[test]
+fn auto_margin_with_zero_free_space_stays_rounded() {
+    let page = lay_html(
+        r#"<main style="position:absolute;left:0;top:0;width:100px;height:100px">
+        <div id="box" style="position:absolute;left:0.25px;right:0.25px;top:0.25px;bottom:0.25px;width:99.5px;height:99.5px;margin:auto"></div>
+        </main>"#,
+    );
+    assert_eq!(named(&page, "box"), [0.0, 0.0, 100.0, 100.0]);
+}
+
+#[test]
+fn end_anchored_percentage_size_keeps_edge_aligned() {
+    let page = lay_html(
+        r#"<main style="position:absolute;left:0;top:0;width:101px;height:101px">
+        <div id="h" style="position:absolute;right:0;top:0;width:25%;height:10px"></div>
+        <div id="v" style="position:absolute;left:0;bottom:0;width:10px;height:25%"></div>
+        </main>"#,
+    );
+    let h = named(&page, "h");
+    let v = named(&page, "v");
+    assert_eq!(h[0] + h[2], 101.0);
+    assert_eq!(h[0], h[0].round());
+    assert_eq!(v[1] + v[3], 101.0);
+    assert_eq!(v[1], v[1].round());
+}
+
+#[test]
+fn top_level_board_keeps_rounded_extent() {
+    let page = lay_html(
+        r#"<main id="board" style="position:absolute;left:10.5px;top:20.25px;width:100.5px;height:50.5px"></main>"#,
+    );
+    let [x, y, w, h] = named(&page, "board");
+    assert_eq!((x, y, w, h), (x.round(), y.round(), w.round(), h.round()));
+    assert_eq!([x, y, w, h], [11.0, 20.0, 100.0, 51.0]);
+}
+
+#[test]
+fn trailing_and_stretched_children_align_inside_rounded_board() {
+    let page = lay_html(
+        r#"<main id="board" style="position:absolute;left:10.5px;top:10.5px;width:100.5px;height:100.5px">
+        <div id="corner" style="position:absolute;right:0;bottom:0;width:10.5px;height:10.5px"></div>
+        <div id="stretch" style="position:absolute;left:1px;right:2px;top:3px;bottom:4px">
+            <div id="inner" style="width:100%;height:100%"></div>
+        </div>
+        </main>"#,
+    );
+    let board = named(&page, "board");
+    let corner = named(&page, "corner");
+    let stretch = named(&page, "stretch");
+    let inner = named(&page, "inner");
+    assert_eq!(board, [11.0, 11.0, 100.0, 100.0]);
+    assert_eq!(corner, [100.5, 100.5, 10.5, 10.5]);
+    assert_eq!(corner[0] + corner[2], board[0] + board[2]);
+    assert_eq!(corner[1] + corner[3], board[1] + board[3]);
+    assert_eq!(stretch, [12.0, 14.0, 97.0, 93.0]);
+    assert_eq!(stretch[0] + stretch[2], board[0] + board[2] - 2.0);
+    assert_eq!(stretch[1] + stretch[3], board[1] + board[3] - 4.0);
+    assert_eq!(inner, stretch);
+}
+
+#[test]
+fn flow_child_aligns_inside_fractional_positioned_parent() {
+    for (left, width) in [(10.5, 100.5), (10.25, 100.25)] {
+        let page = lay_html(&format!(
+            r#"<main style="position:absolute;left:0;top:0;width:200px;height:100px">
+            <div id="parent" style="position:absolute;left:{left}px;top:0;width:{width}px;height:20px">
+                <div id="child" style="width:100%;height:20px"></div>
+            </div></main>"#
+        ));
+        let p = named(&page, "parent");
+        let c = named(&page, "child");
+        assert_eq!(p, [left, 0.0, width, 20.0]);
+        assert_eq!(c, [left, 0.0, width, 20.0]);
+        assert_eq!(c[0] + c[2], p[0] + p[2]);
+    }
+    let padded = lay_html(
+        r#"<main style="position:absolute;left:0;top:0;width:200px;height:100px">
+        <div id="parent" style="position:absolute;left:10.5px;top:0;width:100px;height:20px;padding:0 0.25px;box-sizing:border-box">
+            <div id="child" style="width:100%;height:20px"></div>
+        </div></main>"#,
+    );
+    let p = named(&padded, "parent");
+    let c = named(&padded, "child");
+    assert_eq!(p, [10.5, 0.0, 100.0, 20.0]);
+    assert_eq!(c, [10.75, 0.0, 99.5, 20.0]);
+}
+
+#[test]
 fn math_functions_resolve_against_the_containing_block() {
     for (container, value, want) in [
         (400, "clamp(120px, 10%, 300px)", 120.0),
