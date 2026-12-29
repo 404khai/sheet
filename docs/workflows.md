@@ -220,14 +220,14 @@ The file name and output illustration update with your choices. Use **Preview** 
 
 ### Expo and React Native
 
-Select a visible top-level phone or tablet frame and open **Export → Code → Expo**. Sheet recognizes device frames, phone-shaped custom frames and mobile presets. A desktop, watch, poster or nested layer won't offer this format. If the screen has no casing, select the outer frame instead of the content inside it.
+Select a visible top-level phone or tablet frame and open [**Export → Code → Expo**](./images/export-expo.png). Sheet recognizes device frames, phone-shaped custom frames and mobile presets. A desktop, watch, poster or nested layer won't offer this format. If the screen has no casing, select the outer frame instead of the content inside it.
 
 - **Selection** starts on that screen and follows links to other mobile frames on the same page.
 - **Page** includes only the mobile frames on that page. Multiple screens open in a picker.
 - **Preview** shows the start of the TSX. **Copy TSX** puts the complete module, including inline images, on the clipboard. Install the packages listed at the top in your existing Expo app. The default component can serve as your app entry point. If you already have a navigator, register the individual screen functions with it and keep your own navigation container.
 - **Export ZIP…** packages the project with local artwork. Unzip it, run `npm install` and `npm start` in the project folder, and open it on iOS or Android. Run `npm run typecheck` after editing.
 
-Edit the screen functions and React Native styles in `App.tsx`. They use measured positions scaled to the device width, native scrolling, safe areas, inputs and supported prototype actions. The exported code leaves the status bar to the operating system. Sheet’s simulated clock, camera, battery and signal indicators stay on the canvas. Imported status-bar groups explicitly named at the top of a screen are omitted too. Review text wrapping with the device fonts. Icons and pictures become PNGs. Add remote images to Assets before exporting. Check `export-notes.json` for missing artwork and interactions that need native handlers.
+Edit the screen functions and React Native styles in `App.tsx`. They use measured positions scaled to the device width, native scrolling, safe areas, inputs and supported prototype actions. The [same design running in Expo Go on Android](./images/export-expo-android.png) uses the device’s own status bar. Sheet’s simulated clock, camera, battery and signal indicators stay on the canvas. Imported status-bar groups explicitly named at the top of a screen are omitted too. Review text wrapping with the device fonts. Icons and pictures become PNGs. Add remote images to Assets before exporting. Check `export-notes.json` for missing artwork and interactions that need native handlers.
 
 Sheet generates this code on request. Changes to exported files stay in the Expo project.
 
