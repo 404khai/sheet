@@ -1878,6 +1878,31 @@ fn repeated_row_budget_counts_imported_text_in_its_whitespace_context() {
 }
 
 #[test]
+fn repeated_row_text_limits_count_literal_utf8_bytes_before_escaping() {
+    let doc = Document::empty("d", "Rows", 0.);
+    let plan = |data: &str, body: &str| doc.import_html(
+        &format!("<p data-sheet-repeat='rows:{data}'>{body}</p>"),
+        crate::html::Target::Append { parent: None },
+    );
+    for (data, body, expected) in [
+        ("&".repeat(205), "{0}", "&".repeat(205)),
+        ("&amp;".repeat(1024), "{0}", "&".repeat(1024)),
+        ("&".repeat(1022), "&amp;{0}&amp;", "&".repeat(1024)),
+        ("&".repeat(511), "{0}é{0}", format!("{}é{}", "&".repeat(511), "&".repeat(511))),
+        ("&amp;".into(), "{0}copy; &amp; more", "&copy; & more".into()),
+    ] {
+        let rows = plan(&data, body).expect("within the literal text limit");
+        let imported = doc.apply(&Transaction::new("Rows", rows.operations)).expect("apply").document;
+        let index = imported.index();
+        let text = &index.children(&imported.roots[0])[0];
+        assert!(matches!(&imported.nodes[text], Node::Text(t) if t.text == expected));
+    }
+    assert!(plan(&"&".repeat(1025), "{0}").is_err());
+    assert!(plan(&"&".repeat(512), "{0}x{0}").is_err());
+    assert!(plan(&"é".repeat(512), "{0}x").is_err());
+}
+
+#[test]
 fn repeated_rows_are_bounded_and_cells_never_become_markup() {
     let doc = Document::empty("d", "Rows", 0.);
     let plan = |body: &str| doc.import_html(body, crate::html::Target::Append { parent: None });
