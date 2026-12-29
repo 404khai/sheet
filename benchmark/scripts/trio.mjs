@@ -81,15 +81,22 @@ export async function runSeries(folder, { build, hash, run }) {
       console.log('Starting', name);
       save(join(dir, 'context.json'), contextSignals(cwd, undefined, undefined, 'codex'));
       const report = await run(dir, cwd, name);
-      if (build() !== hash) {
+      let buildProblem;
+      try {
+        if (build() !== hash) buildProblem = 'Sheet changed during the attempt.';
+      } catch {
+        buildProblem = 'Could not verify the Sheet executable after the attempt.';
+      }
+      if (buildProblem) {
         report.status = 'excluded';
-        report.reasons.push('Sheet changed during the attempt.');
+        report.reasons.push(buildProblem);
       }
       save(join(dir, 'measurement.json'), report);
       console.log(name, report.status, report.seconds, 'seconds,', report.tokens, 'tokens,',
         report.tool_calls.length, 'calls,', report.tool_errors, 'errors.', report.reasons.join(' '));
       // Ctrl-C can arrive after the final usage event but before the CLI exits.
       if (report.reasons.includes(interruptedReason)) return 130;
+      if (buildProblem) return 1;
       if (!report.tokens) throw Error('No measured usage. Check the diagnostics before continuing.');
     } finally {
       rmSync(cwd, { recursive: true, force: true });

@@ -87,3 +87,36 @@ test('the series saves usage on Ctrl-C and never starts another paid attempt', a
     }
   }
 });
+
+test('a failed post-run binary check preserves the report before stopping', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  for (const interrupted of [false, true]) {
+    const root = mkdtempSync(join(tmpdir(), 'trio-build-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    let checks = 0, file;
+    const code = await runSeries(root, {
+      hash: 'same',
+      build() {
+        if (++checks === 2) throw Error('ENOENT: private binary path');
+        return 'same';
+      },
+      async run(dir, cwd, name) {
+        assert.equal(name, 'Signal');
+        file = join(dir, 'measurement.json');
+        return {
+          status: interrupted ? 'excluded' : 'pending_review',
+          reasons: interrupted ? ['Interrupted by operator.'] : [],
+          seconds: 1, tokens: 40, tool_calls: [], tool_errors: 0,
+        };
+      },
+    });
+    assert.equal(checks, 2);
+    assert.equal(code, interrupted ? 130 : 1);
+    const saved = read(file);
+    assert.equal(saved.status, 'excluded');
+    assert.equal(saved.tokens, 40);
+    assert.equal(saved.reasons.includes('Interrupted by operator.'), interrupted);
+    assert.equal(saved.reasons.at(-1), 'Could not verify the Sheet executable after the attempt.');
+    assert.ok(!JSON.stringify(saved).includes('private binary path'));
+  }
+});
