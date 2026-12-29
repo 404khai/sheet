@@ -500,15 +500,19 @@ impl App {
                         "This design is missing from the local library. Check the link or open it on the Mac where it was created.".to_owned(),
                     Err(error) => format!("Could not open this design ({error}). Your current tab is unchanged."),
                     Ok(_) => {
+                        if self.figma_import.is_importing() { return; }
                         self.onboarding = None;
                         self.settings = None;
                         inspector::close_paint_picker(self, false);
                         self.open(&link.design_id);
                         if (link.page.is_some() || link.node.is_some())
                             && let Screen::Editor(e) = &mut self.screen
-                            && let Some(warning) = e.focus_target(link.page, link.node.as_deref())
+                            && e.design.id == link.design_id
                         {
-                            e.status = Some(warning);
+                            match e.focus_target(link.page, link.node.as_deref()) {
+                                Some(warning) => e.status = Some(warning),
+                                None => e.set_notice(None),
+                            }
                         }
                         tabs::reveal_active(self, tx);
                         return;

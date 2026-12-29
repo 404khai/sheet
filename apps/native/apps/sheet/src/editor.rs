@@ -419,6 +419,8 @@ pub struct Editor {
     pub tool: Tool,
     /// When the current status message appeared, so a notice can leave on its own.
     pub status_seen: Option<(String, f64)>,
+    /// True when a deep-linked node was selected before the canvas viewport was measured.
+    pending_zoom_selection: bool,
     /// The pen path being drawn, and where the pointer is (page points) for the segment it
     /// would add next.
     pub pen: Vec<crate::props::PenPoint>,
@@ -930,6 +932,7 @@ impl Editor {
             exports: Default::default(),
             canvas_text: None,
             parked: false,
+            pending_zoom_selection: false,
             shader_plan: None,
             canvas_gen: next_canvas_epoch(),
             frame_gens: HashMap::new(),
@@ -1886,6 +1889,13 @@ impl Editor {
 
     /// The first camera for the page on screen: the one saved for it, else zoom to fit.
     pub fn fit_or_restore(&mut self) {
+        if self.pending_zoom_selection && self.viewport[2] > 0.0 && self.viewport[3] > 0.0 {
+            self.pending_zoom_selection = false;
+            if self.selected.is_some() {
+                self.zoom_to_selection();
+                if self.fitted { return; }
+            }
+        }
         match self.page_cameras.get(&self.page).copied() {
             Some((pan, zoom)) => {
                 self.set_camera(pan, zoom);
@@ -2030,28 +2040,48 @@ impl Editor {
         if !self.fitted { self.fit_or_restore(); }
     }
 
-    /// Jumps to a deep-linked page and/or node (frame). When `node` exists, it determines the
-    /// page so the target is always visible. Returns a status message if a target was missing.
+    /// Jumps to a deep-linked page and/or node (frame). When `node` exists and is drawn, it
+    /// determines the page so the target is always visible. Returns a status message if a target
+    /// was missing or not drawn.
     pub fn focus_target(&mut self, page: Option<PageId>, node: Option<&str>) -> Option<String> {
         let mut warning = None;
         if let Some(node_id) = node {
             if self.doc.is_page_node(node_id) {
+                self.pending_zoom_selection = false;
                 self.switch_page(Some(node_id.to_owned()));
                 self.select(None);
                 return None;
             }
-            if self.doc.nodes.contains_key(node_id) {
+            if self.doc.nodes.contains_key(node_id) && self.doc.template_owner(node_id).is_none() {
                 let target_page = sheet_render::page_of(&self.doc, node_id);
+                let previous_page = self.page.clone();
+                let previous_selected = self.selected.clone();
                 self.switch_page(target_page);
-                self.select(Some(node_id.to_owned()));
-                self.zoom_to_selection();
-                return None;
+                if self.displayed_rect(node_id).is_some() {
+                    self.select(Some(node_id.to_owned()));
+                    if self.viewport[2] > 0.0 && self.viewport[3] > 0.0 {
+                        self.pending_zoom_selection = false;
+                        self.zoom_to_selection();
+                    } else {
+                        self.pending_zoom_selection = true;
+                        self.fitted = false;
+                    }
+                    return None;
+                }
+                // Undrawable (e.g. display: none): restore previous state unless an explicit valid page is given.
+                self.switch_page(previous_page);
+                self.select(previous_selected);
+                warning = Some("That layer is not drawn on the canvas.".to_owned());
+            } else if self.doc.nodes.contains_key(node_id) {
+                warning = Some("That layer is not drawn on the canvas.".to_owned());
+            } else {
+                warning = Some("That layer could not be found in this design.".to_owned());
             }
-            warning = Some("That layer could not be found in this design.".to_owned());
         }
         if let Some(target_page) = page {
             let exists = target_page.is_none() || self.doc.pages().iter().any(|p| p.id == target_page);
             if exists {
+                self.pending_zoom_selection = false;
                 self.switch_page(target_page);
             } else if warning.is_none() {
                 warning = Some("That page could not be found in this design.".to_owned());
@@ -3641,6 +3671,7 @@ impl Editor {
 
     /// Centres the selection without exceeding its frame's zoom limit.
     pub fn zoom_to_selection(&mut self) {
+        self.pending_zoom_selection = false;
         let Some(rect) = self.selection_area() else { return };
         let limit = self.zoom_limit_at([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5]).min(4.);
         let Some((pan, zoom)) = camera_fitting_rect(self.viewport, rect, limit, [96.0, 152.0]) else { return };
@@ -3651,6 +3682,7 @@ impl Editor {
 
     /// Fits a page-space rectangle into the viewport (Z + drag marquee). Camera only — no document write.
     pub fn zoom_to_rect(&mut self, rect: [f32; 4]) {
+        self.pending_zoom_selection = false;
         let limit = self.zoom_limit_at([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5]);
         let Some((pan, zoom)) = camera_fitting_rect(self.viewport, rect, limit, [64.0, 64.0]) else { return };
         self.agent_motion.pause_follow();

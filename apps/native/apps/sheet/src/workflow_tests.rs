@@ -1842,9 +1842,19 @@ fn design_links_jump_to_pages_and_nodes_and_warn_when_missing() {
         top: 0.0,
     });
     let frame_id = frame.id().to_owned();
+    let hidden = sheet_model::Node::Element(sheet_model::ElementNode {
+        id: "hidden_layer".into(),
+        parent_id: Some(page_two_id.clone()),
+        order: 1.0,
+        namespace: sheet_model::Namespace::Html,
+        tag: "div".into(),
+        attributes: Default::default(),
+        styles: std::iter::once(("display".into(), "none".to_owned())).collect(),
+    });
     let tx_doc = sheet_model::Transaction::new("test", vec![
         sheet_model::Operation::NodeInsert { node: page_two },
         sheet_model::Operation::NodeInsert { node: frame },
+        sheet_model::Operation::NodeInsert { node: hidden },
     ]);
     db.apply(&design.id, summary.revision, &tx_doc, "test").expect("apply");
 
@@ -1856,7 +1866,7 @@ fn design_links_jump_to_pages_and_nodes_and_warn_when_missing() {
         // Jump straight to a node on page 2 (even without ?page=).
         app.open_design_link(&format!("{prefix}{}?node={frame_id}", design.id), tx);
         let ed = app.editor().expect("open");
-        assert_eq!(ed.page.as_deref(), Some(page_two_id.as_str()), "status={:?}, selected={:?}, has_frame={}, has_page={}, page_of={:?}", ed.status, ed.selected, ed.doc.nodes.contains_key(&frame_id), ed.doc.is_page_node(&page_two_id), sheet_render::page_of(&ed.doc, &frame_id));
+        assert_eq!(ed.page.as_deref(), Some(page_two_id.as_str()));
         assert_eq!(ed.selected.as_deref(), Some(frame_id.as_str()));
         assert!(ed.status.is_none(), "{:?}", ed.status);
 
@@ -1871,15 +1881,42 @@ fn design_links_jump_to_pages_and_nodes_and_warn_when_missing() {
 
         app.open_design_link(&format!("{prefix}{}?page=1&frame={frame_id}", design.id), tx);
         let ed = app.editor().expect("open");
-        assert_eq!(ed.page.as_deref(), Some(page_two_id.as_str()), "status={:?}, selected={:?}, has_frame={}, has_page={}, page_of={:?}", ed.status, ed.selected, ed.doc.nodes.contains_key(&frame_id), ed.doc.is_page_node(&page_two_id), sheet_render::page_of(&ed.doc, &frame_id));
+        assert_eq!(ed.page.as_deref(), Some(page_two_id.as_str()));
         assert_eq!(ed.selected.as_deref(), Some(frame_id.as_str()));
 
         // Missing node/page keeps the design open and reports a status message.
         app.open_design_link(&format!("{prefix}{}?node=missing_layer", design.id), tx);
         assert!(app.editor().expect("open").status.as_deref().is_some_and(|s| s.contains("layer")));
 
+        // A subsequent successful link clears the earlier warning on the open editor.
+        app.open_design_link(&format!("{prefix}{}?node={frame_id}", design.id), tx);
+        let ed = app.editor().expect("open");
+        assert!(ed.status.is_none(), "expected cleared status, got {:?}", ed.status);
+        assert_eq!(ed.selected.as_deref(), Some(frame_id.as_str()));
+
+        // Undrawable (display: none) layer warns instead of selecting, preserving explicit page fallback.
+        app.open_design_link(&format!("{prefix}{}?page=1&node=hidden_layer", design.id), tx);
+        let ed = app.editor().expect("open");
+        assert_eq!(ed.page, None);
+        assert_ne!(ed.selected.as_deref(), Some("hidden_layer"));
+        assert!(ed.status.as_deref().is_some_and(|s| s.contains("not drawn")), "{:?}", ed.status);
+
+        // Missing page warns.
         app.open_design_link(&format!("{prefix}{}?page=missing_page", design.id), tx);
         assert!(app.editor().expect("open").status.as_deref().is_some_and(|s| s.contains("page")));
+
+        // Deferred zoom: when viewport is zero, focus_target keeps zoom pending until fit_or_restore runs.
+        let ed = app.editor_mut().expect("open");
+        ed.viewport = [0.0, 0.0, 0.0, 0.0];
+        ed.zoom = 1.0;
+        ed.pan = [0.0, 0.0];
+        assert!(ed.focus_target(None, Some(&frame_id)).is_none());
+        assert_eq!(ed.selected.as_deref(), Some(frame_id.as_str()));
+        assert!(!ed.fitted);
+        ed.viewport = [0.0, 0.0, 960.0, 620.0];
+        ed.fit_or_restore();
+        assert!(ed.fitted);
+        assert_ne!(ed.zoom, 1.0, "expected fit_or_restore to zoom to the pending selection");
     });
 }
 
