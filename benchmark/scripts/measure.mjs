@@ -58,7 +58,7 @@ function sheetCalls(event) {
 export async function measure(
   args,
   cwd,
-  { launch = spawn, now = () => performance.now(), display = process.stdout.isTTY, profile = defaultProfile } = {},
+  { launch = spawn, now = () => performance.now(), display = process.stdout.isTTY, profile = defaultProfile, onTool } = {},
 ) {
   const codex = profile.engine === 'codex';
   const meter = codex ? createCodexMeter() : createMeter(profile);
@@ -110,6 +110,8 @@ export async function measure(
       if (codex ? isCodexEnd(event) : event?.type === 'result') ended ??= at;
       diagnostics?.observe(event);
       runtime?.observe(event);
+      if (event?.type === 'item.completed' && event.item?.type === 'mcp_tool_call' && event.item.server === 'sheet')
+        onTool?.(event.item);
       for (const name of sheetCalls(event)) calls.push([(at - started) / 1000, name]);
       live = meter.push(event, (at - started) / 1000);
     }

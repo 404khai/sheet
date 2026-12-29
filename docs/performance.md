@@ -58,6 +58,31 @@ Measured on Linux x64 on 24 December 2026, against `35dd1f8`:
 | `exportDesign` TSX | 21,383 | 20,445 |
 | `tools/list` | 24,418 | 24,801 |
 
+### Authoring and lookup replay
+
+The [local replay](../apps/native/scripts/mcp-authoring.py) compares two `sheet-mcp` executables without model calls or access to the user's library. Build one executable per revision using `cargo build --locked --release -p sheet-server --bin sheet-mcp` from `apps/native`. Keep the older executable outside the build directory.
+
+```sh
+cd apps/native
+python3 scripts/mcp-authoring.py /path/to/old/sheet-mcp target/release/sheet-mcp
+# Optional token counts in place of UTF-8 bytes
+uv run --with tiktoken==0.14.0 scripts/mcp-authoring.py /path/to/old/sheet-mcp target/release/sheet-mcp --tokens
+```
+
+The two servers start with copies of the same temporary library. Half the 2,048 designs have content. The script checks the IDs for a duplicate and a missing name, checks 24 proposed Lucide icons, then compares a phone built in two steps to a single preset write with repeated rows. The phone must have the same node count, HTML apart from generated IDs, CSS and PNG. Read times include the stdio round trip and JSON-RPC decode. Alternating the order across 31 timed samples follows three warmups. The script counts tool arguments and text replies with `o200k_base` when requested. It excludes startup, image blocks, client instructions and model generation.
+
+On Linux x64 with Rust 1.99.1, the medians across seven release-build runs against `4ae109a4` were as follows. Each run used a fresh library. Random IDs affect the token counts. Scheduling can dominate a short stdio call, so the duplicate-name speedup ranged from 50× to 403×.
+
+| Local task | Before, text tokens | After, text tokens | Before, median | After, median |
+|---|---:|---:|---:|---:|
+| Resolve two exact matches | 116,403 | 75 | 13.152 ms | 0.192 ms |
+| Resolve a missing name | 116,403 | 16 | 12.844 ms | 0.040 ms |
+| Check 24 icon names | 756 | 72 | 2.161 ms | 0.078 ms |
+
+These are targeted tasks. With `compact:true`, a name lookup sends only the matching design records. The original lookup still returns the full list on ambiguity or a miss. An icon batch reports missing names in place of separate searches for the first candidate for each icon. For the 12-row phone, the HTML went from 447 to 239 tokens with the same 104 nodes and identical output. Model clients that already generate rows with loops may see less change.
+
+The [three-design Codex series](../benchmark/README.md#three-design-codex-comparison) measures end-to-end time and actual model usage separately.
+
 ### Reproduce the Signal benchmark
 
 ```sh

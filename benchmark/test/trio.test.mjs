@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { profiles } from '../scripts/profiles.mjs';
+import { brief, makeArgs } from '../scripts/protocol.mjs';
+import { attempt, prompts } from '../scripts/trio.mjs';
+
+test('each design has a fresh target and the same isolated Codex profile as Signal', async () => {
+  assert.deepEqual(Object.keys(prompts), ['Signal', 'Ledger', 'Meridian']);
+  assert.equal(prompts.Signal, brief);
+  for (const [name, prompt] of Object.entries(prompts)) {
+    const dir = '/test/' + name;
+    let edited = false;
+    const report = await attempt(dir, '/scratch', name, {
+      prepare(path, _, title) {
+        assert.equal(path, dir);
+        assert.equal(title, name);
+        return 'original';
+      },
+      inspect(path, id) {
+        assert.equal(path, dir);
+        assert.equal(id, 'original');
+        return edited ? { revision: 1, roots: 1 } : { revision: 0, roots: 0 };
+      },
+      async run(args, cwd, { profile, onTool }) {
+        assert.equal(cwd, '/scratch');
+        assert.equal(profile, profiles.astra);
+        assert.deepEqual(args, [...makeArgs(dir, profile).slice(0, -1), prompt]);
+        onTool({ arguments: { html: 'PRIVATE' }, result: { content: [
+          { type: 'text', text: '€' }, { type: 'image', data: 'PRIVATE' },
+        ] } });
+        edited = true;
+        return { report: { status: 'pending_review', reasons: [], tokens: 123 } };
+      },
+    });
+    assert.equal(report.status, 'pending_review');
+    assert.equal(report.tokens, 123);
+    assert.deepEqual(report.responses, [{ argument_bytes: 18, text_bytes: 3, images: 1 }]);
+    assert.ok(!JSON.stringify(report).includes('PRIVATE'));
+  }
+});
+
+test('failed attempts and extra frames cannot qualify for a comparison', async () => {
+  for (const [roots, hasImage, reasons] of [[0, true, []], [1, false, []], [1, true, ['Error']], [2, true, []]]) {
+    let checked = false;
+    const report = await attempt('/test', '/scratch', 'Ledger', {
+      prepare: () => 'original',
+      inspect() {
+        if (checked) return { revision: 1, roots };
+        checked = true;
+        return { revision: 0, roots: 0 };
+      },
+      async run(args, cwd, { onTool }) {
+        if (hasImage) onTool({ result: { content: [{ type: 'image' }] } });
+        return { report: { status: 'pending_review', reasons } };
+      },
+    });
+    assert.equal(report.status, 'excluded');
+  }
+  await assert.rejects(attempt('/test', '/scratch', 'Other'), /Unknown brief/);
+});
