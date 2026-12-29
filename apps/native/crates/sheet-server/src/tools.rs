@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use sheet_db::{Applied, Db, DesignHead, DesignLookup, Listing, now_ms};
-use sheet_model::frames::{DeviceFrame, FRAME_PRESET_GROUPS, FrameSpec, NEW_FRAME_SIZE, PageSpec, find_preset, frame_node_with_device, page_node, status};
+use sheet_model::frames::{DeviceFrame, FRAME_PRESET_GROUPS, FrameSpec, NEW_FRAME_SIZE, PageSpec, find_preset, frame_node_from_preset, page_node, status};
 use sheet_model::{Document, Node, Operation, Transaction};
 
 use sheet_render::ImageFormat;
@@ -837,7 +837,7 @@ impl Call<'_> {
         }
         let (left, top) = placement.resolve(self.db, doc, &page)?;
         let name = opt_str(args, "name").map(str::to_owned).or(preset.map(|p| p.name.to_owned())).unwrap_or_else(|| "Frame".into());
-        let mut node = frame_node_with_device(FrameSpec {
+        let mut node = frame_node_from_preset(FrameSpec {
             parent: page.clone(),
             order: doc.next_order(page.as_deref()),
             name: &name,
@@ -845,7 +845,7 @@ impl Call<'_> {
             height,
             left,
             top,
-        }, device);
+        }, preset, device);
         // Preserve createFrame's existing responsive phone container.
         // A visual device choice in the editor should never add CSS.
         if device.is_some() && let Node::Element(frame) = &mut node {

@@ -220,7 +220,7 @@ The file name and output illustration update with your choices. Use **Preview** 
 
 ### Expo and React Native
 
-Select a visible top-level phone or tablet frame and open [**Export → Code → Expo**](./images/export-expo.png). Sheet recognizes device frames, phone-shaped custom frames and mobile presets. A desktop, watch, poster or nested layer won't offer this format. If the screen has no casing, select the outer frame instead of the content inside it.
+Select a visible top-level phone or tablet frame and open [**Export → Code → Expo**](./images/export-expo.png). Sheet recognizes device frames, phone-shaped custom frames and mobile presets. A desktop, watch, poster or nested layer won't offer this format. Select the outer frame even when its casing is hidden. For older landscape tablets whose dimensions match a desktop, restore the original preset name (for example, `Google Pixel Tablet`) if Expo is missing.
 
 - **Selection** starts on that screen and follows links to other mobile frames on the same page.
 - **Page** includes only the mobile frames on that page. Multiple screens open in a picker.

@@ -3,7 +3,7 @@
 
 use sheet_css::StyledTree;
 use sheet_layout::{Content, Layout};
-use sheet_model::{Document, NAME_ATTRIBUTE, frames::{DEVICE_ATTRIBUTE, DeviceFrame, FRAME_PRESET_GROUPS}};
+use sheet_model::{Document, NAME_ATTRIBUTE, frames::{DEVICE_ATTRIBUTE, DeviceFrame, FRAME_PRESET_GROUPS, SCREEN_PRESET_ATTRIBUTE}};
 
 /// Whether this layer is a top-level mobile screen, by device or geometry.
 pub fn mobile_frame(doc: &Document, layout: &Layout, id: &str) -> bool {
@@ -27,9 +27,9 @@ pub fn mobile_frame(doc: &Document, layout: &Layout, id: &str) -> bool {
         return false;
     }
     if sheet_model::frames::phone_shaped(w, h) { return true; }
-    // A preset can be placed with its casing turned off. Landscape tablet
-    // sizes also occur on desktops, so require a matching preset name there.
-    let name = element.attributes.get(NAME_ATTRIBUTE);
+    // Older frames without casings retain only the original layer name.
+    // Always check the size too, including after resizing a tablet.
+    let name = element.attributes.get(SCREEN_PRESET_ATTRIBUTE).or_else(|| element.attributes.get(NAME_ATTRIBUTE));
     (w == 768. && h == 1024.) || FRAME_PRESET_GROUPS.iter()
         .filter(|group| matches!(group.id, "phone" | "tablet"))
         .flat_map(|group| group.presets)

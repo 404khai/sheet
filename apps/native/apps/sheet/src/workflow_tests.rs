@@ -3203,6 +3203,32 @@ fn expo_availability_tracks_page_switches_edits_and_undo() {
 }
 
 #[test]
+fn expo_recognizes_a_renamed_landscape_tablet_without_enabling_the_device_frame() {
+    use crate::export::{Scope, Source};
+    use sheet_model::{NAME_ATTRIBUTE, Operation, Transaction, frames::{DeviceFrame, find_preset}, ops::NodePatch};
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.export_selection = true;
+        ed.add_frame(db, 1280., 800., "Dashboard");
+        assert!(!ed.expo_available(&ed.export_scope(Source::Panel)));
+        ed.add_preset_frame(db, find_preset("Google Pixel Tablet").expect("tablet"), false);
+        let id = ed.selected.clone().expect("tablet selected");
+        assert!(DeviceFrame::of(&ed.doc.nodes[&id]).is_none());
+        let attributes = [(NAME_ATTRIBUTE.into(), Some("Dashboard".into()))].into();
+        ed.transact(db, Transaction::new("Rename tablet", vec![Operation::NodePatch {
+            id: id.clone(), patch: NodePatch::Element { tag: None, attributes, styles: Default::default() },
+        }]));
+        let scope = Scope::Selection { first: id.clone(), rest: vec![] };
+        assert!(ed.expo_available(&scope));
+        ed.patch_styles(db, &id, [("width".into(), Some("1440px".into()))].into(), "Resize");
+        assert!(!ed.expo_available(&scope));
+        ed.undo(db);
+        assert!(ed.expo_available(&scope));
+    });
+}
+
+#[test]
 fn export_panel_keeps_the_actions_visible_and_can_close_previews_on_a_small_window() {
     use crate::editor::{ExportFormat, RightTab};
     let mut app = editor_with_text();

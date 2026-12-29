@@ -202,9 +202,12 @@ fn mcp_expo_serves_zip_and_portable_tsx_and_rejects_invalid_scopes_before_writin
     let path = dir.path().join("Mobile.zip");
     let file = dir.path().join("App.tsx");
     let page = call("createPage", json!({"name":"Mobile","open":true})).unwrap()["pageId"].clone();
-    let phone = call("createFrame", json!({"pageId":page,"preset":"iPhone","name":"Settings"})).unwrap()["frameId"].clone();
+    let phone = call("writeHtml", json!({
+        "pageId":page, "preset":"iPhone 18 Pro", "name":"Settings",
+        "statusBar":{"time":"13:37","battery":77},
+        "html":"<h1>Notifications</h1><p>Daily reminder at 9:43</p>"
+    })).unwrap()["frameId"].clone();
     let desktop = call("createFrame", json!({"pageId":page,"preset":"Desktop"})).unwrap()["frameId"].clone();
-    call("writeHtml", json!({"parentId":phone,"html":"<h1>Settings</h1>"})).unwrap();
     call("writeHtml", json!({"parentId":desktop,"html":"<p>Desktop stuff</p>"})).unwrap();
     let before = db.revision(&id).unwrap();
     for tool in ["exportDesign", "exportCode"] {
@@ -224,7 +227,8 @@ fn mcp_expo_serves_zip_and_portable_tsx_and_rejects_invalid_scopes_before_writin
     assert_eq!(inline["expo"]["screens"], 1);
     let zip = sheet_db::b64::decode(inline["data"].as_str().unwrap()).unwrap();
     let tsx = read(&zip, "App.tsx");
-    assert!(tsx.contains("Settings") && !tsx.contains("Desktop stuff"));
+    assert!(tsx.contains("SettingsScreen") && tsx.contains("Notifications") && tsx.contains("Daily reminder at 9:43"));
+    assert!(!tsx.contains("13:37") && !tsx.contains("Desktop stuff"));
     let code = call("exportCode", json!({"format":"expo","language":"tsx","rootId":phone})).unwrap();
     assert_eq!(code["code"], tsx);
     assert_eq!(code["revision"].as_i64(), before);
