@@ -159,12 +159,19 @@ Call `edit` to set tokens:
 }
 ```
 
-Call `writeHtml` with `designId:D`, the latest `expectedRevision`,
+If `writeHtml` supports `preset`, pass `designId:D`, the latest `expectedRevision`,
 `preset:"iPhone 18 Pro"`, `name:"Pier 11 · Northbound"` and the HTML below.
-On older servers, call `design` with `op:"createFrame"` first and use
-`parentId` for the write. Keep `frameId` as `F` and `namedIds.Sailings` as
-`L` for the next step. Reserve 62 px inside the header and 34 px below the
-last control for the device. Check the built-in status bar in the preview.
+Keep the returned `frameId` as `F`.
+
+On older servers, first call `design` with
+`{"op":"createFrame","designId":"D","preset":"iPhone 18 Pro","name":"Pier 11 · Northbound"}`.
+Keep its `frameId` as `F`. Then call `writeHtml` with `designId:D`, `parentId:F`,
+the frame call's `revision` as `expectedRevision` and the HTML below. Omit
+`preset` and `name` from that write.
+
+In both cases, keep `writeHtml`'s `namedIds.Sailings` as `L` and its `revision`
+for the next step. Reserve 62 px inside the header and 34 px below the last
+control for the device. Check the built-in status bar in the preview.
 
 ```html
 <style>
@@ -208,12 +215,13 @@ last control for the device. Check the built-in status bar in the preview.
 
 Check `listComponents` before defining a new one. Here each sailing has two
 editable text props. This `applyWebTransaction` assumes a fresh design with
-no matching IDs. Substitute the current revision. Template IDs are chosen by
+no matching IDs. Substitute the revision returned by `writeHtml` (2 for the
+combined write or 3 for the two-step fallback). Template IDs are chosen by
 you; `parentId: null` belongs on the template root.
 
 ```json
 {
-  "op":"applyWebTransaction","designId":"D","expectedRevision":3,
+  "op":"applyWebTransaction","designId":"D","expectedRevision":2,
   "transaction":{
     "id":"sailing-template-01","label":"Define a departure row",
     "operations":[
