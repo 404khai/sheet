@@ -392,26 +392,50 @@ impl<'a> std::ops::Deref for Call<'a> {
     fn deref(&self) -> &Self::Target { self.ctx }
 }
 
+/// A project import can have real layers at its initial revision.
+pub(crate) fn is_blank(doc: &Document, revision: i64) -> bool {
+    revision == 0 && !doc.differs(&Document::empty("", &doc.name, 0.))
+}
+
+/// Clients can defer discovery or omit the server instructions. Keep this
+/// hint to a single confirmed blank target, never a whole list of them.
+fn blank_canvas(value: &mut Value) {
+    value["blank"] = json!(true);
+    value["next"] = json!(concat!(
+        "Only Page 1, empty. For a new screen use this ID and revision directly in ",
+        "writeHtml({designId,expectedRevision,html,preview:'final'}). Omit pageId. ",
+        "Compose one sized root with shared <style>. Use system-ui for system text, ",
+        "<sheet-icon name='search'/> for Lucide icons and simple inline SVG for original art. ",
+        "For phones add preset and fill the frame. iPhone 18 Pro 402×874 safe top/bottom 62/34, ",
+        "Google Pixel 11 412×924 safe 60/24. Status bar included. Inspect the returned PNG."
+    ));
+}
+
 impl Ctx<'_> {
     #[cfg(test)]
     pub(crate) fn call(&self, name: &str, args: &Value) -> Out {
         Call { ctx: self, commit: OnceCell::new(), id: None }.execute(name, args)
     }
 
-    fn list_designs(&self, mut list: Vec<DesignHead>) -> Value {
+    fn list_designs(&self, mut list: Vec<DesignHead>, compact: bool) -> Value {
         let now = now_ms();
+        let single = list.len() == 1;
         list.sort_by_key(|d| d.created_at);
         Value::Array(list.into_iter().map(|d| {
             let agents: Vec<String> = self.presence.in_design(&d.id, now).into_iter()
                 .filter(|a| a.agent.session != self.agent.session).map(|a| a.agent.name.clone()).collect();
-            let mut entry = json!({ "id": d.id, "name": d.name, "revision": d.revision, "updatedAt": iso(d.updated_at), "agents": agents });
+            let mut entry = json!({ "id": d.id, "name": d.name, "revision": d.revision });
+            if !compact { entry["updatedAt"] = json!(iso(d.updated_at)); }
+            if !compact || !agents.is_empty() { entry["agents"] = json!(agents); }
             if let Ok(Some(files)) = self.db.design_files(&d.id) {
                 entry["project"] = json!(files.root);
                 entry["files"] = json!(files.path());
             }
+            if compact { return entry; }
             // `db.get` rather than `load`: listing must not evict active snapshots.
-            if d.revision == 0 && self.db.get(&d.id).is_ok_and(|r| !r.document.differs(&Document::empty("", &d.name, 0.))) {
-                entry["blank"] = json!(true);
+            if d.revision == 0 && self.db.get(&d.id).is_ok_and(|r| r.document.name == d.name
+                && is_blank(&r.document, r.summary.revision)) {
+                if single { blank_canvas(&mut entry); } else { entry["blank"] = json!(true); }
             }
             // Keep the deep link, not the per-row instructions.
             let mut entry = with_open_info(&d.id, entry);
@@ -468,7 +492,7 @@ impl crate::Shared {
     pub(super) fn call_named_design(&self, ctx: &Ctx<'_>, name: &str) -> (Out, Option<Company>) {
         let (found, doc) = match ctx.db.lookup_design(name) {
             Ok(DesignLookup::Unique(found, doc)) => (found, doc),
-            Ok(DesignLookup::List(list)) => return (Ok(ctx.list_designs(list)), None),
+            Ok(DesignLookup::List(list)) => return (Ok(ctx.list_designs(list, false)), None),
             Err(error @ sheet_db::DbError::Document { source: sheet_model::ParseError::TooDeep, .. }) => {
                 return (Err(ToolError(format!("{error}. To find the design ID, retry `context` with `op: \"listDesigns\"` and omit `name`."))), None);
             }
@@ -476,9 +500,11 @@ impl crate::Shared {
         };
         let args = json!({"designId":found.id});
         self.with_presence(ctx, "getTreeSummary", &args, |call| {
+            let blank = is_blank(&doc, found.revision);
             let mut summary = call.tree_summary_at(&args, doc, found.revision)?;
             summary["designId"] = json!(found.id);
             summary["name"] = json!(found.name);
+            if blank { blank_canvas(&mut summary); }
             Ok(summary)
         })
     }
@@ -785,12 +811,76 @@ impl Call<'_> {
         Ok(json!({ "applied": true, "revision": revision, "variables": variables, "modes": modes }))
     }
 
+    /// Plan the same device, editable status bar and free placement whether the
+    /// content arrives with the frame or in a later write.
+    pub(crate) fn plan_frame(&self, doc: &Arc<Document>, args: &Value) -> Result<(Node, Value), ToolError> {
+        let preset = match opt_str(args, "preset") {
+            Some(p) => Some(find_preset(p).ok_or_else(|| ToolError(format!("No frame preset is called `{p}`; call listFramePresets for the names. Nothing was inserted.")))?),
+            None => None,
+        };
+        for key in ["left", "top", "width", "height"] {
+            if args.get(key).is_some_and(|v| !v.is_number()) {
+                return Err(ToolError(format!("Pass `{key}` as a number in pixels or omit it. Nothing was inserted.")));
+            }
+        }
+        let placement = frame_placement(args, preset);
+        let (width, height) = (placement.width, placement.height);
+        let device = preset.and_then(|p| p.device());
+        let page = opt_str(args, "pageId").map(str::to_owned);
+        if let Some(p) = &page
+            && !doc.is_page_node(p)
+        {
+            return Err(ToolError(format!("`{p}` is not a page of this design; call listPages for page ids. Nothing was inserted.")));
+        }
+        if width <= 0.0 || height <= 0.0 {
+            return Err(ToolError("Frame width and height must be positive. Nothing was inserted.".into()));
+        }
+        let (left, top) = placement.resolve(self.db, doc, &page)?;
+        let name = opt_str(args, "name").map(str::to_owned).or(preset.map(|p| p.name.to_owned())).unwrap_or_else(|| "Frame".into());
+        let mut node = frame_node_with_device(FrameSpec {
+            parent: page.clone(),
+            order: doc.next_order(page.as_deref()),
+            name: &name,
+            width,
+            height,
+            left,
+            top,
+        }, device);
+        // Preserve createFrame's existing responsive phone container.
+        // A visual device choice in the editor should never add CSS.
+        if device.is_some() && let Node::Element(frame) = &mut node {
+            frame.styles.insert("container-type".into(), "inline-size".into());
+        }
+        if let Some(options) = args.get("statusBar") {
+            configure_bar(&mut node, options)?;
+        }
+        let mockup = device.zip(node.as_element()).map(|(device, frame)| {
+            let mut info = device_json(device, device.scale(width, height).max(0.));
+            info["statusBar"] = json!(device.status_bar(&frame.attributes));
+            info["layout"] = json!("Status bar included. Extend backgrounds to the edges, inset controls by safeArea once and check icon contrast in the preview.");
+            info
+        });
+        let id = node.id().to_owned();
+        let mut result = json!({ "frameId": id, "name": name, "left": left, "top": top, "width": width, "height": height });
+        if let Some(info) = mockup {
+            result["device"] = info;
+        }
+        Ok((node, result))
+    }
+
     fn execute(&self, name: &str, args: &Value) -> Out {
         refuse_draft(args)?;
         check_write_args(name, args)?;
         let db = self.db;
         match name {
-            "listDesigns" => Ok(self.list_designs(db.design_heads(Listing::Active)?)),
+            "listDesigns" => {
+                let compact = discovery::flag(args, "compact")?;
+                let list = match args.get("name").and_then(Value::as_str) {
+                    Some(name) if compact => db.active_heads_named(name)?,
+                    _ => db.design_heads(Listing::Active)?,
+                };
+                Ok(self.list_designs(list, compact))
+            }
             "getWebDocument" => {
                 let id = str_arg(args, "designId")?;
                 let (summary, document) = db.inspect_design(id)?;
@@ -1020,7 +1110,9 @@ impl Call<'_> {
                     None => db.current_project()?.map(|p| p.root),
                 };
                 let d = db.create_in_project(name, project.as_deref())?;
-                Ok(with_open_info(&d.id, json!({ "id": d.id, "name": d.name, "revision": d.revision, "project": project })))
+                let mut created = with_open_info(&d.id, json!({ "id": d.id, "name": d.name, "revision": d.revision, "project": project }));
+                blank_canvas(&mut created);
+                Ok(created)
             }
             "renameDesign" => {
                 let id = str_arg(args, "designId")?;
@@ -1102,58 +1194,10 @@ impl Call<'_> {
             "createFrame" => {
                 let design = str_arg(args, "designId")?;
                 let (doc, read_at) = load(db, design)?;
-                let preset = match opt_str(args, "preset") {
-                    Some(p) => Some(find_preset(p).ok_or_else(|| ToolError(format!("No frame preset is called `{p}`; call listFramePresets for the names. Nothing was inserted.")))?),
-                    None => None,
-                };
-                for key in ["left", "top", "width", "height"] {
-                    if args.get(key).is_some_and(|v| !v.is_number()) {
-                        return Err(ToolError(format!("Pass `{key}` as a number in pixels or omit it. Nothing was inserted.")));
-                    }
-                }
-                let placement = frame_placement(args, preset);
-                let (width, height) = (placement.width, placement.height);
-                let device = preset.and_then(|p| p.device());
-                let page = opt_str(args, "pageId").map(str::to_owned);
-                if let Some(p) = &page
-                    && !doc.is_page_node(p)
-                {
-                    return Err(ToolError(format!("`{p}` is not a page of this design; call listPages for page ids. Nothing was inserted.")));
-                }
-                if width <= 0.0 || height <= 0.0 {
-                    return Err(ToolError("Frame width and height must be positive. Nothing was inserted.".into()));
-                }
-                let (left, top) = placement.resolve(db, &doc, &page)?;
-                let name = opt_str(args, "name").map(str::to_owned).or(preset.map(|p| p.name.to_owned())).unwrap_or_else(|| "Frame".into());
-                let mut node = frame_node_with_device(FrameSpec {
-                    parent: page.clone(),
-                    order: doc.next_order(page.as_deref()),
-                    name: &name,
-                    width,
-                    height,
-                    left,
-                    top,
-                }, device);
-                // Preserve createFrame's existing responsive phone container.
-                // A visual device choice in the editor should never add CSS.
-                if device.is_some() && let Node::Element(frame) = &mut node {
-                    frame.styles.insert("container-type".into(), "inline-size".into());
-                }
-                if let Some(options) = args.get("statusBar") {
-                    configure_bar(&mut node, options)?;
-                }
-                let mockup = device.zip(node.as_element()).map(|(device, frame)| {
-                    let mut info = device_json(device, device.scale(width, height).max(0.));
-                    info["statusBar"] = json!(device.status_bar(&frame.attributes));
-                    info["layout"] = json!("Status bar included. Extend backgrounds to the edges, inset controls by safeArea once and check icon contrast in the preview.");
-                    info
-                });
-                let id = node.id().to_owned();
+                let (node, mut result) = self.plan_frame(&doc, args)?;
                 let (revision, changed) = self.apply_ops(design, read_at, "Create frame", vec![Operation::NodeInsert { node }])?;
-                let mut result = json!({ "frameId": id, "name": name, "left": left, "top": top, "width": width, "height": height, "revision": revision, "changedNodeIds": changed });
-                if let Some(info) = mockup {
-                    result["device"] = info;
-                }
+                result["revision"] = json!(revision);
+                result["changedNodeIds"] = json!(changed);
                 Ok(result)
             }
             "listComments" | "waitForComments" | "getCommentContext" | "createComment" | "replyToComment" | "editCommentMessage" | "reactToComment" | "claimComment" | "resolveComment" => self.comments_tool(name, args),
@@ -1196,6 +1240,7 @@ impl Call<'_> {
             "previewIcons" => icons::preview(args),
             "replaceIcon" => self.replace_icon(args),
             "searchIcons" => {
+                if let Some(names) = args.get("names") { return icons::check_names(args, names); }
                 let library = match opt_str(args, "library") {
                     Some(l) => Some(sheet_icons::Library::parse(l).ok_or_else(|| ToolError(format!("`library` must be {}, not \"{l}\".", sheet_icons::Library::choices()))) ?),
                     None => None,
@@ -1397,8 +1442,10 @@ fn frame_placement(args: &Value, preset: Option<sheet_model::frames::FramePreset
 /// Read-only inspection can point at layers without claiming them as edits.
 fn canvas_intent(name: &str, args: &Value, nodes: &[String]) -> Option<Intent> {
     let mut page = opt_str(args, "pageId").map(str::to_owned);
+    let frame = || CanvasTarget::Frame(frame_placement(args, opt_str(args, "preset").and_then(find_preset)));
     let target = match name {
-        "createFrame" => CanvasTarget::Frame(frame_placement(args, opt_str(args, "preset").and_then(find_preset))),
+        "createFrame" => frame(),
+        "writeHtml" if args.get("preset").is_some() => frame(),
         "applyWebTransaction" if args["dryRun"] == true => return None,
         "applyWebTransaction" => {
             let ops = args.pointer("/transaction/operations")?.as_array()?;

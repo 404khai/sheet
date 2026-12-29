@@ -1826,6 +1826,161 @@ fn repeated_html_leaves_become_ordered_independently_editable_nodes() {
 }
 
 #[test]
+fn repeated_rows_have_the_same_operations_and_undo_as_explicit_html() {
+    let blank = Document::empty("d", "Orders", 0.);
+    let plan = |html| {
+        seed_ids(123);
+        blank.import_html(html, crate::html::Target::Append { parent: None }).expect("plan")
+    };
+    let repeated = plan("<main><h1>Orders</h1><article class='row {2}' data-name='{0}' data-sheet-repeat='rows:Tea &amp; Milk|3|paid;Café|4|new'><b>{0}</b><span style='width:{1}0px'>${1}</span></article><footer>End</footer></main>");
+    let expanded = plan("<main><h1>Orders</h1><article class='row paid' data-name='Tea &amp; Milk'><b>Tea &amp; Milk</b><span style='width:30px'>$3</span></article><article class='row new' data-name='Café'><b>Café</b><span style='width:40px'>$4</span></article><footer>End</footer></main>");
+    assert_eq!(repeated.operations, expanded.operations);
+    let applied = blank.apply(&Transaction::new("Rows", repeated.operations)).expect("apply");
+    let doc = &applied.document;
+    let index = doc.index();
+    let kids = index.children(&doc.roots[0]);
+    assert_eq!(kids.len(), 4);
+    assert_ne!(kids[1], kids[2]);
+    let first = &index.children(&index.children(&kids[1])[0])[0];
+    let edit = Transaction::new("Rename", doc.plan_text_edit(first, "Coffee".into()).expect("edit text"));
+    let edited = doc.apply(&edit).expect("edit");
+    assert!(edited.document.portable_html().contains("<b>Coffee</b>"));
+    assert!(edited.document.portable_html().contains("<b>Café</b>"));
+    assert!(!doc.apply(&applied.inverse).expect("undo").document.differs(&blank));
+}
+
+#[test]
+fn repeated_row_budget_counts_imported_text_in_its_whitespace_context() {
+    let doc = Document::empty("d", "Rows", 0.);
+    let plan = |html: &str| doc.import_html(html, crate::html::Target::Append { parent: None });
+    let data = vec!["x"; 128].join(";");
+    let row = |space: &str| format!(
+        "<div data-sheet-repeat='rows:{data}'>{}{space}</div>",
+        format!("{space}<span>{{0}}</span>").repeat(13),
+    );
+    let formatted = row("\n  ");
+    for markup in [row(""), formatted.clone()] {
+        assert_eq!(plan(&markup).expect("128 rows").node_count, 128 * 27);
+    }
+    // The same whitespace really does create text nodes under a preformatted ancestor.
+    for markup in [format!("<pre>{formatted}</pre>"), format!("<section style='white-space:pre-wrap'>{formatted}</section>")] {
+        let error = plan(&markup).expect_err("preserved whitespace exceeds the native node limit");
+        assert!(error.contains("5000 nodes"), "{error}");
+    }
+    let pre = "<pre data-sheet-repeat='rows:a;b'>\n<span>{0}</span>\n</pre>";
+    assert_eq!(plan(pre).expect("only the first newline drops").node_count, 8);
+
+    // Comments can split discarded whitespace into arbitrarily many raw fragments.
+    let fragments = "\n<!--split-->".repeat(40);
+    let group = format!("<div data-sheet-repeat='rows:{data}' data-name='{{0}}'>{fragments}</div>");
+    assert_eq!(plan(&group).expect("only divs survive").node_count, 128);
+    assert!(plan(&group.repeat(2)).expect_err("bounded across groups").contains("text fragments"));
+}
+
+#[test]
+fn repeated_row_text_limits_count_literal_utf8_bytes_before_escaping() {
+    let doc = Document::empty("d", "Rows", 0.);
+    let plan = |data: &str, body: &str| doc.import_html(
+        &format!("<p data-sheet-repeat='rows:{data}'>{body}</p>"),
+        crate::html::Target::Append { parent: None },
+    );
+    for (data, body, expected) in [
+        ("&".repeat(205), "{0}", "&".repeat(205)),
+        ("&amp;".repeat(1024), "{0}", "&".repeat(1024)),
+        ("&".repeat(1022), "&amp;{0}&amp;", "&".repeat(1024)),
+        ("&".repeat(511), "{0}é{0}", format!("{}é{}", "&".repeat(511), "&".repeat(511))),
+        ("&amp;".into(), "{0}copy; &amp; more", "&copy; & more".into()),
+    ] {
+        let rows = plan(&data, body).expect("within the literal text limit");
+        let imported = doc.apply(&Transaction::new("Rows", rows.operations)).expect("apply").document;
+        let index = imported.index();
+        let text = &index.children(&imported.roots[0])[0];
+        assert!(matches!(&imported.nodes[text], Node::Text(t) if t.text == expected));
+    }
+    assert!(plan(&"&".repeat(1025), "{0}").is_err());
+    assert!(plan(&"&".repeat(512), "{0}x{0}").is_err());
+    assert!(plan(&"é".repeat(512), "{0}x").is_err());
+}
+
+#[test]
+fn repeated_row_entities_cannot_cross_cell_boundaries() {
+    let doc = Document::empty("d", "Rows", 0.);
+    for (cell, template, expected) in [
+        ("#65", "&{0};", "&#65;"),
+        ("copy", "&{0};", "&copy;"),
+        ("x", "&copy;{0}", "©x"),
+        ("x", "{0}&copy; &amp;copy;", "x© &copy;"),
+        ("#65", "&#38;{0}; / &{0}; / {0}&amp;", "&#65; / &#65; / #65&"),
+        ("x", "&#123;0&#125;{0}", "{0}x"),
+    ] {
+        let markup = format!("<p data-sheet-repeat='rows:{cell}' title='&amp;{{0}};'>{template}</p>");
+        let rows = doc.import_html(&markup, crate::html::Target::Append { parent: None }).expect("rows");
+        let imported = doc.apply(&Transaction::new("Rows", rows.operations)).expect("apply").document;
+        let root = &imported.roots[0];
+        assert_eq!(imported.element(root).expect("row").attributes["title"], format!("&{cell};"));
+        let index = imported.index();
+        let Node::Text(text) = &imported.nodes[&index.children(root)[0]] else { panic!("text") };
+        assert_eq!(text.text, expected, "{template}");
+    }
+    // A numeric carriage return is decoded after raw line endings are normalized.
+    let plan = |html| {
+        seed_ids(123);
+        doc.import_html(html, crate::html::Target::Append { parent: None }).expect("preformatted text")
+    };
+    let repeated = plan("<pre data-sheet-repeat='rows:x'>&#13;{0}\r\n&amp;&#13;</pre>");
+    let explicit = plan("<pre>&#13;x\r\n&amp;&#13;</pre>");
+    assert_eq!(repeated.operations, explicit.operations);
+}
+
+#[test]
+fn repeated_rows_distinguish_raw_template_and_decoded_text_limits() {
+    let doc = Document::empty("d", "Rows", 0.);
+    let plan = |body: &str| doc.import_html(
+        &format!("<p data-sheet-repeat='rows:x' data-name='{{0}}'>{body}</p>"),
+        crate::html::Target::Append { parent: None },
+    );
+    let reference = format!("&#x{}41;", "0".repeat(26));
+    assert_eq!(reference.len(), 32);
+    assert!(plan(&reference.repeat(160)).is_ok());
+    let raw = plan(&reference.repeat(161)).expect_err("over the raw template limit");
+    assert!(raw.contains("5,120 bytes") && raw.contains("before decoding"), "{raw}");
+    assert!(plan(&"a".repeat(1025)).expect_err("over the decoded limit").contains("1 KiB"));
+}
+
+#[test]
+fn repeated_rows_are_bounded_and_cells_never_become_markup() {
+    let doc = Document::empty("d", "Rows", 0.);
+    let plan = |body: &str| doc.import_html(body, crate::html::Target::Append { parent: None });
+    let html = "<ul><li data-sheet-repeat='rows:&lt;img src=x&gt;|{0};2|3' title='{1}'>{0} {1}</li></ul>";
+    let imported = doc.apply(&Transaction::new("Import", plan(html).expect("plan").operations)).expect("apply").document;
+    assert_eq!(imported.nodes.len(), 5);
+    assert!(imported.portable_html().ends_with("><li title=\"{0}\">&lt;img src=x&gt; {0}</li><li title=\"3\">2 3</li></ul>"));
+    for bad in [
+        "<div data-sheet-repeat='rows:'>{0}</div>",
+        "<div data-sheet-repeat='rows:a|b;c'>{0}{1}</div>",
+        "<div data-sheet-repeat='rows:a|b'>{0}</div>",
+        "<div data-sheet-repeat='rows:x'>{16}</div>",
+        "<div data-sheet-repeat='rows:x'>{x}</div>",
+        "<div data-sheet-repeat='rows:x'>{0</div>",
+        "<div data-sheet-repeat='rows:x'><b id='dup'>{0}</b></div>",
+        "<div data-sheet-repeat='rows:x'><b DATA-SHEET-NODE='dup'>{0}</b></div>",
+        "<div data-sheet-repeat='rows:x'><a href='{0}'>go</a></div>",
+        "<div data-sheet-repeat='rows:red' style='color:{0}'/>",
+        "<div data-sheet-repeat='rows:1e90;nan' style='width:{0}px'/>",
+        "<div data-sheet-repeat='rows:x' data-sheet-repeat='2'>{0}</div>",
+        "<div data-sheet-repeat='rows:x'><i data-sheet-repeat='rows:x'>{0}</i>{0}</div>",
+        "<div data-sheet-repeat='rows:x'><i data-sheet-repeat='2'/>{0}</div>",
+    ] {
+        assert!(plan(bad).is_err(), "{bad}");
+    }
+    let repeat = |data: &str| format!("<li data-sheet-repeat='rows:{data}'>{{0}}</li>");
+    assert!(plan(&repeat(&vec!["x"; 129].join(";"))).is_err());
+    assert!(plan(&repeat(&vec!["x"; 17].join("|"))).is_err());
+    assert!(plan(&repeat(&"x".repeat(1025))).is_err());
+    assert!(plan(&format!("<i data-sheet-repeat='4998'/>{}", repeat("x;y"))).is_err());
+}
+
+#[test]
 fn repeated_html_never_duplicates_identity_children_or_unbounded_input() {
     let blank = Document::empty("d", "Marks", 0.);
     let target = crate::html::Target::Append { parent: None };

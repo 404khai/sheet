@@ -77,7 +77,7 @@ For fields described as generic objects, read
 
 | Operation | Required arguments | Optional arguments |
 |---|---|---|
-| `listDesigns` | — | `name` |
+| `listDesigns` | — | `name`, `compact` |
 | `getSelection` | — | `designId`, `strict`, `compact`, `limit`, `maxBytes`, `cursor` |
 | `getTreeSummary` | `designId` | `rootId`, `depth`, `pageId`, `query`, `field`, `property`, `limit`, `maxBytes`, `cursor` |
 | `getWebDocument` | `designId` | `rootId`, `fields`, `nodesOnly`, `nodeIds`, `ifChangedSince`, `limit`, `maxBytes`, `cursor` |
@@ -101,7 +101,7 @@ person asks to share or stop sharing.
 | Operation | Required arguments | Optional arguments |
 |---|---|---|
 | `applyWebTransaction` | `designId`, `expectedRevision`, `transaction` | `dryRun`, `checkOverflowIn`, `verbose` |
-| `writeHtml` | `designId`, `html` | `parentId`, `pageId`, `replaceId`, `label`, `expectedRevision`, `idempotencyKey`, `cssScope`, `preview` |
+| `writeHtml` | `designId`, `html` | `preset`, `name`, `statusBar`, `parentId`, `pageId`, `replaceId`, `label`, `expectedRevision`, `idempotencyKey`, `cssScope`, `preview` |
 | `editLayer` | `designId`, `expectedRevision`, `nodeId`, `action` | `idempotencyKey`, `mapIds`, `targetId`, `position` |
 | `setText` | `designId`, `nodeId`, `text` | `expectedRevision`, `idempotencyKey` |
 | `styleTextRange` | `designId`, `nodeId`, `start`, `end`, `expectedRevision`, `idempotencyKey` | `color`, `fontWeight` |
@@ -150,7 +150,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 | Operation | Required arguments | Optional arguments |
 |---|---|---|
 | `listIconLibraries` | — | — |
-| `searchIcons` | — | `query`, `library`, `variant`, `limit` |
+| `searchIcons` | — | `names`, `query`, `library`, `variant`, `limit` |
 | `previewIcons` | `icons` (1–12 choices with library, name and optional variant) | `size` (12–64) |
 | `replaceIcon` | `designId`, `nodeId`, `expectedRevision`, `confirmed`, `library`, `name` | `variant` |
 | `insertIcon` | `designId`, `library`, `name` | `parentId`, `pageId`, `color`, `size`, `strokeWidth`, `variant` |
@@ -191,9 +191,11 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 - `context` with `op:"listDesigns"` and `name` returns `designId`, `revision`
   and `outline` from one snapshot for a unique exact match. Zero or multiple
   matches, or omitting `name`, return the design list (entries have `id`,
-  `name`, `revision` and agents). If the outline fails, omit `name` to recover
-  the ID. See [nesting repair](tool-workflows.md#repair-a-deeply-nested-design).
-  `blank: true` marks an empty canvas.
+  `name`, `revision` and agents). For IDs alone, `compact:true` always returns
+  a list without reading documents, including only exact matches if you pass
+  `name`. It retains project paths and active agents. Use it if the outline fails. See [nesting repair](tool-workflows.md#repair-a-deeply-nested-design).
+  A full lookup can report `blank:true` for a verified empty canvas.
+  Omission means unknown. A revision alone cannot establish emptiness.
   The macOS app bundle also returns a local `openUrl`
   for the design. You can always open a design by pasting its ID into Sheet’s
   search palette (⌘K on macOS, Ctrl+K elsewhere). `getWebDocument` returns `status: "ready"`,
@@ -207,8 +209,14 @@ The table lists unconditional schema requirements. Choose the other inputs by in
   `changedNodeIds`. Read the full result when `applied` is false. A valid dry
   run, a stale revision, and a convenience tool no-op are distinct results.
   On a dry run check both `valid` (document) and `fresh` (revision).
+- `searchIcons` with `names` checks 1–64 exact names against one library and
+  variant (default Lucide regular). Only missing names return in `missing`.
+  Use `query` and `limit` separately to search for alternatives.
 - `writeHtml` takes **one** of `parentId`, `pageId`, `replaceId`, or none
-  for Page 1. It and `setText` accept an optional `expectedRevision` and
+  for Page 1. Add `preset` to make the frame and its content together on Page 1
+  or `pageId`. Only preset writes take `name` and phone `statusBar`. Use
+  `frameId` for the enclosing frame and `rootIds` for its content.
+  It and `setText` accept an optional `expectedRevision` and
   `idempotencyKey`. A duplicate returns the original receipt, including
   `rootIds` for HTML, not a new change. Read `currentRevision` for the head.
   Use `preview:"frame"` for the enclosing frame PNG after the receipt.

@@ -33,3 +33,17 @@ Inspect the original design before editing it. Run `npm run review -- ATTEMPT_ID
 `npm run summary` checks every attempt. For multiple series in one folder use `npm run summary -- ATTEMPT_ID` to include every attempt with that build and recording mode. Only reviewed, accepted attempts contribute to medians. Keep the same build, CLI, settings and recording mode within a series. Preserve failed and interrupted attempts. Keep `runs/` private. Always open the `sheet` subfolder so app preferences cannot replace the attempt's `settings.json`.
 
 Elapsed time starts immediately before launching Claude and ends when the final result arrives. Setup, video preparation, post-run inspection and review are excluded. Usage sums input, output, cache creation and cache read tokens from the final result once. The total includes repeated reads and does not represent cost.
+
+## Three-design Codex comparison
+
+This separate series keeps the Signal prompt and adds two fixed briefs inspired by the documented Ledger and Meridian scenarios. From this folder, `node scripts/trio.mjs` prints all three without starting a model. The series uses the same isolated Codex Astra profile, timer, usage meter and tool error checks as the Signal runner. The CLI reports cached input as part of input, so total tokens equal input plus output. Argument and reply sizes are separate diagnostics. Images count as image blocks.
+
+For an authorized live comparison, build the debug `sheet-mcp` for one revision, then run `node scripts/trio.mjs --live` and confirm once. This spends quota on three sequential attempts. Each starts in a fresh directory with one original blank design. Repeat with the other revision, the same CLI and account, and the same environment. Keep the runner and prompts fixed. Keep private catalogs and measurements under `runs/trio/` out of Git. The series stays separate from `npm run summary`.
+
+Review the original documents and full-size previews before comparing. Record every failure and rejection. Check one editable frame, native text and geometry, system fonts, no remote assets, no clipping and no manual corrections. Then check each brief.
+
+- **Signal** needs a 1200 × 800 player, specified title, artist and timing, original cover art, waveform progress, controls and three upcoming tracks.
+- **Ledger** needs an iPhone 18 Pro frame, legible status bar, exact balance, seven days of spending, both actions, three transactions and navigation.
+- **Meridian** needs a 1440 × 900 editorial page, masthead and navigation, titled cover story, original landscape, reading action and three further categorized stories.
+
+One pair per brief is a sample. Model decisions, cache hits and service load can change both time and tokens. Use the [local MCP comparison](../docs/performance.md#authoring-and-lookup-replay) to isolate Sheet's own behavior without additional model calls.

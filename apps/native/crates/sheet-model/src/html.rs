@@ -15,6 +15,8 @@ use crate::components::{PropKind, PropValue};
 use crate::ops::Operation;
 use crate::{Condition, Document, ElementNode, MAX_ELEMENT_DEPTH, Namespace, Node, NodeId, StyleRule, StyleSheet, TextNode, new_id};
 
+mod rows;
+
 /// At most this many nodes per import, so one call cannot fill the document.
 pub const MAX_IMPORT_NODES: usize = 5_000;
 /// The stylesheet `<style>` rules go to.
@@ -91,7 +93,22 @@ fn is_component_tag(tag: &str, components: &HashSet<String>) -> bool {
     tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && components.contains(&squash(tag))
 }
 
-type OpenElement = (String, Vec<(String, String)>, Vec<Raw>);
+const REPEAT: &str = "data-sheet-repeat";
+const ROWS: &str = "rows:";
+
+#[derive(Default)]
+struct OpenElement {
+    tag: String,
+    attrs: Vec<(String, String)>,
+    children: Vec<Raw>,
+    in_row: bool,
+}
+
+impl OpenElement {
+    fn close(self) -> Raw {
+        Raw::El { tag: self.tag, attrs: self.attrs, children: self.children }
+    }
+}
 
 /// Find the outermost element ended by this start tag within its container.
 /// For example, a new `li` can end both a paragraph and the item containing it.
@@ -108,7 +125,8 @@ fn implied_close(stack: &[OpenElement], next: &str, components: &HashSet<String>
         _ => return None,
     };
     let mut at = None;
-    for (i, (open, ..)) in stack.iter().enumerate().rev() {
+    for (i, element) in stack.iter().enumerate().rev() {
+        let open = &element.tag;
         if is_component_tag(open, components) || open.eq_ignore_ascii_case("table")
             || boundaries.iter().any(|name| open.eq_ignore_ascii_case(name))
         {
@@ -153,18 +171,31 @@ fn expand_icon(attrs: &mut Vec<(String, String)>, children: &mut Vec<Raw>, resol
     Ok(())
 }
 
+/// Bound allocations during expansion. Only Builder::node knows which text
+/// survives whitespace normalization, including inherited preformatted text.
+struct ExpansionBudget {
+    elements: usize,
+    text_fragments: usize,
+}
+
 /// Expand shorthand before assigning IDs, sibling order and component slots.
-/// Only small, empty leaves can be repeated. No nested expansion or shared IDs.
-fn push_raw(out: &mut Vec<Raw>, mut raw: Raw, remaining: &mut usize, icons: Option<IconResolver>) -> Result<(), String> {
+fn push_raw(out: &mut Vec<Raw>, mut raw: Raw, budget: &mut ExpansionBudget, icons: Option<IconResolver>) -> Result<(), String> {
     let Raw::El { tag, attrs, children } = &mut raw else {
         out.push(raw);
         return Ok(());
     };
+    let at = attrs.iter().position(|(key, _)| key.eq_ignore_ascii_case(REPEAT));
+    if let Some(at) = at && attrs[at].1.starts_with(ROWS) {
+        let (_, spec) = attrs.remove(at);
+        return rows::expand(out, &raw, &spec[ROWS.len()..], budget, icons);
+    }
+    let remaining = &mut budget.elements;
     if tag == "sheet-icon" && let Some(resolve) = icons {
+        if at.is_some() { return Err("Use rows: to repeat icons. Nothing was imported.".into()); }
         expand_icon(attrs, children, resolve, remaining)?;
         *tag = "svg".into();
     }
-    let Some(at) = attrs.iter().position(|(k, _)| k.eq_ignore_ascii_case("data-sheet-repeat")) else {
+    let Some(at) = at else {
         out.push(raw);
         return Ok(());
     };
@@ -208,13 +239,23 @@ fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>, co
     let lower = html.to_ascii_lowercase();
     let b = html.as_bytes();
     let mut css = String::new();
-    // Open elements: (tag, attrs, children). The bottom one collects the top level.
-    let mut stack: Vec<OpenElement> = vec![(String::new(), Vec::new(), Vec::new())];
+    // The bottom entry collects top-level nodes.
+    let mut stack = vec![OpenElement::default()];
     let mut i = 0;
-    let mut remaining = MAX_IMPORT_NODES;
+    let mut budget = ExpansionBudget {
+        elements: MAX_IMPORT_NODES,
+        // A formatted tree can have text on both sides of each element.
+        text_fragments: 2 * MAX_IMPORT_NODES,
+    };
     let mut push = |stack: &mut Vec<OpenElement>, raw: Raw| {
         let top = stack.last_mut().ok_or("Missing import root.")?;
-        push_raw(&mut top.2, raw, &mut remaining, icons)
+        // A row resolves its icons after filling the cells. Leave nested
+        // repeats unexpanded so the row validator can reject them.
+        if top.in_row {
+            top.children.push(raw);
+            return Ok(());
+        }
+        push_raw(&mut top.children, raw, &mut budget, icons)
     };
     while i < b.len() {
         let Some(lt) = html[i..].find('<').map(|o| i + o) else {
@@ -236,14 +277,14 @@ fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>, co
         }
         if let Some(after) = rest.strip_prefix("</") {
             let end = after.find('>').map_or(after.len(), |o| o);
-            let name = after[..end].trim().to_ascii_lowercase();
+            let name = after[..end].trim();
             i += 2 + end + 1;
-            if let Some(at) = stack.iter().rposition(|(t, _, _)| t.to_ascii_lowercase() == name)
+            if let Some(at) = stack.iter().rposition(|e| e.tag.eq_ignore_ascii_case(name))
                 && at > 0
             {
                 while stack.len() > at {
-                    if let Some((tag, attrs, children)) = stack.pop() {
-                        push(&mut stack, Raw::El { tag, attrs, children })?;
+                    if let Some(element) = stack.pop() {
+                        push(&mut stack, element.close())?;
                     }
                 }
             }
@@ -329,8 +370,8 @@ fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>, co
             && let Some(at) = implied_close(&stack, &low, components)
         {
             while stack.len() > at {
-                if let Some((tag, attrs, children)) = stack.pop() {
-                    push(&mut stack, Raw::El { tag, attrs, children })?;
+                if let Some(element) = stack.pop() {
+                    push(&mut stack, element.close())?;
                 }
             }
         }
@@ -340,15 +381,17 @@ fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>, co
         if self_closing || VOID.contains(&low.as_str()) {
             push(&mut stack, Raw::El { tag, attrs, children: Vec::new() })?;
         } else {
-            stack.push((tag, attrs, Vec::new()));
+            let in_row = stack.last().is_some_and(|e| e.in_row)
+                || attrs.iter().any(|(k, v)| k.eq_ignore_ascii_case(REPEAT) && v.starts_with(ROWS));
+            stack.push(OpenElement { tag, attrs, children: Vec::new(), in_row });
         }
     }
     while stack.len() > 1 {
-        if let Some((tag, attrs, children)) = stack.pop() {
-            push(&mut stack, Raw::El { tag, attrs, children })?;
+        if let Some(element) = stack.pop() {
+            push(&mut stack, element.close())?;
         }
     }
-    let top = stack.pop().map(|s| s.2).unwrap_or_default();
+    let top = stack.pop().map(|s| s.children).unwrap_or_default();
     Ok((unwrap_document(top), css))
 }
 

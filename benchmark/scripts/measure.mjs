@@ -7,6 +7,8 @@ import { localTrace, runtimeProfile } from './runtime-profile.mjs';
 import { defaultProfile } from './profiles.mjs';
 import { settingSources } from './protocol.mjs';
 
+export const interruptedReason = 'Interrupted by operator.';
+
 // Use an already signed-in CLI. Do not pass unrelated shell variables, API
 // keys or model overrides to the agent. HOME still points to the selected
 // account and can contain user settings, hooks and instructions.
@@ -58,7 +60,7 @@ function sheetCalls(event) {
 export async function measure(
   args,
   cwd,
-  { launch = spawn, now = () => performance.now(), display = process.stdout.isTTY, profile = defaultProfile } = {},
+  { launch = spawn, now = () => performance.now(), display = process.stdout.isTTY, profile = defaultProfile, onTool } = {},
 ) {
   const codex = profile.engine === 'codex';
   const meter = codex ? createCodexMeter() : createMeter(profile);
@@ -110,6 +112,8 @@ export async function measure(
       if (codex ? isCodexEnd(event) : event?.type === 'result') ended ??= at;
       diagnostics?.observe(event);
       runtime?.observe(event);
+      if (event?.type === 'item.completed' && event.item?.type === 'mcp_tool_call' && event.item.server === 'sheet')
+        onTool?.(event.item);
       for (const name of sheetCalls(event)) calls.push([(at - started) / 1000, name]);
       live = meter.push(event, (at - started) / 1000);
     }
@@ -120,7 +124,7 @@ export async function measure(
     if (codex && report.status === 'pending_review' && (!report.observed_model || !report.observed_effort))
       report.reasons.push('Unverified Codex runtime profile.');
     if (invalid) report.reasons.push('Invalid JSON in stream.');
-    if (interrupted) report.reasons.push('Interrupted by operator.');
+    if (interrupted) report.reasons.push(interruptedReason);
     if (report.reasons.length) report.status = 'excluded';
     if (diagnostics && report.status === 'excluded')
       report.codex_failure = diagnostics.failure(code);

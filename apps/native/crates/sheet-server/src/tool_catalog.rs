@@ -1,6 +1,7 @@
 //! The public MCP boundary. `tools.json` owns the flat schemas and each
 //! group's operation membership. The native handlers never see the `op` key.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::LazyLock;
@@ -80,7 +81,6 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         let read_only = other.get("annotations").is_some_and(|a| a["readOnlyHint"] == true);
         assert_eq!(grouped, properties.contains_key("op"), "MCP router field for {name}");
         if grouped {
-            description.push_str(" ? optional.");
             for op in &ops {
                 let _ = write!(description, "\n{}", op.signature());
                 if let Some(note) = &op.note {
@@ -135,15 +135,15 @@ pub(super) fn accepts_field(op: &str, key: &str) -> bool {
     CATALOG.operations.get(op).is_some_and(|entry| entry.spec.accepts(key))
 }
 
-fn route(name: &str, args: &Value) -> Result<(&'static str, Value), ToolError> {
+fn route<'a>(name: &str, input: &'a Value) -> Result<(&'static str, Cow<'a, Value>), ToolError> {
     let Some(tool) = listed().as_array().expect("MCP tools").iter().find(|t| t["name"] == name) else {
         let hint = CATALOG.operations.get(name).map_or_else(
             || "See tools/list for advertised names and signatures.".to_owned(), Operation::route_hint,
         );
         return Err(ToolError(format!("No MCP tool called `{name}`. {hint} Nothing was changed.")));
     };
-    refuse_draft(args)?;
-    let args = args.as_object().ok_or_else(|| ToolError(format!(
+    refuse_draft(input)?;
+    let args = input.as_object().ok_or_else(|| ToolError(format!(
         "Pass an arguments object to `{name}` with fields at the top level. Nothing was changed."
     )))?;
     let standalone = CATALOG.operations.get(name);
@@ -174,19 +174,25 @@ fn route(name: &str, args: &Value) -> Result<(&'static str, Value), ToolError> {
     if let Some(key) = spec.required.iter().find(|key| !args.contains_key(*key)) {
         return Err(ToolError(format!("`{key}` is required for `{name}`. Expected: {}. Nothing was changed.", spec.signature())));
     }
-    let mut args = args.clone();
-    args.remove("op");
-    // Null means no draft; do not let it affect deserialization or retry identity.
-    args.remove("draftId");
-    Ok((&spec.op, Value::Object(args)))
+    // Standalone calls such as writeHtml and uploadAsset can carry megabytes.
+    // Borrow the validated payload when there are no routing fields to strip.
+    let mut routed = Cow::Borrowed(input);
+    if args.contains_key("op") || args.contains_key("draftId") {
+        let mut fields = args.clone();
+        fields.remove("op");
+        // Null means no draft and must not affect retry identity.
+        fields.remove("draftId");
+        routed = Cow::Owned(Value::Object(fields));
+    }
+    Ok((&spec.op, routed))
 }
 
 pub(super) fn call(shared: &Shared, ctx: &Ctx<'_>, name: &str, args: &Value) -> (Out, Option<Company>) {
     match route(name, args) {
-        Ok(("listDesigns", args)) => match args.get("name") {
-            None => shared.call_tool(ctx, "listDesigns", &args),
-            Some(Value::String(name)) => shared.call_named_design(ctx, name),
-            Some(_) => (Err(ToolError("Pass an exact design `name` as a string, or omit it to list all designs.".into())), None),
+        Ok(("listDesigns", args)) => match (args.get("name"), args.get("compact")) {
+            (Some(Value::String(name)), None | Some(Value::Bool(false))) => shared.call_named_design(ctx, name),
+            (None | Some(Value::String(_)), _) => shared.call_tool(ctx, "listDesigns", &args),
+            _ => (Err(ToolError("Pass an exact design `name` as a string, or omit it to list all designs.".into())), None),
         },
         Ok((op, args)) => shared.call_tool(ctx, op, &args),
         Err(error) => (Err(error), None),

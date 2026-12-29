@@ -11,9 +11,9 @@ Carry these values forward from results. They are not interchangeable.
 
 | Need | Read it from | Use it as |
 |---|---|---|
-| Design | Named lookup via `context` (`op:"listDesigns"`, `name`), `getSelection.designId`, or `createDesign.id` | `designId` |
+| Design | Named lookup via `context` (`designId` for the outline, `id` in a list), `getSelection.designId` or `createDesign.id` | `designId` |
 | Page | `listPages.pages[]` → `pageId`, `name`, `bounded` | `pageId` for placing a new frame. Page 1 has no node; omit the field there. |
-| Frame | `createFrame.frameId`, `captureWebsite.frameId` or the outline | `parentId` to add content, `rootId` for inspection and export |
+| Frame | `writeHtml.frameId` with a preset, `createFrame.frameId`, `captureWebsite.frameId` or the outline | `parentId` to add content, `rootId` for inspection and export |
 | Section | `writeHtml.rootIds[]` or `getTreeSummary.outline` | `parentId` to append inside it. `#` in the outline is a marker, not part of the ID. |
 | Revision | Latest read or write on **this design** | `expectedRevision` for a transaction. Look under `result` for icon and shader writes. |
 
@@ -34,16 +34,15 @@ else's work to recover your own.
 
 1. Confirm the required tools are callable. `createDesign` starts empty on
    Page 1. Don't create a second design when the request is for another screen.
-2. Stream new screens onto the canvas step by step: call `design` with
-   `op:"createFrame"` first (desktop size or mobile preset; omit `left`/`top`
-   for free space), then
-   [`writeHtml`](web-authoring.md#write-html-into-a-design) with
-   `parentId: frameId` for the shell, shared `<style>` (with `:root` variables)
-   and first section, then one `writeHtml` per remaining section inside the
-   returned shell ID. Pass `preview:"frame"` on the last section to inspect the
-   rendered frame PNG. Never pack an entire multi-section screen into a single
-   `writeHtml` call. When adding to an existing design, read its variables,
-   components and relevant assets first.
+2. On a confirmed blank canvas, send one sized root and shared `<style>`
+   with [`writeHtml`](web-authoring.md#write-html-into-a-design). On a phone,
+   pass `preset` with that write if supported and size the content to the
+   frame. For custom placement or an unfamiliar safe area, use `design`
+   with `op:"createFrame"` first, then write inside `parentId:frameId`.
+   Split long pages into cohesive sections as needed. Carry forward
+   `namedIds` for later writes. Pass `preview:"final"` on the last write
+   and inspect the frame PNG. In existing work, reuse variables, components
+   and relevant assets.
 3. For a requested website copy, call `insert` with `op:"captureWebsite"`,
    `designId` and `url` instead of creating an empty frame. It loads a signed-out Chrome profile. Choose `width`
    and `height` for the viewport, `fullPage` for loaded content up to 16 MP,
@@ -77,8 +76,10 @@ Check interactions and bindings before a requested replacement. Choose just
 one of `parentId`, `replaceId`, `pageId`, or omit them all for Page 1. Pass
 `expectedRevision` and a new `idempotencyKey` for each `writeHtml` or `setText`
 intent.
-Frame, page, icon, shader and variable creation have no caller retry key or
-revision guard. Don't rely on an unadvertised argument for protection.
+A preset in `writeHtml` shares the write's key and revision guard.
+The separate `createFrame` operation, page creation, icon and shader insertion
+and variable updates lack these guards. Check live signatures before relying
+on protection.
 
 Use `applyWebTransaction` to preserve IDs, group related edits, require a
 revision check or keep a known transaction ID. `node.patch` merges inline
