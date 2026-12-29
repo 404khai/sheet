@@ -344,6 +344,30 @@ fn top_level_board_keeps_rounded_extent() {
 }
 
 #[test]
+fn trailing_and_stretched_children_align_inside_rounded_board() {
+    let page = lay_html(
+        r#"<main id="board" style="position:absolute;left:10.5px;top:10.5px;width:100.5px;height:100.5px">
+        <div id="corner" style="position:absolute;right:0;bottom:0;width:10.5px;height:10.5px"></div>
+        <div id="stretch" style="position:absolute;left:1px;right:2px;top:3px;bottom:4px">
+            <div id="inner" style="width:100%;height:100%"></div>
+        </div>
+        </main>"#,
+    );
+    let board = named(&page, "board");
+    let corner = named(&page, "corner");
+    let stretch = named(&page, "stretch");
+    let inner = named(&page, "inner");
+    assert_eq!(board, [11.0, 11.0, 100.0, 100.0]);
+    assert_eq!(corner, [100.5, 100.5, 10.5, 10.5]);
+    assert_eq!(corner[0] + corner[2], board[0] + board[2]);
+    assert_eq!(corner[1] + corner[3], board[1] + board[3]);
+    assert_eq!(stretch, [12.0, 14.0, 97.0, 93.0]);
+    assert_eq!(stretch[0] + stretch[2], board[0] + board[2] - 2.0);
+    assert_eq!(stretch[1] + stretch[3], board[1] + board[3] - 4.0);
+    assert_eq!(inner, stretch);
+}
+
+#[test]
 fn flow_child_aligns_inside_fractional_positioned_parent() {
     for (left, width) in [(10.5, 100.5), (10.25, 100.25)] {
         let page = lay_html(&format!(

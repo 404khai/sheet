@@ -567,7 +567,7 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
             }
         }
     }
-    collect(&b.tree, &mut b.meta, styled, root, (0.0, 0.0), (0.0, 0.0), (false, false), &mut boxes);
+    collect(&b.tree, &mut b.meta, styled, root, (0.0, 0.0), (0.0, 0.0), (false, false), (0.0, 0.0), &mut boxes);
     // Free Taffy's scratch tree before allocating the shared boxes. On a
     // large page the two trees can overlap by hundreds of megabytes.
     drop(b);
@@ -843,6 +843,7 @@ fn collect(
     origin: (f32, f32),
     exact_origin: (f32, f32),
     parent_exact: (bool, bool),
+    parent_delta: (f32, f32),
     boxes: &mut Vec<LaidBox>,
 ) -> Option<usize> {
     let m = meta.get_mut(usize::from(id))?;
@@ -867,25 +868,33 @@ fn collect(
         || exact.padding.bottom != rounded.padding.bottom
         || exact.border.top != rounded.border.top
         || exact.border.bottom != rounded.border.bottom;
-    let axis = |size: &Length, start: &Length, end: &Length, before: &Length, after: &Length, parent_exact: bool, mismatched: bool| {
+    let axis = |size: &Length, start: &Length, end: &Length, before: &Length, after: &Length, parent_exact: bool, parent_delta: f32, mismatched: bool| {
         let direct = positioned && before.fixed() == Some(0.0) && after.fixed() == Some(0.0);
-        let fixed = size.fixed().is_some() || (size.is_auto() && start.fixed().is_some() && end.fixed().is_some());
+        let stretched = size.is_auto() && start.fixed().is_some() && end.fixed().is_some();
+        let fixed = size.fixed().is_some() || stretched;
         let exact_extent = text || parent_exact || (direct && !board && fixed);
+        let trailing = direct && !board && start.is_auto() && end.fixed().is_some() && exact_extent;
         let exact_offset = text || parent_exact || (direct && !board && if start.is_auto() {
-            end.fixed().is_some() && exact_extent
+            trailing
         } else {
             start.fixed().is_some()
         });
         let offset = if exact_offset { exact } else { rounded };
         let extent = if exact_extent { exact } else { rounded };
-        let child_exact = exact_extent && (parent_exact || mismatched);
-        (offset, extent, child_exact)
+        // Keep exact trailing/stretched children aligned when their containing box was rounded.
+        let offset_adjust = if !parent_exact && trailing { parent_delta } else { 0.0 };
+        let extent_adjust = if !parent_exact && direct && !board && stretched { parent_delta } else { 0.0 };
+        let child_exact = exact_extent && extent_adjust == 0.0 && (parent_exact || mismatched);
+        (offset, extent, offset_adjust, extent_adjust, child_exact)
     };
-    let (left, horizontal, child_exact_x) = axis(&style.width, &inset.left, &inset.right, &margin.left, &margin.right, parent_exact.0, mismatched_x);
-    let (top, vertical, child_exact_y) = axis(&style.height, &inset.top, &inset.bottom, &margin.top, &margin.bottom, parent_exact.1, mismatched_y);
-    let x = origin.0 + left.location.x + dx;
-    let y = origin.1 + top.location.y + dy;
-    let (w, h) = (horizontal.size.width, vertical.size.height);
+    let (left, horizontal, offset_adjust_x, extent_adjust_x, child_exact_x) = axis(&style.width, &inset.left, &inset.right, &margin.left, &margin.right, parent_exact.0, parent_delta.0, mismatched_x);
+    let (top, vertical, offset_adjust_y, extent_adjust_y, child_exact_y) = axis(&style.height, &inset.top, &inset.bottom, &margin.top, &margin.bottom, parent_exact.1, parent_delta.1, mismatched_y);
+    let x = origin.0 + left.location.x + offset_adjust_x + dx;
+    let y = origin.1 + top.location.y + offset_adjust_y + dy;
+    let w = (horizontal.size.width + extent_adjust_x).max(0.0);
+    let h = (vertical.size.height + extent_adjust_y).max(0.0);
+    let child_delta_x = (w - horizontal.border.right) - (exact.size.width - exact.border.right);
+    let child_delta_y = (h - vertical.border.bottom) - (exact.size.height - exact.border.bottom);
     let index = boxes.len();
     let content_size = (
         (w - horizontal.padding.left - horizontal.padding.right - horizontal.border.left - horizontal.border.right - horizontal.scrollbar_size.width).max(0.0),
@@ -903,7 +912,7 @@ fn collect(
     let kids = tree.children(id);
     let mut child_indices = Vec::with_capacity(kids.len());
     for &k in kids {
-        if let Some(c) = collect(tree, meta, st, k, (x, y), (ex, ey), (child_exact_x, child_exact_y), boxes) {
+        if let Some(c) = collect(tree, meta, st, k, (x, y), (ex, ey), (child_exact_x, child_exact_y), (child_delta_x, child_delta_y), boxes) {
             child_indices.push(c);
         }
     }
