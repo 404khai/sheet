@@ -214,7 +214,6 @@ fn needed_image_side(scene: &Scene, scale: f32) -> Option<u32> {
     if !scale.is_finite() || scale <= 0.0 {
         return None;
     }
-    let [rx, ry, rw, rh] = scene.region;
     let mut max_side = 0.0_f64;
     let mut has_image = false;
     for b in &scene.layout.boxes {
@@ -235,11 +234,8 @@ fn needed_image_side(scene: &Scene, scale: f32) -> Option<u32> {
         // Any transform on this box or an ancestor can scale the image up beyond its layout box.
         let transformed = std::iter::successors(Some(b.styled), |&i| scene.styled.nodes[i].parent)
             .any(|i| !scene.styled.nodes[i].style.transforms().is_empty());
-        if !transformed {
-            let [x0, y0, x1, y1] = b.paint_bounds;
-            if x1 <= rx || x0 >= rx + rw || y1 <= ry || y0 >= ry + rh {
-                continue;
-            }
+        if !transformed && !in_frame(scene, b.styled, b.rect) {
+            continue;
         }
         if has_bg_url || is_shader || transformed {
             return None;
@@ -550,4 +546,23 @@ fn needed_image_side_respects_source_aspect_for_object_fit_fill() {
     assert_eq!(needed_image_side(&stretched, 0.5), Some(1000));
     let matched = make_scene(3560, 2220, 1780, 1110);
     assert_eq!(needed_image_side(&matched, 0.5), Some(890));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn needed_image_side_keeps_off_crop_image_with_ancestor_drop_shadow() {
+    let html = "<div style='position:absolute;left:0;top:0;width:240px;height:100px'>\
+        <div style='filter:drop-shadow(-120px 0 0 red)'>\
+            <img src='asset:img' style='position:absolute;left:150px;top:10px;width:60px;height:60px;object-fit:contain'>\
+        </div>\
+    </div>";
+    let doc = Document::empty("shadow", "Shadow", 0.0);
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("frame");
+    let doc = Arc::new(doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("insert").document);
+    let frame = doc.visible_roots(&None)[0].clone();
+    let images = crate::Images::new(Arc::new(|_| None), false);
+    let opts = CaptureOptions { root: Some(&frame), width: 1200.0, pixel_ratio: 1.0, format: ImageFormat::Png, images: &images };
+    let mut s = scene(doc, &opts, false).expect("scene");
+    s.region = [0.0, 0.0, 100.0, 100.0];
+    assert_eq!(needed_image_side(&s, 0.5), Some(30));
 }

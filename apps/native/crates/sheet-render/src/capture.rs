@@ -657,11 +657,20 @@ fn try_lay_out_root(
     if !out_of_flow {
         return None;
     }
+    let is_device_frame = doc.nodes.get(root_id).and_then(sheet_model::frames::DeviceFrame::of).is_some();
+    if !is_device_frame
+        && !all_roots
+            .iter()
+            .filter(|id| id.as_str() != target_frame)
+            .any(|id| doc.element(id).and_then(clipped_frame_rect).is_some())
+    {
+        return None;
+    }
     let (styled, layout) = crate::lay_out_roots(doc, &[target_frame.to_owned()], size, images);
     if layout.size != size || !styled.by_id.get(target_frame).is_some_and(|&i| crate::anchored_root(&styled.nodes[i].style)) {
         return None;
     }
-    if doc.nodes.get(root_id).and_then(sheet_model::frames::DeviceFrame::of).is_some() {
+    if is_device_frame {
         return Some((styled, layout));
     }
     let region = layout
