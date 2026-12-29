@@ -528,6 +528,186 @@ impl Selection {
     pub(crate) fn draw_shaders(&mut self, _scale: f32) {}
 }
 
+/// Conservative border-box rect of a top-level frame whose inline styles clip all descendants
+/// and cannot paint outside its own box. Returns `None` when layout is needed to know its bounds.
+pub(crate) fn clipped_frame_rect(e: &sheet_model::ElementNode) -> Option<[f32; 4]> {
+    if !matches!(
+        e.tag.to_ascii_lowercase().as_str(),
+        "div" | "section" | "article" | "main" | "header" | "footer" | "nav" | "aside" | "form" | "figcaption"
+    ) {
+        return None;
+    }
+    if e.styles.get("display").is_some_and(|d| {
+        let (val, _) = sheet_css::cascade::split_important(d);
+        val.trim().eq_ignore_ascii_case("none")
+    }) {
+        return Some([0.0, 0.0, 0.0, 0.0]);
+    }
+    // Allowlist only properties that cannot change border-box geometry or paint outside it.
+    let safe_prop = |k: &str| -> bool {
+        k.starts_with("--")
+            || matches!(
+                k,
+                "position" | "display" | "left" | "top" | "width" | "height"
+                    | "overflow" | "overflow-x" | "overflow-y"
+                    | "box-sizing" | "color" | "opacity" | "visibility" | "z-index"
+                    | "cursor" | "pointer-events" | "user-select"
+                    | "border-radius" | "border-top-left-radius" | "border-top-right-radius"
+                    | "border-bottom-right-radius" | "border-bottom-left-radius"
+                    | "mix-blend-mode" | "isolation" | "backdrop-filter"
+                    | "background" | "background-color" | "background-image" | "background-size"
+                    | "background-position" | "background-position-x" | "background-position-y"
+                    | "background-repeat" | "background-clip" | "background-origin"
+                    | "background-attachment" | "background-blend-mode"
+                    | "font" | "font-family" | "font-size" | "font-weight" | "font-style"
+                    | "font-variant" | "font-variant-numeric" | "font-feature-settings"
+                    | "font-stretch" | "font-optical-sizing"
+                    | "line-height" | "letter-spacing" | "word-spacing" | "word-break"
+                    | "white-space" | "overflow-wrap" | "word-wrap"
+                    | "text-align" | "text-decoration" | "text-decoration-line"
+                    | "text-decoration-color" | "text-decoration-style" | "text-transform"
+                    | "text-overflow" | "text-shadow" | "text-indent" | "text-wrap"
+                    | "flex" | "flex-direction" | "flex-wrap" | "flex-flow"
+                    | "gap" | "row-gap" | "column-gap"
+                    | "grid-template-columns" | "grid-template-rows" | "grid-auto-flow"
+                    | "grid-auto-rows" | "grid-auto-columns" | "grid-gap"
+                    | "grid-row-gap" | "grid-column-gap"
+                    | "align-items" | "align-content" | "justify-content" | "justify-items"
+                    | "place-items" | "place-content" | "order"
+            )
+    };
+    let mut overflow_x: Option<(bool, String)> = None;
+    let mut overflow_y: Option<(bool, String)> = None;
+    for (key, raw) in &e.styles {
+        let k = key.as_str();
+        if !safe_prop(k) {
+            return None;
+        }
+        match k {
+            "overflow" => {
+                let (val, imp) = sheet_css::cascade::split_important(raw);
+                let mut count = 0usize;
+                sheet_css::shorthand::expand_into("overflow", &val, |lk, lv| {
+                    count += 1;
+                    let slot = match lk {
+                        "overflow-x" => &mut overflow_x,
+                        "overflow-y" => &mut overflow_y,
+                        _ => return,
+                    };
+                    if slot.as_ref().is_none_or(|(prev_imp, _)| imp >= *prev_imp) {
+                        *slot = Some((imp, lv.trim().to_ascii_lowercase()));
+                    }
+                });
+                if count != 2 {
+                    return None;
+                }
+            }
+            "overflow-x" | "overflow-y" => {
+                let (val, imp) = sheet_css::cascade::split_important(raw);
+                let slot = if k == "overflow-x" { &mut overflow_x } else { &mut overflow_y };
+                if slot.as_ref().is_none_or(|(prev_imp, _)| imp >= *prev_imp) {
+                    *slot = Some((imp, val.trim().to_ascii_lowercase()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let clips = |o: Option<(bool, String)>| o.is_some_and(|(_, v)| matches!(v.as_str(), "hidden" | "clip"));
+    if !(clips(overflow_x) && clips(overflow_y)) {
+        return None;
+    }
+    let px = |k: &str| -> Option<f32> {
+        let v = e.styles.get(k)?.trim();
+        let n = if v == "0" { 0.0 } else { v.strip_suffix("px")?.parse::<f32>().ok()? };
+        n.is_finite().then_some(n)
+    };
+    let (x, y, w, h) = (px("left")?, px("top")?, px("width")?, px("height")?);
+    (w >= 0.0 && h >= 0.0).then_some([x, y, w, h])
+}
+
+/// Lay out only `root_id`'s top-level frame (plus any sibling frame that may overlap it) when
+/// Page 1 has no stylesheets and every top-level frame is independently positioned out of flow.
+fn try_lay_out_root(
+    doc: &Document,
+    page: &PageId,
+    root_id: &str,
+    size: (f32, f32),
+    images: &crate::Images,
+) -> Option<(StyledTree, Layout)> {
+    if page.is_some() || !doc.stylesheets.is_empty() {
+        return None;
+    }
+    let all_roots = doc.visible_root_ids(page);
+    if all_roots.len() < 2 {
+        return None;
+    }
+    let target_frame = doc.top_of(root_id)?;
+    if !all_roots.iter().any(|id| id == target_frame) {
+        return None;
+    }
+    // Every top-level root must be out of normal flow so omitting siblings cannot change the
+    // containing block size or static position.
+    let out_of_flow = all_roots.iter().all(|id| {
+        let Some(e) = doc.element(id) else { return false };
+        e.namespace == sheet_model::Namespace::Html
+            && e.styles.get("position").is_some_and(|p| matches!(p.trim(), "absolute" | "fixed"))
+            && e.styles.get("display").is_none_or(|d| matches!(d.trim(), "block" | "flex" | "grid" | "none"))
+            && e.styles.keys().all(|k| k.as_str() != "all" && !k.bytes().any(|b| b.is_ascii_uppercase()))
+    });
+    if !out_of_flow {
+        return None;
+    }
+    let is_device_frame = doc.nodes.get(root_id).and_then(sheet_model::frames::DeviceFrame::of).is_some();
+    if !is_device_frame
+        && !all_roots
+            .iter()
+            .filter(|id| id.as_str() != target_frame)
+            .any(|id| doc.element(id).and_then(clipped_frame_rect).is_some())
+    {
+        return None;
+    }
+    let (styled, layout) = crate::lay_out_roots(doc, &[target_frame.to_owned()], size, images);
+    if layout.size != size || !styled.by_id.get(target_frame).is_some_and(|&i| crate::anchored_root(&styled.nodes[i].style)) {
+        return None;
+    }
+    if is_device_frame {
+        return Some((styled, layout));
+    }
+    let region = layout
+        .boxes
+        .iter()
+        .find(|b| !b.anonymous && styled.nodes[b.styled].node_id() == Some(root_id))
+        .map(|b| {
+            let style = &styled.nodes[b.styled].style;
+            if style.transforms().is_empty() { b.rect } else { BoxTransform::new(b.rect, style).bounds(b.rect) }
+        })
+        .filter(|r| r[2] > 0.0 && r[3] > 0.0);
+    let Some([rx, ry, rw, rh]) = region else {
+        return Some((styled, layout));
+    };
+    let mut needed: Vec<String> = Vec::new();
+    for id in all_roots.iter() {
+        if id == target_frame {
+            needed.push(id.clone());
+            continue;
+        }
+        if let Some(e) = doc.element(id)
+            && let Some([ox, oy, ow, oh]) = clipped_frame_rect(e)
+            && (ow <= 0.0 || oh <= 0.0 || ox + ow <= rx || ox >= rx + rw || oy + oh <= ry || oy >= ry + rh)
+        {
+            continue;
+        }
+        needed.push(id.clone());
+    }
+    if needed.len() == 1 {
+        return Some((styled, layout));
+    }
+    if needed.len() < all_roots.len() {
+        return Some(crate::lay_out_roots(doc, &needed, size, images));
+    }
+    None
+}
+
 /// The region and background a capture of `opts.root` shows, with the layout it comes from.
 pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>, record: bool) -> Result<Scene, CaptureError> {
     let page = match opts.root {
@@ -536,7 +716,12 @@ pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>, record: bool)
         None => None,
     };
     let size = viewport(&doc, &page, opts);
-    let ((styled, layout), (_, _, external)) = crate::Images::observe(|| lay_out_in(&doc, &page, size, opts.images));
+    let ((styled, layout), (_, _, external)) = crate::Images::observe(|| {
+        opts.root
+            .filter(|&id| Some(id) != page.as_deref())
+            .and_then(|id| try_lay_out_root(&doc, &page, id, size, opts.images))
+            .unwrap_or_else(|| lay_out_in(&doc, &page, size, opts.images))
+    });
     crate::Images::note_observations((false, false, external));
     let record_page = record && opts.root.is_none() && doc.nodes.len() >= crate::PARALLEL_NODES && crate::independent_part(&styled);
     let screen = opts.root
@@ -686,11 +871,24 @@ pub(crate) fn draw_with<T>(gpu: Result<Arc<Gpu>, CaptureError>, mut scene: Scene
         let slot = painted.sources.entry(src).or_insert(reason);
         if reason.is_some() { *slot = reason; }
     }
-    let Drawn { mut rgba, approximate, .. } = drawn?;
+    let Drawn { mut rgba, approximate, .. } = match drawn {
+        Ok(drawn) => drawn,
+        Err(error) => {
+            drop(rt);
+            #[cfg(target_os = "macos")]
+            sheet_appkit::reclaim_memory();
+            return Err(error);
+        }
+    };
     let gpu_limited = approximate || shader_missing;
     if transparent && !opaque_bg { straight_alpha(&mut rgba); }
     let evidence = inspect(&rt.state, &painted);
-    encode(&rgba, pw, ph, format).map(|bytes| (Captured::painted(bytes, pw, ph, format, gpu_limited, &painted), evidence))
+    drop(rt);
+    let encoded = encode(&rgba, pw, ph, format);
+    drop(rgba);
+    #[cfg(target_os = "macos")]
+    sheet_appkit::reclaim_memory();
+    encoded.map(|bytes| (Captured::painted(bytes, pw, ph, format, gpu_limited, &painted), evidence))
 }
 
 /// The frame's pixels in straight RGBA, painted by Rune's software painter the way a window
@@ -813,37 +1011,45 @@ pub(super) fn draw_gpu_pixels_with<S: 'static>(
     rt.frame(0.0);
     let _draw = DrawSlots::acquire(width, height);
     if gpu.is_lost() { return None; }
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let target = Offscreen::from_texture(gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("sheet capture"),
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: OFFSCREEN_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    }));
-    let readback = rune_staging::Readback::new(&gpu.device, "sheet capture readback", width, height, 4);
-    if rt.effect_backdrops().is_empty() {
-        renderer.render_runtime_to_offscreen_with(&gpu.device, &gpu.queue, &target, rt, |encoder| {
-            readback.copy_from(encoder, target.texture());
-        });
-    } else {
-        // The default offscreen draw skips custom effect slots. Give captures the
-        // same lens pass as the editor, with shaders ready on the first frame.
-        use rune_host::frame::compositor::{CompositorArgs, render};
-        renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.core_mut().images);
-        renderer.set_sync_element_shaders(true);
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        render(Some(&mut compositor), rt, CompositorArgs {
-            device: &gpu.device, queue: &gpu.queue, encoder: &mut encoder, target: &target.view,
-            format: OFFSCREEN_FORMAT, size: (width, height), dt: 0., update_ms: 0., ui: &mut renderer,
-        });
-        readback.copy_from(&mut encoder, target.texture());
-        renderer.submit(&gpu.queue, encoder);
-    }
-    let rgba = readback.try_read(&gpu.device)?;
+    let mut render = || {
+        let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+        let target = Offscreen::from_texture(gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sheet capture"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: OFFSCREEN_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        }));
+        let readback = rune_staging::Readback::new(&gpu.device, "sheet capture readback", width, height, 4);
+        if rt.effect_backdrops().is_empty() {
+            renderer.render_runtime_to_offscreen_with(&gpu.device, &gpu.queue, &target, rt, |encoder| {
+                readback.copy_from(encoder, target.texture());
+            });
+        } else {
+            // The default offscreen draw skips custom effect slots. Give captures the
+            // same lens pass as the editor, with shaders ready on the first frame.
+            use rune_host::frame::compositor::{CompositorArgs, render};
+            renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.core_mut().images);
+            renderer.set_sync_element_shaders(true);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            render(Some(&mut compositor), rt, CompositorArgs {
+                device: &gpu.device, queue: &gpu.queue, encoder: &mut encoder, target: &target.view,
+                format: OFFSCREEN_FORMAT, size: (width, height), dt: 0., update_ms: 0., ui: &mut renderer,
+            });
+            readback.copy_from(&mut encoder, target.texture());
+            renderer.submit(&gpu.queue, encoder);
+        }
+        drop(renderer);
+        drop(target);
+        readback.try_read(&gpu.device)
+    };
+    #[cfg(target_os = "macos")]
+    let rgba = objc2::rc::autoreleasepool(|_| render())?;
+    #[cfg(not(target_os = "macos"))]
+    let rgba = render()?;
     retain_gpu(gpu);
     Some(rgba)
 }
