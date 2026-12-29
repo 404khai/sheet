@@ -17,6 +17,8 @@ pub(super) struct Screen {
 #[derive(Default)]
 pub(super) struct Scene {
     pub layers: Vec<Layer>,
+    /// Timers belong to the screen visit, even after their layer disappears.
+    pub timers: std::collections::BTreeMap<String, Handler>,
     /// Space already reserved by an imported phone mockup.
     pub top_inset: f32,
 }
@@ -56,11 +58,18 @@ pub(super) struct Layer {
     pub field: Option<Box<Field>>,
     pub font: Option<Font>,
     pub paint: Surface,
+    pub press: Handler,
+}
+
+#[derive(Default)]
+pub(super) struct Handler {
     pub next: Option<usize>,
     pub route: Option<usize>,
     pub back: bool,
     pub link: String,
-    pub delay: f32,
+    pub delay: u32,
+    /// Explicit checked-attribute writes, in the order the interaction makes them.
+    pub radio_changes: Vec<(String, bool)>,
 }
 
 #[derive(Default)]

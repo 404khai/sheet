@@ -28,7 +28,34 @@ fn label(layer: &Layer) -> String {
     else { format!(" accessibilityLabel={{{}}}", quote(&layer.label)) }
 }
 
+fn control_key(l: &Layer, field: &Field) -> String {
+    // The numeric suffix comes from the source layer, so similarly
+    // named controls stay independent across repeated visual states.
+    let hint = [&l.label, &field.placeholder, &field.group, &l.name].into_iter()
+        .find(|s| !s.is_empty()).map_or("Field", String::as_str);
+    let suffix = l.key.strip_prefix('n').unwrap_or(&l.key);
+    format!("{}_{suffix}", sheet_model::code::pascal(&hint.chars().take(32).collect::<String>()))
+}
+
 impl Writer<'_> {
+    /// A button may target a radio that comes later in the tree. Resolve
+    /// groups before writing handlers, taking defaults only from scene zero.
+    pub(super) fn radio_groups(&mut self, screen: &super::Screen) {
+        let mut groups = std::collections::HashMap::new();
+        for (index, scene) in screen.scenes.iter().enumerate() {
+            for layer in &scene.layers {
+                if layer.kind != Kind::Radio || self.radios.contains_key(&layer.key) { continue; }
+                let Some(field) = &layer.field else { continue };
+                let group = if field.group.is_empty() { control_key(layer, field) } else {
+                    groups.entry(&field.group).or_insert_with(|| control_key(layer, field)).clone()
+                };
+                let initial = self.states.entry(group.clone()).or_insert_with(|| quote(""));
+                if index == 0 && field.checked && *initial == "\"\"" { *initial = quote(&layer.key); }
+                self.radios.insert(layer.key.clone(), group);
+            }
+        }
+    }
+
     pub(super) fn view(&mut self, layers: &[Layer], i: usize, inset: [f32; 2], depth: usize, out: &mut String) {
         let l = &layers[i];
         let pad = "  ".repeat(depth);
@@ -53,7 +80,7 @@ impl Writer<'_> {
             return;
         }
         let scroll = matches!(l.kind, Kind::Scroll | Kind::Strip);
-        let action = if l.delay == 0. { self.action(l) } else { String::new() };
+        let action = self.action(&l.press, None);
         let button = !action.is_empty() || matches!(l.role, "button" | "link");
         let tag = if scroll {
             if l.kind == Kind::Strip { props.push_str(" horizontal"); }
@@ -62,7 +89,7 @@ impl Writer<'_> {
             "ScrollView"
         } else if button {
             self.imports.native.insert("Pressable");
-            let role = if l.role == "link" || !l.link.is_empty() { "link" } else { "button" };
+            let role = if l.role == "link" || !l.press.link.is_empty() { "link" } else { "button" };
             props.push_str(&format!(" accessibilityRole=\"{role}\""));
             if l.disabled { props.push_str(" disabled"); }
             if !action.is_empty() { props.push_str(&format!("\n{pad}  onPress={{() => {{ {action} }}}}")); }
@@ -89,13 +116,8 @@ impl Writer<'_> {
     fn control(&mut self, l: &Layer, field: &Field, props: &str, pad: &str, out: &mut String) {
         let disabled = if l.disabled { " disabled" } else { "" };
         let tint = color(field.tint);
-        // The numeric suffix comes from the source layer, so similarly
-        // named controls stay independent across repeated visual states.
-        let hint = [&l.label, &field.placeholder, &field.group, &l.name].into_iter()
-            .find(|s| !s.is_empty()).map_or("Field", String::as_str);
-        let suffix = l.key.strip_prefix('n').unwrap_or(&l.key);
-        let key = format!("{}_{suffix}", sheet_model::code::pascal(&hint.chars().take(32).collect::<String>()));
-        let action = if l.delay == 0. { self.action(l) } else { String::new() };
+        let key = control_key(l, field);
+        let action = self.action(&l.press, None);
         let update = if action.is_empty() { format!("setValue{key}") }
             else { format!("value => {{ setValue{key}(value); {action} }}") };
         match l.kind {
@@ -131,12 +153,9 @@ impl Writer<'_> {
             Kind::Radio | Kind::Checkbox => {
                 self.imports.native.insert("Pressable");
                 let (role, checked, press) = if l.kind == Kind::Radio {
-                    let group = if field.group.is_empty() { key.clone() } else {
-                        self.radios.entry(field.group.clone()).or_insert_with(|| key.clone()).clone()
-                    };
-                    let selected = self.states.entry(group.clone()).or_insert_with(|| "\"\"".into());
-                    if field.checked && *selected == "\"\"" { *selected = quote(&key); }
-                    ("radio", format!("value{group} === \"{key}\""), format!("setValue{group}(\"{key}\")"))
+                    let group = &self.radios[&l.key];
+                    let option = quote(&l.key);
+                    ("radio", format!("value{group} === {option}"), format!("setValue{group}({option})"))
                 } else {
                     self.states.entry(key.clone()).or_insert_with(|| field.checked.to_string());
                     ("checkbox", format!("value{key}"), format!("setValue{key}(value => !value)"))

@@ -78,15 +78,17 @@ impl Canvas<'_> {
         for span in &run.spans {
             let Some(text) = run.text.get(span.start..span.end) else { continue };
             if span.start < at { continue; }
-            layer.text.push_str(&run.text[at..span.start]);
+            if run.base.visible { layer.text.push_str(&run.text[at..span.start]); }
             at = span.end;
             let mut link = None;
             let mut blocked = layer.disabled;
-            let mut hidden = false;
+            // Layout resolved inherited visibility, including a descendant
+            // explicitly restoring it. Opacity still applies to every child.
+            let mut hidden = !span.visible.unwrap_or(run.base.visible);
             let start = span.node.as_ref().and_then(|id| self.styled.by_id.get(id)).copied();
             for i in std::iter::successors(start, |i| self.styled.nodes[*i].parent).take_while(|i| *i != owner) {
                 let n = &self.styled.nodes[i];
-                hidden |= !n.style.visible || n.style.opacity <= 0.001 || n.attributes.contains_key("hidden") || at_top && status_bar(n);
+                hidden |= n.style.opacity <= 0.001 || n.attributes.contains_key("hidden") || at_top && status_bar(n);
                 blocked |= n.attributes.contains_key("inert") || n.attributes.contains_key("disabled")
                     || n.attributes.get("aria-disabled").is_some_and(|s| s == "true");
                 if n.tag() == Some("a") {
@@ -103,7 +105,7 @@ impl Canvas<'_> {
             style.end = layer.text.len();
             f.spans.push(Inline { style, link: link.filter(|_| !blocked) });
         }
-        layer.text.push_str(&run.text[at..]);
+        if run.base.visible { layer.text.push_str(&run.text[at..]); }
         layer.font = Some(f);
     }
 
@@ -114,11 +116,14 @@ impl Canvas<'_> {
         let node = &self.styled.nodes[b.styled];
         let style = &node.style;
         let [x, y, w, h] = b.rect;
-        if !b.anonymous && (!style.visible || style.opacity <= 0.001 || node.attributes.contains_key("hidden")
+        if !b.anonymous && (style.opacity <= 0.001 || node.attributes.contains_key("hidden")
             || (node.tag() == Some("input") && node.attributes.get("type").is_some_and(|s| s.trim().eq_ignore_ascii_case("hidden"))))
         {
             return Ok(None);
         }
+        // Hidden boxes still position and clip descendants that restore
+        // visibility. A text box can contain visible inline ranges.
+        if !style.visible && !matches!(b.content, Content::Box | Content::Text(_)) { return Ok(None); }
         if !b.rect.iter().all(|n| n.is_finite() && n.abs() <= 1e7) {
             return Err("A mobile layer is outside the supported coordinate range. Resize it and export again.".into());
         }
@@ -134,10 +139,7 @@ impl Canvas<'_> {
         let index = scene.layers.len();
         if builder.layers >= MAX_LAYERS { return Err("The mobile project exceeds 4,096 laid-out layers across its states. Export a smaller flow.".into()); }
         builder.layers += 1;
-        let key = if let Some(id) = id {
-            let at = builder.keys.len();
-            builder.keys.entry(id.into()).or_insert_with(|| format!("n{at}")).clone()
-        } else { format!("t{index}") };
+        let key = id.map_or_else(|| format!("t{index}"), |id| builder.layer_key(id));
         let attrs = &node.attributes;
         let disabled = inert || ["disabled", "inert"].iter().any(|key| attrs.contains_key(*key))
             || attrs.get("aria-disabled").is_some_and(|s| s == "true");
@@ -218,13 +220,15 @@ impl Canvas<'_> {
                 }
             }
         }
-        if let Some(id) = id && !layer.disabled && !matches!(b.content, Content::Text(_))
+        if style.visible && let Some(id) = id && !layer.disabled && !matches!(b.content, Content::Text(_))
             && (layer.field.is_none() || attrs.contains_key(sheet_model::interactions::ATTRIBUTE))
         {
-            self.actions(builder, id, &mut layer)?;
-            if layer.next.is_some() || layer.route.is_some() || layer.back || !layer.link.is_empty() {
+            let handler = &mut layer.press;
+            self.actions(builder, id, handler)?;
+            if handler.next.is_some() || handler.route.is_some() || handler.back || !handler.link.is_empty() || !handler.radio_changes.is_empty() {
                 builder.controls.insert(layer.key.clone());
             }
+            if handler.delay > 0 { scene.timers.insert(id.into(), std::mem::take(handler)); }
         }
         scene.layers.push(layer);
         for &child in paint::in_paint_order(self.layout, self.styled, &b.children).iter() {
@@ -232,12 +236,30 @@ impl Canvas<'_> {
                 scene.layers[index].children.push(next);
             }
         }
+        if !style.visible && matches!(b.content, Content::Box) && scene.layers[index].children.is_empty() {
+            scene.layers.pop();
+            return Ok(None);
+        }
         Ok(Some(index))
     }
 
     fn surface(&self, builder: &mut Builder<'_>, layer: &mut Layer, node: &Styled, b: &LaidBox) -> Result<(), String> {
         let s = &node.style;
         let (w, h) = (layer.w, layer.h);
+        let p = &mut layer.paint;
+        p.opacity = (s.opacity < 1.).then_some(s.opacity);
+        p.clip = s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible;
+        p.corners = css_geom::corners(s, w, h);
+        if !s.transforms().is_empty() {
+            let matrix = paint::BoxTransform::new([0., 0., w, h], s).matrix_about([w * 0.5, h * 0.5]);
+            if let [1., 0., 0., 1., dx, dy] = matrix {
+                layer.x += dx;
+                layer.y += dy;
+            } else {
+                p.matrix = Some(matrix);
+            }
+        }
+        if !s.visible { return Ok(()); }
         let tag = node.tag().unwrap_or_default();
         layer.label = node.attributes.get("aria-label").or_else(|| node.attributes.get("alt")).cloned().unwrap_or_default();
         layer.name = node.attributes.get(sheet_model::NAME_ATTRIBUTE).map(String::as_str).unwrap_or(tag).chars().take(48).collect();
@@ -251,11 +273,7 @@ impl Canvas<'_> {
         if node.attributes.contains_key(sheet_model::three::ATTRIBUTE) || matches!(tag, "canvas" | "video" | "iframe") {
             builder.warnings.insert("Dynamic media and 3D scenes need native content. Their layout boxes are included.");
         }
-        let p = &mut layer.paint;
         p.background = argb(s.background_color);
-        p.opacity = (s.opacity < 1.).then_some(s.opacity);
-        p.clip = s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible;
-        p.corners = css_geom::corners(s, w, h);
         p.borders = css_geom::border_widths(s);
         p.strokes = [s.border.top, s.border.right, s.border.bottom, s.border.left].map(|b| argb(b.color));
         if let Some(material) = s.material() {
@@ -264,15 +282,6 @@ impl Canvas<'_> {
             p.background = argb(s.background_color.with_alpha(s.background_color.a.min(0.18)));
         }
         p.fill = p.background;
-        if !s.transforms().is_empty() {
-            let matrix = paint::BoxTransform::new([0., 0., w, h], s).matrix_about([w * 0.5, h * 0.5]);
-            if let [1., 0., 0., 1., dx, dy] = matrix {
-                layer.x += dx;
-                layer.y += dy;
-            } else {
-                p.matrix = Some(matrix);
-            }
-        }
         if let Some(fx) = &s.effects {
             if let Some(shadow) = fx.shadows.iter().find(|sh| !sh.inset) {
                 p.shadow = argb(shadow.color.resolve(s.color));

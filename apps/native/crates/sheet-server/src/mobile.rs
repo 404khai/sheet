@@ -138,13 +138,18 @@ pub(crate) fn prepare(
 }
 
 impl Builder<'_> {
+    fn layer_key(&mut self, id: &str) -> String {
+        let at = self.keys.len();
+        self.keys.entry(id.into()).or_insert_with(|| format!("n{at}")).clone()
+    }
+
     fn screen(&mut self, frame: &str, styled: &StyledTree, layout: &Layout) -> Result<Screen, String> {
         let doc = self.source;
         let [_, _, width, height] = layout.boxes[layout.by_node[frame]].rect;
         let device = doc.nodes.get(frame).and_then(DeviceFrame::of);
         // Only use the safe insets. The OS owns the status bar and camera
         // area. Sheet's simulated clock, signal and battery stay in Sheet.
-        let (mut safe_top, safe_bottom) = device.map_or((0., 0.), |d| {
+        let (safe_top, safe_bottom) = device.map_or((0., 0.), |d| {
             let k = d.scale(width as f64, height as f64) as f32;
             (d.safe_top * k, d.safe_bottom * k)
         });
@@ -153,7 +158,7 @@ impl Builder<'_> {
             .filter_map(|id| doc.element(id)?.attributes.get("data-presentation"))
             .find(|v| matches!(v.as_str(), "sheet" | "modal")).cloned().unwrap_or_default();
         let mut states = vec![states::Changes::default()];
-        let mut scenes = Vec::new();
+        let mut scenes = Vec::<Scene>::new();
         while scenes.len() < states.len() {
             let at = scenes.len();
             let state = states[at].clone();
@@ -176,8 +181,26 @@ impl Builder<'_> {
             if canvas.draw(self, &mut scene, root, [x, y], false)?.is_none() {
                 return Err("A mobile screen has no visible content. Check the frame’s size and visibility.".into());
             }
-            safe_top = safe_top.max(scene.top_inset);
             scenes.push(scene);
+            if scenes.len() == states.len() && scenes.len() > 1 {
+                // A timer belongs to the screen visit, even when its layer is
+                // hidden at the deadline. Complete its transitions in every
+                // state, regardless of which scene first exposed the binding.
+                // New destinations join the same bounded layout queue.
+                let ids: BTreeSet<_> = scenes.iter().flat_map(|s| s.timers.keys().cloned()).collect();
+                for (i, scene) in scenes.iter_mut().enumerate() {
+                    if scene.timers.len() == ids.len() { continue; }
+                    let state = states[i].clone();
+                    let mut canvas = layer::Canvas { doc, styled, layout, frame, state: &state, states: &mut states };
+                    for id in &ids {
+                        if !scene.timers.contains_key(id) {
+                            let mut handler = model::Handler::default();
+                            canvas.actions(self, id, &mut handler)?;
+                            scene.timers.insert(id.clone(), handler);
+                        }
+                    }
+                }
+            }
         }
         Ok(Screen { name: doc.layer_name(frame), width, safe_top, safe_bottom, presentation, scenes })
     }

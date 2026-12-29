@@ -3,9 +3,9 @@
 //! device, so adding a switch doesn't double the number of layouts we export.
 
 use std::{collections::BTreeMap, sync::Arc};
-use sheet_model::{Document, Node, NodeId, controls::{self, Change, Controls}, interactions::{Action, Trigger, web_url}};
+use sheet_model::{Document, Node, NodeId, controls::{self, Change, Controls, Input}, interactions::{Action, Trigger, web_url}};
 
-use super::{Builder, MAX_STATES, layer::Canvas, model::Layer};
+use super::{Builder, MAX_STATES, layer::Canvas, model::Handler};
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(super) struct Changes {
@@ -41,7 +41,7 @@ impl Changes {
 }
 
 impl Canvas<'_> {
-    pub(super) fn actions(&mut self, builder: &mut Builder<'_>, id: &str, layer: &mut Layer) -> Result<(), String> {
+    pub(super) fn actions(&mut self, builder: &mut Builder<'_>, id: &str, handler: &mut Handler) -> Result<(), String> {
         let Some(node) = self.doc.element(id) else { return Ok(()) };
         let bindings = self.doc.interactions(id);
         let mut next = self.state.clone();
@@ -51,27 +51,45 @@ impl Canvas<'_> {
         for binding in bindings {
             match binding.trigger {
                 Trigger::Click => {}
-                Trigger::AfterDelay { ms } if !has_click && !bound => layer.delay = ms.max(1) as f32,
+                Trigger::AfterDelay { ms } if !has_click && !bound => handler.delay = ms.max(1),
                 _ => {
                     builder.warnings.insert("Only tap and simple delay triggers are carried over. Check other triggers in Sheet.");
                     continue;
                 }
             }
             bound = true;
+            // Each native screen owns its visual states. Do not generate a
+            // duplicate state for a mutation that cannot affect this screen.
+            if let Action::SetAttribute { target, .. } | Action::ToggleClass { target, .. }
+                | Action::SetVariant { instance: target, .. } = &binding.action
+                && !std::iter::successors(Some(target.as_str()), |id| original.nodes.get(*id)?.parent_id())
+                    .any(|id| id == self.frame)
+            {
+                builder.warnings.insert("Changes to layers on other screens are not carried over. Share the state in your native app.");
+                continue;
+            }
             match binding.action {
                 Action::Navigate { frame, .. } if (builder.eligible)(&frame) => {
                     let index = builder.frames.iter().position(|f| f == &frame).unwrap_or_else(|| {
                         builder.frames.push(frame);
                         builder.frames.len() - 1
                     });
-                    layer.route = Some(index);
+                    handler.route = Some(index);
                 }
                 Action::Navigate { .. } => {
                     builder.warnings.insert("A navigation target outside the mobile frames on this page was skipped.");
                 }
-                Action::Back => layer.back = true,
-                Action::OpenUrl { url } if layer.delay == 0. && web_url(&url) => layer.link = url,
-                Action::SetAttribute { target, name, value } => next.set(original, &target, &name.to_ascii_lowercase(), value),
+                Action::Back => handler.back = true,
+                Action::OpenUrl { url } if handler.delay == 0 && web_url(&url) => handler.link = url,
+                Action::SetAttribute { target, name, value } => {
+                    let name = name.to_ascii_lowercase();
+                    if name == "checked" && let Some(input) = original.element(&target)
+                        && Input::of(&input.tag, &input.attributes) == Some(Input::Radio)
+                    {
+                        handler.radio_changes.push((builder.layer_key(&target), value.is_some()));
+                    }
+                    next.set(original, &target, &name, value);
+                }
                 Action::SetVariant { instance, prop, value } => {
                     next.set(original, &instance, &sheet_model::components::data_attribute(&prop), Some(value));
                 }
@@ -96,7 +114,7 @@ impl Canvas<'_> {
         if !bound && node.tag == "a"
             && let Some(href) = node.attributes.get("href").filter(|v| web_url(v))
         {
-            layer.link.clone_from(href);
+            handler.link.clone_from(href);
         }
         if !bound && controls::is_control(node) {
             for change in Controls::new(self.doc, self.frame).press(Some(id)) {
@@ -124,7 +142,7 @@ impl Canvas<'_> {
                     self.states.len() - 1
                 }
             };
-            layer.next = Some(index);
+            handler.next = Some(index);
         }
         Ok(())
     }

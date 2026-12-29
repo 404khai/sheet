@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use sheet_model::code::pascal;
 
-use super::{MAX_CODE, model::{Design, Kind, Layer, Screen}};
+use super::{MAX_CODE, model::{Design, Handler, Kind, Layer, Screen}};
 use styles::color;
 
 pub(super) struct Module {
@@ -112,7 +112,9 @@ pub(super) fn generate(
     }
     for (i, screen) in design.screens.iter().enumerate() {
         let name = &names[i];
-        let has_back = screen.scenes.iter().any(|scene| scene.layers.iter().any(|l| l.back));
+        let has_back = screen.scenes.iter().any(|scene| {
+            scene.layers.iter().any(|l| l.press.back) || scene.timers.values().any(|timer| timer.back)
+        });
         let header = (i != 0 || design.chooser) && !has_back;
         if stack {
             let presentation = match screen.presentation.as_str() {
@@ -213,30 +215,14 @@ impl<'a> Writer<'a> {
         }
         // Render first to collect unconditional hooks, even for controls that
         // appear in only one state. Hooks must never depend on the state.
+        self.radio_groups(screen);
         let mut body = String::new();
-        let mut effects = String::new();
         for (v, scene) in screen.scenes.iter().enumerate() {
             if variants { body.push_str(&format!("      {{variant === {v} && (\n")); }
             self.view(&scene.layers, 0, [0.; 2], if variants { 4 } else { 3 }, &mut body);
             if variants { body.push_str("      )}\n"); }
-            for layer in scene.layers.iter().filter(|l| l.delay > 0.) {
-                let action = self.action(layer);
-                if action.is_empty() { continue; }
-                let condition = if variants { format!("    if (variant !== {v}) return;\n") } else { String::new() };
-                let deps = match (nav, variants) {
-                    (true, true) => "navigation, variant", (true, false) => "navigation",
-                    (false, true) => "variant", (false, false) => "",
-                };
-                let callback = format!("() => {{\n{condition}    const timer = setTimeout(() => {{ {action} }}, {});\n    return () => clearTimeout(timer);\n  }}, [{deps}]", number(layer.delay));
-                if nav {
-                    self.imports.react.insert("useCallback");
-                    effects.push_str(&format!("  useFocusEffect(useCallback({callback}));\n"));
-                } else {
-                    self.imports.react.insert("useEffect");
-                    effects.push_str(&format!("  useEffect({callback});\n"));
-                }
-            }
         }
+        let effects = self.timers(screen);
         for (key, value) in &self.states {
             self.imports.react.insert("useState");
             out.push_str(&format!("  const [value{key}, setValue{key}] = useState({value});\n"));
@@ -244,7 +230,14 @@ impl<'a> Writer<'a> {
         out.push_str(&effects);
         let paper = screen.scenes[0].layers[0].paint.background;
         let paper = if paper == 0 { "\"#ffffff\"".to_owned() } else { color(paper) };
-        let top = if header { "0".to_owned() } else { format!("Math.max(0, insets.top - {} * scale)", number(screen.safe_top)) };
+        let top = if header { "0".to_owned() } else {
+            // A mock bar can appear or disappear with an interaction. Only
+            // subtract the space already left by the currently rendered scene.
+            let insets: Vec<_> = screen.scenes.iter().map(|s| number(screen.safe_top.max(s.top_inset))).collect();
+            let reserved = if insets.iter().all(|n| n == &insets[0]) { insets[0].clone() }
+                else { format!("([{}][variant] ?? 0)", insets.join(", ")) };
+            format!("Math.max(0, insets.top - {reserved} * scale)")
+        };
         out.push_str(&format!(r#"
   return (
     <ScrollView
@@ -271,16 +264,60 @@ function make{name}Styles(scale: number) {{
         out
     }
 
-    fn action(&mut self, layer: &Layer) -> String {
-        let mut actions = Vec::new();
-        if let Some(index) = layer.next { actions.push(format!("setVariant({index});")); }
-        if self.routes.len() > 1 {
-            if let Some(index) = layer.route { actions.push(format!("navigation.navigate(\"{}\");", self.routes[index])); }
-            if layer.back { actions.push("if (navigation.canGoBack()) navigation.goBack();".into()); }
+    /// One clock per source layer, for the lifetime of a screen visit.
+    /// A timeout reads the state at firing time through React's functional
+    /// updater. Repainting or hiding the source cannot postpone navigation.
+    fn timers(&mut self, screen: &Screen) -> String {
+        let mut timers = BTreeMap::new();
+        for (v, scene) in screen.scenes.iter().enumerate() {
+            for (id, handler) in &scene.timers {
+                let (_, targets) = timers.entry(id).or_insert_with(|| {
+                    (handler, (0..screen.scenes.len()).collect::<Vec<_>>())
+                });
+                targets[v] = handler.next.unwrap_or(v);
+            }
         }
-        if !layer.link.is_empty() && layer.delay == 0. {
+        let mut effects = String::new();
+        for (handler, targets) in timers.values() {
+            let action = self.action(handler, Some(targets));
+            if action.is_empty() { continue; }
+            let callback = format!("() => {{\n    const timer = setTimeout(() => {{ {action} }}, {});\n    return () => clearTimeout(timer);\n  }}", handler.delay);
+            if self.routes.len() > 1 {
+                self.imports.react.insert("useCallback");
+                effects.push_str(&format!("  useFocusEffect(useCallback({callback}, [navigation]));\n"));
+            } else {
+                self.imports.react.insert("useEffect");
+                effects.push_str(&format!("  useEffect({callback}, []);\n"));
+            }
+        }
+        effects
+    }
+
+    fn action(&mut self, handler: &Handler, delayed: Option<&[usize]>) -> String {
+        let mut actions = Vec::new();
+        if let Some(targets) = delayed {
+            if targets.iter().enumerate().any(|(i, &to)| i != to) {
+                actions.push(format!("setVariant(current => {targets:?}[current] ?? current);"));
+            }
+        } else if let Some(index) = handler.next {
+            actions.push(format!("setVariant({index});"));
+        }
+        for (key, checked) in &handler.radio_changes {
+            let Some(group) = self.radios.get(key) else { continue };
+            let option = quote(key);
+            if *checked {
+                actions.push(format!("setValue{group}({option});"));
+            } else {
+                actions.push(format!("setValue{group}(value => value === {option} ? \"\" : value);"));
+            }
+        }
+        if self.routes.len() > 1 {
+            if let Some(index) = handler.route { actions.push(format!("navigation.navigate(\"{}\");", self.routes[index])); }
+            if handler.back { actions.push("if (navigation.canGoBack()) navigation.goBack();".into()); }
+        }
+        if !handler.link.is_empty() && handler.delay == 0 {
             self.imports.native.insert("Linking");
-            actions.push(format!("void Linking.openURL({});", quote(&layer.link)));
+            actions.push(format!("void Linking.openURL({});", quote(&handler.link)));
         }
         actions.join(" ")
     }

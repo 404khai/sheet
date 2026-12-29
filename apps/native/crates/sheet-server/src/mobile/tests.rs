@@ -384,3 +384,163 @@ fn page_limits_leave_a_small_selected_flow_exportable() {
     assert!(error.contains("24 screens"));
     assert_eq!(export(&doc, Some(&doc.roots[5]), &images).unwrap().report.screens, 1);
 }
+
+fn bind(id: &str, trigger: Trigger, actions: Vec<Action>) -> Operation {
+    Operation::InteractionSet {
+        id: id.into(),
+        interactions: actions.into_iter().enumerate().map(|(i, action)| Interaction {
+            id: format!("action-{i}"), trigger: trigger.clone(), action,
+        }).collect(),
+    }
+}
+
+#[test]
+fn explicit_visibility_restores_blocks_and_inline_text_but_not_transparent_subtrees() {
+    let doc = imported(r#"<main style="width:390px;height:844px">
+        <div style="visibility:hidden;background:#57ed98;transform:translateX(12px)" aria-label="HIDDEN">
+          <button style="visibility:visible">Continue</button><input value="PRIVATE">
+          <p>HIDE BEFORE <span style="visibility:visible">Visible text</span> HIDE AFTER</p>
+        </div>
+        <p>Read <span style="visibility:hidden">HIDDEN <b style="visibility:visible">More</b></span></p>
+        <div style="opacity:0"><button style="visibility:visible">TRANSPARENT</button></div>
+        <p>Start <span style="opacity:0"><span style="visibility:visible">INVISIBLE</span></span></p>
+        </main>"#);
+    let code = source(&doc, None, &Images::default()).expect("visible children").code;
+    for text in ["Continue", "Visible text", "More", "Read", "Start", "Pressable"] {
+        assert!(code.contains(text), "missing {text} in {code}");
+    }
+    for text in ["HIDDEN", "HIDE BEFORE", "HIDE AFTER", "PRIVATE", "TRANSPARENT", "INVISIBLE", "#57ed98"] {
+        assert!(!code.contains(text), "unexpected {text} in {code}");
+    }
+}
+
+#[test]
+fn a_status_bar_only_reserves_space_in_the_state_that_displays_it() {
+    let doc = imported(r#"<style>.ios-status-bar {display:none;height:48px} .open .ios-status-bar{display:block}</style>
+        <main style="width:390px;height:844px"><div class="ios-status-bar">12:34</div><button>Toggle</button></main>"#);
+    let root = &doc.roots[0];
+    let button = doc.index().children(root)[1].clone();
+    let op = bind(&button, Trigger::Click, vec![Action::ToggleClass { target: root.clone(), class: "open".into() }]);
+    let doc = Arc::new(doc.apply(&Transaction::new("Show mock bar", vec![op])).expect("toggle").document);
+    let code = source(&doc, None, &Images::default()).expect("two states").code;
+    assert!(!code.contains("12:34"));
+    assert!(code.contains("insets.top - ([0, 48][variant] ?? 0) * scale"), "{code}");
+}
+
+#[test]
+fn cross_screen_mutations_warn_once_without_adding_empty_states_or_losing_navigation() {
+    let doc = imported("<main style='width:390px;height:844px'><button>Open</button></main>
+        <main data-name='Details' style='width:390px;height:844px'><p>Next</p></main>");
+    let index = doc.index();
+    let start = &doc.roots[0];
+    let end = &doc.roots[1];
+    let target = &index.children(end)[0];
+    let op = bind(&index.children(start)[0], Trigger::Click, vec![
+        Action::SetAttribute { target: target.clone(), name: "hidden".into(), value: Some(String::new()) },
+        Action::ToggleClass { target: target.clone(), class: "dark".into() },
+        Action::Navigate { frame: end.clone(), transition: Transition::Slide },
+    ]);
+    let linked = Arc::new(doc.apply(&Transaction::new("Open", vec![op])).expect("links").document);
+    let project = export(&linked, Some(start), &Images::default()).expect("linked frame");
+    assert_eq!((project.report.screens, project.report.states), (2, 2));
+    assert_eq!(project.report.warnings.len(), 1);
+    let code = read(&project.bytes, "App.tsx");
+    assert!(code.contains("navigation.navigate(\"DetailsScreen\")"));
+    assert!(!code.contains("setVariant("));
+    for text in [code, read(&project.bytes, "export-notes.json")] {
+        assert!(text.contains("Changes to layers on other screens"), "{text}");
+    }
+}
+
+#[test]
+fn delays_run_once_per_screen_visit_and_survive_a_variant_hiding_the_timer() {
+    let doc = imported(r#"<style>.open .later { display:none }</style>
+        <main data-name="Home" style="width:390px;height:844px">
+            <div>Start</div><div class="later">Continue</div>
+        </main><main data-name="Details" style="width:390px;height:844px">Finish</main>"#);
+    let home = &doc.roots[0];
+    let index = doc.index();
+    let controls = index.children(home);
+    let early = bind(&controls[0], Trigger::AfterDelay { ms: 100 }, vec![
+        Action::ToggleClass { target: home.clone(), class: "open".into() },
+    ]);
+    let later = bind(&controls[1], Trigger::AfterDelay { ms: 200 }, vec![
+        Action::Navigate { frame: doc.roots[1].clone(), transition: Transition::Slide },
+    ]);
+    let single = Arc::new(doc.apply(&Transaction::new("One timer", vec![early.clone()])).expect("single timer").document);
+    let single = source(&single, Some(home), &Images::default()).expect("single screen").code;
+    assert_eq!(single.matches("setTimeout(").count(), 1);
+    assert!(single.contains("useEffect(() =>") && single.contains("}, []);"));
+    let linked = Arc::new(doc.apply(&Transaction::new("Two timers", vec![early, later])).expect("delays").document);
+    let code = source(&linked, Some(home), &Images::default()).expect("two timers").code;
+    assert_eq!(code.matches("setTimeout(").count(), 2, "{code}");
+    assert_eq!(code.matches("clearTimeout(timer)").count(), 2);
+    assert_eq!(code.matches("useFocusEffect(useCallback(").count(), 2);
+    assert_eq!(code.matches("}, [navigation]));").count(), 2);
+    assert!(code.contains("setVariant(current => [1, 0][current] ?? current); }, 100);"), "{code}");
+    assert!(code.contains("navigation.navigate(\"DetailsScreen\"); }, 200);"), "{code}");
+}
+
+#[test]
+fn a_radio_changed_by_a_later_action_starts_unchecked() {
+    let doc = imported("<main style='width:390px;height:844px'><button>Choose</button><button>Clear</button>
+        <input type='radio' name='size'><input type='radio' name='size'></main>");
+    let index = doc.index();
+    let children = index.children(&doc.roots[0]);
+    let change = |value| Action::SetAttribute { target: children[3].clone(), name: "checked".into(), value };
+    let actions = vec![
+        bind(&children[0], Trigger::Click, vec![change(Some(String::new()))]),
+        bind(&children[1], Trigger::Click, vec![change(None)]),
+    ];
+    let doc = Arc::new(doc.apply(&Transaction::new("Radio", actions)).expect("actions").document);
+    let code = source(&doc, None, &Images::default()).expect("radio").code;
+    assert_eq!(code.matches("= useState(\"\");").count(), 1, "{code}");
+    assert_eq!(code.matches("const [valueSize_").count(), 1);
+    assert!(code.contains("setVariant(1); setValueSize_"));
+    assert!(code.contains("setVariant(0); setValueSize_"));
+    assert!(code.contains("value => value ===") && code.contains("? \"\" : value)"));
+}
+
+#[test]
+fn a_hidden_timer_mutates_the_active_state_without_reverting_other_changes() {
+    let doc = imported(r#"<style>.running .pending {display:none} .success .done {background:#123456}</style>
+        <main style="width:390px;height:844px">
+            <div>Begin</div><div class="pending">Pending</div><div class="done">Result</div>
+        </main>"#);
+    let home = &doc.roots[0];
+    let index = doc.index();
+    let children = index.children(home);
+    let toggle = |class: &str| Action::ToggleClass { target: home.clone(), class: class.into() };
+    let actions = vec![
+        bind(&children[0], Trigger::AfterDelay { ms: 100 }, vec![toggle("running")]),
+        bind(&children[1], Trigger::AfterDelay { ms: 200 }, vec![toggle("success")]),
+    ];
+    let changed = Arc::new(doc.apply(&Transaction::new("Time", actions)).expect("timers").document);
+    let prepared = prepare(&changed, Some(home), &Images::default(), None).expect("delayed states");
+    let scenes = &prepared.design.screens[0].scenes;
+    let active = scenes[0].timers[&children[0]].next.expect("first deadline");
+    let finished = scenes[active].timers[&children[1]].next.expect("second deadline");
+    assert!(scenes[finished].layers.iter().any(|l| l.paint.fill == 0xff123456));
+    assert!(!scenes[finished].layers.iter().any(|l| l.text.contains("Pending")));
+}
+
+#[test]
+fn a_delay_first_seen_in_a_later_scene_has_transitions_for_earlier_scenes() {
+    let doc = imported(r#"<style>.alarm {display:none} .show .alarm {display:block}</style>
+        <main style="width:390px;height:844px"><button>Show</button><div class="alarm">Clock</div></main>"#);
+    let home = &doc.roots[0];
+    let index = doc.index();
+    let children = index.children(home);
+    let actions = vec![
+        bind(&children[0], Trigger::Click, vec![Action::ToggleClass { target: home.clone(), class: "show".into() }]),
+        bind(&children[1], Trigger::AfterDelay { ms: 500 }, vec![Action::SetAttribute {
+            target: home.clone(), name: "data-ready".into(), value: Some("yes".into()),
+        }]),
+    ];
+    let changed = Arc::new(doc.apply(&Transaction::new("Time", actions)).expect("timers").document);
+    let prepared = prepare(&changed, Some(home), &Images::default(), None).expect("delayed states");
+    let scenes = &prepared.design.screens[0].scenes;
+    assert!(!scenes[0].layers.iter().any(|l| l.text.contains("Clock")));
+    assert!(scenes[0].timers[&children[1]].next.is_some());
+    assert_eq!(prepared.source().expect("code").code.matches("setTimeout(").count(), 1);
+}
