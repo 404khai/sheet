@@ -1,7 +1,7 @@
 //! Expand a repeated HTML row before the importer assigns IDs and sibling order.
 //! Cells fill existing text and attribute values. They never become markup.
 
-use super::{IconResolver, Raw, expand_icon};
+use super::{ExpansionBudget, IconResolver, Raw, expand_icon};
 
 const MAX_ROWS: usize = 128;
 const COLUMNS: usize = 16;
@@ -11,14 +11,14 @@ const FORMAT: &str = "Use data-sheet-repeat='rows:Tea|3;Coffee|4' with {0}, {1} 
 const SIZE: &str = "Split the repeated rows or use ordinary HTML. Limit each group to 128 rows, each row to 16 fields and each layer to 1 KiB of text or attributes. Nothing was imported.";
 const TEMPLATE: &str = "Use plain HTML rows with class, style, data-name, title, aria-label or sheet-icon. Leave out IDs and nested repeats. Nothing was imported.";
 
-pub(super) fn expand(out: &mut Vec<Raw>, template: &Raw, data: &str, remaining: &mut usize, icons: Option<IconResolver>) -> Result<(), String> {
+pub(super) fn expand(out: &mut Vec<Raw>, template: &Raw, data: &str, budget: &mut ExpansionBudget, icons: Option<IconResolver>) -> Result<(), String> {
     for (i, record) in data.split(';').enumerate() {
         if i >= MAX_ROWS || record.len() > COLUMNS * LAYER_BYTES { return Err(SIZE.into()); }
         let fields: Vec<_> = record.split('|').take(COLUMNS + 1).collect();
         if fields.len() > COLUMNS { return Err(SIZE.into()); }
         if record.trim().is_empty() { return Err(FORMAT.into()); }
         let mut row = Row { fields, used: 0 };
-        let copy = row.layer(template, remaining, icons)?;
+        let copy = row.layer(template, budget, icons)?;
         if row.used != (1 << row.fields.len()) - 1 { return Err(FORMAT.into()); }
         out.push(copy);
     }
@@ -56,14 +56,11 @@ impl Row<'_> {
         Ok(out)
     }
 
-    fn layer(&mut self, template: &Raw, remaining: &mut usize, icons: Option<IconResolver>) -> Result<Raw, String> {
-        let take = |n: &mut usize| -> Result<(), String> {
-            *n = n.checked_sub(1).ok_or("Too many repeated layers. Split the markup into smaller sections. Nothing was imported.")?;
-            Ok(())
-        };
+    fn layer(&mut self, template: &Raw, budget: &mut ExpansionBudget, icons: Option<IconResolver>) -> Result<Raw, String> {
         let (tag, attrs, children) = match template {
             Raw::Text(t) => {
-                take(remaining)?;
+                budget.text_fragments = budget.text_fragments.checked_sub(1)
+                    .ok_or("Too many text fragments in repeated rows. Split the markup into smaller sections. Nothing was imported.")?;
                 return Ok(Raw::Text(self.fill(t, None)?));
             }
             Raw::El { tag, attrs, children } => (tag, attrs, children),
@@ -85,13 +82,14 @@ impl Row<'_> {
         }
         let mut contents = Vec::new();
         for child in children {
-            contents.push(self.layer(child, remaining, icons)?);
+            contents.push(self.layer(child, budget, icons)?);
         }
         if tag == "sheet-icon" && let Some(resolve) = icons {
-            expand_icon(&mut fields, &mut contents, resolve, remaining)?;
+            expand_icon(&mut fields, &mut contents, resolve, &mut budget.elements)?;
             return Ok(Raw::El { tag: "svg".into(), attrs: fields, children: contents });
         }
-        take(remaining)?;
+        budget.elements = budget.elements.checked_sub(1)
+            .ok_or("Too many repeated layers. Split the markup into smaller sections. Nothing was imported.")?;
         Ok(Raw::El { tag: tag.clone(), attrs: fields, children: contents })
     }
 }

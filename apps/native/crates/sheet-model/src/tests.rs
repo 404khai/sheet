@@ -1850,6 +1850,34 @@ fn repeated_rows_have_the_same_operations_and_undo_as_explicit_html() {
 }
 
 #[test]
+fn repeated_row_budget_counts_imported_text_in_its_whitespace_context() {
+    let doc = Document::empty("d", "Rows", 0.);
+    let plan = |html: &str| doc.import_html(html, crate::html::Target::Append { parent: None });
+    let data = vec!["x"; 128].join(";");
+    let row = |space: &str| format!(
+        "<div data-sheet-repeat='rows:{data}'>{}{space}</div>",
+        format!("{space}<span>{{0}}</span>").repeat(13),
+    );
+    let formatted = row("\n  ");
+    for markup in [row(""), formatted.clone()] {
+        assert_eq!(plan(&markup).expect("128 rows").node_count, 128 * 27);
+    }
+    // The same whitespace really does create text nodes under a preformatted ancestor.
+    for markup in [format!("<pre>{formatted}</pre>"), format!("<section style='white-space:pre-wrap'>{formatted}</section>")] {
+        let error = plan(&markup).expect_err("preserved whitespace exceeds the native node limit");
+        assert!(error.contains("5000 nodes"), "{error}");
+    }
+    let pre = "<pre data-sheet-repeat='rows:a;b'>\n<span>{0}</span>\n</pre>";
+    assert_eq!(plan(pre).expect("only the first newline drops").node_count, 8);
+
+    // Comments can split discarded whitespace into arbitrarily many raw fragments.
+    let fragments = "\n<!--split-->".repeat(40);
+    let group = format!("<div data-sheet-repeat='rows:{data}' data-name='{{0}}'>{fragments}</div>");
+    assert_eq!(plan(&group).expect("only divs survive").node_count, 128);
+    assert!(plan(&group.repeat(2)).expect_err("bounded across groups").contains("text fragments"));
+}
+
+#[test]
 fn repeated_rows_are_bounded_and_cells_never_become_markup() {
     let doc = Document::empty("d", "Rows", 0.);
     let plan = |body: &str| doc.import_html(body, crate::html::Target::Append { parent: None });

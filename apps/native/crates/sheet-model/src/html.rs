@@ -171,8 +171,15 @@ fn expand_icon(attrs: &mut Vec<(String, String)>, children: &mut Vec<Raw>, resol
     Ok(())
 }
 
+/// Bound allocations during expansion. Only Builder::node knows which text
+/// survives whitespace normalization, including inherited preformatted text.
+struct ExpansionBudget {
+    elements: usize,
+    text_fragments: usize,
+}
+
 /// Expand shorthand before assigning IDs, sibling order and component slots.
-fn push_raw(out: &mut Vec<Raw>, mut raw: Raw, remaining: &mut usize, icons: Option<IconResolver>) -> Result<(), String> {
+fn push_raw(out: &mut Vec<Raw>, mut raw: Raw, budget: &mut ExpansionBudget, icons: Option<IconResolver>) -> Result<(), String> {
     let Raw::El { tag, attrs, children } = &mut raw else {
         out.push(raw);
         return Ok(());
@@ -180,8 +187,9 @@ fn push_raw(out: &mut Vec<Raw>, mut raw: Raw, remaining: &mut usize, icons: Opti
     let at = attrs.iter().position(|(key, _)| key.eq_ignore_ascii_case(REPEAT));
     if let Some(at) = at && attrs[at].1.starts_with(ROWS) {
         let (_, spec) = attrs.remove(at);
-        return rows::expand(out, &raw, &spec[ROWS.len()..], remaining, icons);
+        return rows::expand(out, &raw, &spec[ROWS.len()..], budget, icons);
     }
+    let remaining = &mut budget.elements;
     if tag == "sheet-icon" && let Some(resolve) = icons {
         if at.is_some() { return Err("Use rows: to repeat icons. Nothing was imported.".into()); }
         expand_icon(attrs, children, resolve, remaining)?;
@@ -234,7 +242,11 @@ fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>, co
     // The bottom entry collects top-level nodes.
     let mut stack = vec![OpenElement::default()];
     let mut i = 0;
-    let mut remaining = MAX_IMPORT_NODES;
+    let mut budget = ExpansionBudget {
+        elements: MAX_IMPORT_NODES,
+        // A formatted tree can have text on both sides of each element.
+        text_fragments: 2 * MAX_IMPORT_NODES,
+    };
     let mut push = |stack: &mut Vec<OpenElement>, raw: Raw| {
         let top = stack.last_mut().ok_or("Missing import root.")?;
         // A row resolves its icons after filling the cells. Leave nested
@@ -243,7 +255,7 @@ fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>, co
             top.children.push(raw);
             return Ok(());
         }
-        push_raw(&mut top.children, raw, &mut remaining, icons)
+        push_raw(&mut top.children, raw, &mut budget, icons)
     };
     while i < b.len() {
         let Some(lt) = html[i..].find('<').map(|o| i + o) else {
