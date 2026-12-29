@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">
+  <defs>
+    <linearGradient id="page" x2=".1" y2="1"><stop stop-color="#fff"/><stop offset=".8" stop-color="#f9f8f6"/><stop offset="1" stop-color="#dcdade"/></linearGradient>
+    <linearGradient id="cover" x2=".75" y2="1"><stop stop-color="#ff945b"/><stop offset=".42" stop-color="#ff594c"/><stop offset="1" stop-color="#d12231"/></linearGradient>
+    <linearGradient id="tab" x2="0" y2="1"><stop stop-color="#ff735b"/><stop offset="1" stop-color="#ed292f"/></linearGradient>
+    <linearGradient id="fold" x2=".8" y2=".9"><stop stop-color="#fff"/><stop offset="1" stop-color="#cbc7cb"/></linearGradient>
+    <filter id="shadow" x="-50%" y="-40%" width="200%" height="200%"><feGaussianBlur stdDeviation="4.5"/></filter>
+    <filter id="crease" x="-40%" y="-50%" width="180%" height="200%"><feGaussianBlur stdDeviation="1.6"/></filter>
+  </defs>
+  <g transform="rotate(9 74 75)">
+    <rect x="29" y="28" width="87" height="98" rx="9" opacity=".28" fill="#390616" filter="url(#shadow)"/>
+    <rect x="32" y="23" width="84" height="98" rx="8" fill="url(#cover)" stroke="#ff9d87"/>
+    <rect x="27" y="26" width="84" height="94" rx="8" fill="#c42738"/>
+  </g>
+  <g transform="rotate(-6 68 70)">
+    <path d="M36 21H84L110 48V115Q110 124 101 124H36Q27 124 27 115V30Q27 21 36 21Z" fill="#31172b" opacity=".31" filter="url(#crease)"/>
+    <path d="M36 18H81Q84 18 87 21L107 41Q110 44 110 47V111Q110 120 101 120H36Q27 120 27 111V27Q27 18 36 18Z" fill="url(#page)" stroke="#fff" stroke-width="1.1"/>
+    <path d="M82 20V39Q82 48 91 48H109" fill="#321b25" opacity=".2" filter="url(#crease)"/>
+    <path d="M83 18Q85 19 87 21L107 41Q109 43 110 46H92Q83 46 83 37Z" fill="url(#fold)" stroke="#fff"/>
+    <path d="M40 36H66" stroke="#ec5040" stroke-width="6" stroke-linecap="round"/>
+    <path d="M40 50H70M40 58H94M40 66H86M40 74H68" fill="none" stroke="#c4c1c6" stroke-width="3" stroke-linecap="round"/>
+    <rect x="21" y="82" width="76" height="32" rx="7" fill="#6a1428" opacity=".26" filter="url(#crease)"/>
+    <rect x="19" y="78" width="76" height="32" rx="7" fill="url(#tab)" stroke="#ffad8b" stroke-width=".7"/>
+    <path d="M33 102V86H39Q45 86 45 91T39 96H33M51 86V102H55Q64 102 64 94T55 86ZM71 102V86H82M71 94H80" fill="none" stroke="white" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

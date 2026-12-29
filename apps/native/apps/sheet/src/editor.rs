@@ -1266,6 +1266,9 @@ impl Editor {
     pub fn export_request(&self, db: &Db) -> Result<(String, Request), String> {
         use crate::export::{Scope, Source};
         let scope = if self.export_format == ExportFormat::Json { Scope::Page(None) } else { self.export_scope(Source::Panel) };
+        if self.export_format.is_mobile() && !self.expo_available(&scope) {
+            return Err(tr!("Select a phone or tablet frame, or choose a page with mobile frames.").into());
+        }
         if self.export_format != ExportFormat::Svg { scope.single()?; }
         let base = match &scope {
             Scope::Selection { first, rest } if rest.is_empty() => self.layer_file_base(first),
@@ -1273,6 +1276,16 @@ impl Editor {
         };
         let request = scope.request(self.export_format, self.export_scale, self.export_embed_fonts, self.export_outline_text);
         Ok((format!("{base}.{}", self.export_format.ext()), request))
+    }
+
+    /// Reuse a fully measured, committed page. Pointer previews and stale
+    /// image dimensions must never leak into an exported project.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn mobile_layout(&self) -> Option<(Arc<StyledTree>, Arc<Layout>)> {
+        let (doc, layout) = self.laid.as_ref()?;
+        (!self.layout_awaits && self.playing.is_none() && self.motion_frame.is_none()
+            && Arc::ptr_eq(doc, &self.doc) && Arc::ptr_eq(layout, &self.layout))
+            .then(|| (self.styled.clone(), layout.clone()))
     }
 
     /// Use the name on disk even before the next refresh after a rename.

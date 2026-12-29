@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">
+  <defs>
+    <linearGradient id="base" x2=".8" y2=".7"><stop stop-color="#e2fcff"/><stop offset=".6" stop-color="#afbaf4"/><stop offset="1" stop-color="#727eda"/></linearGradient>
+    <linearGradient id="glass" x2=".54" y2="1"><stop stop-color="#dcffff"/><stop offset=".43" stop-color="#6df7eb"/><stop offset="1" stop-color="#1cbfe5"/></linearGradient>
+    <linearGradient id="left" x2="1" y2=".7"><stop stop-color="#a1fff1"/><stop offset=".42" stop-color="#2aded8"/><stop offset="1" stop-color="#3e63fe"/></linearGradient>
+    <linearGradient id="right" x2=".72" y2="1"><stop stop-color="#71def9"/><stop offset=".55" stop-color="#5360ea"/><stop offset="1" stop-color="#4f1cb1"/></linearGradient>
+    <linearGradient id="core" x1="0" y1="0" x2=".3" y2="1"><stop stop-color="#83fbfe"/><stop offset=".65" stop-color="#0565dc"/><stop offset="1" stop-color="#231694"/></linearGradient>
+    <filter id="blur" x="-70%" y="-70%" width="240%" height="240%"><feGaussianBlur stdDeviation="4.1"/></filter>
+  </defs>
+  <path d="m18 98 54-26 54 26-54 32Z" fill="#090a39" opacity=".34" filter="url(#blur)"/>
+  <path d="M12 88 72 61 132 88V95Q132 99 127 101L78 129Q72 132 66 129L17 101Q12 98 12 95Z" fill="#767ac3"/>
+  <path d="M15 84 66 56Q72 53 78 56L129 84Q136 88 129 92L78 121Q72 124 66 121L15 92Q8 88 15 84Z" fill="url(#base)" stroke="#edfaff" stroke-width="1.1"/>
+  <path d="m30 76 63 36m-42-48 62 36M30 101l63-37m-42 48 62-36" stroke="#526cbc" opacity=".36" fill="none" stroke-width="1.25"/>
+  <path d="M27 86 72 61 117 86 72 111Z" fill="#1e0f9f" opacity=".5" filter="url(#blur)"/>
+  <g stroke="#c3fcff" stroke-width="1.7" stroke-linejoin="round">
+    <path d="m31 35 41-22 41 22-41 24Z" fill="url(#glass)"/>
+    <path d="M31 35 72 59V104L31 81Z" fill="url(#left)"/>
+    <path d="m72 59 41-24v46l-41 23Z" fill="url(#right)"/>
+  </g>
+  <g stroke="#bafcff" stroke-linejoin="round" stroke-width="1.2">
+    <path d="m48 46 24-13 23 13-23 13Z" fill="#f3ffff" opacity=".83"/>
+    <path d="M48 46 72 59V84L48 71Z" fill="url(#core)" opacity=".8"/>
+    <path d="m72 59 23-13v25L72 84Z" fill="#3b34d4" opacity=".76"/>
+  </g>
+  <path d="M31 56 72 80 113 56M51 92V47L92 24M93 92V47L52 24" fill="none" stroke="#e2ffff" stroke-width="1" opacity=".7"/>
+  <path d="M31 35 72 59V104M72 59 113 35" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"/>
+</svg>

@@ -6,7 +6,11 @@ use crate::App;
 use crate::editor::{Editor, ExportFormat};
 use crate::export::{Scope, Source};
 use crate::theme::{Theme, ty};
-use crate::widgets::{Seg, ghost, label, primary, segmented};
+use crate::widgets::{ghost, label};
+
+mod export_panel;
+pub use export_panel::view as export;
+pub(crate) use export_panel::save_button;
 
 pub fn ago(ms: i64) -> String {
     let secs = ((sheet_db::now_ms() - ms) / 1000).max(0);
@@ -110,11 +114,6 @@ fn commits(t: &Theme, ed: &Editor) -> El {
     body
 }
 
-/// Text-only options for a segmented control.
-fn segs(options: &[(&str, &str)]) -> Vec<Seg> {
-    options.iter().map(|(id, text)| Seg { id: (*id).to_owned(), icon: None, label: (*text).to_owned(), help: None }).collect()
-}
-
 pub struct ExportPreview {
     pub(crate) doc: std::sync::Weak<sheet_model::Document>,
     pub(crate) scope: Scope,
@@ -143,7 +142,7 @@ pub struct CodePreview {
     scope: Scope,
     format: ExportFormat,
     embed_fonts: bool,
-    text: String,
+    pub(crate) text: String,
     omitted: usize,
 }
 
@@ -199,6 +198,9 @@ pub struct ExportCheck {
     root: Option<String>,
     embed: bool,
     fonts: Result<Vec<sheet_server::web_export::FontRequirement>, String>,
+    measured: Option<(u64, u64)>,
+    issues: Vec<sheet_render::capture::SkippedImage>,
+    expanded: bool,
 }
 
 pub(crate) fn export_check(t: &Theme, ed: &Editor, root: Option<&str>, web: bool) -> Option<El> {
@@ -209,9 +211,39 @@ pub(crate) fn export_check(t: &Theme, ed: &Editor, root: Option<&str>, web: bool
         *cache = Some(ExportCheck {
             doc, root: root.map(str::to_owned), embed,
             fonts: sheet_server::web_export::font_requirements(&ed.doc, root, embed),
+            measured: None, issues: Vec::new(), expanded: false,
         });
     }
-    let check = cache.as_ref()?;
+    let check = cache.as_mut()?;
+    let measured = (ed.version, ed.images.generation());
+    if check.measured != Some(measured) {
+        check.issues = sheet_render::capture::export_image_issues(&ed.styled, &ed.layout, &ed.images, root);
+        check.measured = Some(measured);
+    }
+    let fonts = check.fonts.as_ref();
+    let count = check.issues.len() + fonts.map_or(1, |list| list.iter().filter(|f| web || f.fallback).count());
+    if count == 0 { return None; }
+    let substitutions = fonts.is_ok_and(|list| list.iter().any(|f| f.fallback));
+    let missing = !check.issues.is_empty() || fonts.is_err();
+    let title = if missing { tr!("Export checks") } else if substitutions { tr!("Font substitutions") } else { tr!("Fonts") };
+    let arrow = if check.expanded { "chevron-down" } else { "chevron-right" };
+    let status = if missing { "warning-triangle" } else if substitutions { "type" } else { "info" };
+    let mut info = col().key("export/check").w_full().gap(5.)
+        .child(row().key("export/check-toggle").w_full().h(28.).items_center().gap(7.).px(4.).radius(6.)
+            .hover(t.hover).focusable(true).label(title)
+            .child(crate::icons::icon(status, 14., if missing { t.destructive } else { t.muted_fg }))
+            .child(label(title, ty::SM, t.ink).grow(1.).min_w(0.).truncate())
+            .child(label(count.to_string(), ty::MONO_XS, t.muted_fg))
+            .child(crate::icons::icon(arrow, 12., t.muted_fg))
+            .on_press(|s: &mut App| {
+                if let Some(ed) = s.editor_mut() && let Some(check) = ed.export_check.get_mut() {
+                    check.expanded = !check.expanded;
+                }
+            }));
+    if !check.issues.is_empty() {
+        info = info.child(label(tr!("Affected images may be missing. Check the source before sharing."), ty::XS, t.ink).wrap().w_full());
+    }
+    if !check.expanded { return Some(info); }
     let mut rows = Vec::new();
     match &check.fonts {
         Err(e) => rows.push((e.clone(), true)),
@@ -226,22 +258,15 @@ pub(crate) fn export_check(t: &Theme, ed: &Editor, root: Option<&str>, web: bool
             }
         }
     }
-    let issues = sheet_render::capture::export_image_issues(&ed.styled, &ed.layout, &ed.images, root);
-    for issue in &issues {
+    for issue in &check.issues {
         rows.push((tr!("{{0}} · image {{1}}", ed.doc.layer_name(&issue.node_id), crate::i18n::text(issue.reason)), true));
     }
-    if rows.is_empty() { return None; }
-    let mut info = col().key("export/check").w_full().gap(5.0).padding(9.0).radius(8.0).fill(t.field)
-        .child(label(if issues.is_empty() { tr!("Fonts") } else { tr!("Export checks") }, ty::MEDIUM, t.ink));
-    let mut details = col().key("export/requirements").w_full().max_h(125.0).gap(5.0).scroll(ScrollSpec::default());
+    let mut details = col().key("export/requirements").w_full().max_h(125.).gap(6.).pl(24.).scroll(ScrollSpec::default());
     for (i, (message, warning)) in rows.into_iter().enumerate() {
-        details = details.child(label(message, ty::XS, if warning { t.destructive } else { t.muted_fg }).key(format!("export/requirement/{i}")).wrap().w_full());
+        let color = if warning { t.ink } else { t.muted_fg };
+        details = details.child(label(message, ty::XS, color).key(format!("export/requirement/{i}")).wrap().w_full());
     }
-    info = info.child(details);
-    if !issues.is_empty() {
-        info = info.child(label(tr!("Affected images may be missing. Check the source before sharing."), ty::XS, t.ink).wrap().w_full());
-    }
-    Some(info)
+    Some(info.child(details))
 }
 
 /// Whether a preview shows every image it names. Kept with the preview, so its note stays
@@ -326,137 +351,4 @@ fn preview_image(s: &mut App, tx: &mut rune::Tx) {
     if ed.export_format == ExportFormat::Svg { s.preview_svg(tx); }
     else if crate::LINKED { s.preview_canvas(tx); }
     else { draw_export_preview(ed); }
-}
-
-pub fn export(t: &Theme, ed: &Editor) -> El {
-    let image = ed.export_format.is_image();
-    let svg = ed.export_format == ExportFormat::Svg;
-    let scope = ed.export_scope(Source::Panel);
-    let group = segmented(t, "export/group", segs(&[("image", tr!("Image")), ("code", tr!("Code"))]),
-        if image { "image" } else { "code" }, |s: &mut App, id, _| {
-            if let Some(e) = s.editor_mut() {
-                let was_image = e.export_format.is_image();
-                if (id == "image") != was_image {
-                    e.export_format = if id == "image" { ExportFormat::Png } else { ExportFormat::Html };
-                }
-            }
-        });
-    let formats: Vec<_> = ExportFormat::ALL.into_iter()
-        .filter(|f| f.is_image() == image)
-        .map(|f| Seg { id: f.key().to_owned(), icon: None, label: f.label().to_owned(), help: None })
-        .collect();
-    let formats = segmented(t, "export/format", formats, ed.export_format.key(), |s: &mut App, id, _| {
-        if let (Some(e), Some(f)) = (s.editor_mut(), ExportFormat::ALL.into_iter().find(|f| f.key() == id)) {
-            e.export_format = f;
-        }
-    });
-    let mut body = col().key("export/body").w_full().gap(10.0).px(12.0).py(10.0).child(group).child(formats);
-    let three = ed.export_format == ExportFormat::Three;
-    if ed.export_format != ExportFormat::Json {
-        let what = segmented(t, "export/what", segs(&[("page", tr!("Page")), ("selection", tr!("Selection"))]), if ed.export_selection { "selection" } else { "page" }, |s: &mut App, id, _| {
-            if let Some(e) = s.editor_mut() {
-                e.export_selection = id == "selection";
-            }
-        });
-        if image {
-            let scale = ed.export_scale.to_string();
-            let scales = segmented(t, "export/scale", segs(&[("1", "1×"), ("2", "2×"), ("3", "3×")]), &scale, |s: &mut App, id, _| {
-                if let (Some(e), Ok(scale)) = (s.editor_mut(), id.parse()) {
-                    e.export_scale = scale;
-                }
-            });
-            let title = if svg { tr!("Raster scale") } else { tr!("Scale") };
-            body = body.child(label(title, ty::LABEL, t.muted_fg).key("export/scale-label")).child(scales);
-            if svg {
-                body = body.child(crate::inspector::checkbox(t, "export/outline-text", tr!("Outline text"), ed.export_outline_text, |s, on| {
-                    if let Some(e) = s.editor_mut() { e.export_outline_text = on; }
-                }).key("export/outline-text-row").help(tr!("Convert text to paths in SVG files, presets and Copy as SVG. Leave off to keep text editable.")));
-            }
-        }
-        body = if ed.selected.is_some() {
-            body.child(label(tr!("Export area"), ty::LABEL, t.muted_fg).key("export/area-label")).child(what)
-        } else {
-            body.child(label(tr!("Current page"), ty::SM, t.ink).key("export/current-page-label"))
-        };
-        if let Err(message) = scope.single() && !svg {
-            body = body.child(label(message, ty::SM, t.ink).key("export/group-note").wrap().w_full())
-                .child(ghost(t, "export/group-layers", tr!("Group selection")).on_press(|a: &mut App| a.with_editor(|e, db| e.group(db))));
-            return col().key("export").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body);
-        }
-        if three {
-            body = body.child(label(tr!("Export one scene as TypeScript. Install three and call mount(canvas)."), ty::XS, t.muted_fg).key("export/three-note").wrap().w_full());
-        } else if !image {
-            let description = match &scope {
-                Scope::Selection { .. } => tr!("Only the selected layer and its contents.").to_owned(),
-                Scope::Page(id) => {
-                    let page = ed.doc.pages().into_iter().find(|p| p.id == *id).map(|p| p.name).unwrap_or_default();
-                    tr!("Only {{0}}.", page)
-                }
-            };
-            body = body.child(label(tr!("{{0}} Local images are embedded.", description), ty::XS, t.muted_fg).key("export/scope-label").wrap().w_full());
-            if ed.export_format == ExportFormat::Html {
-                body = body.child(crate::inspector::checkbox(t, "export/embed-fonts", tr!("Embed licensed fonts"), ed.export_embed_fonts, |s, on| {
-                    if let Some(e) = s.editor_mut() { e.export_embed_fonts = on; }
-                }).key("export/embed-fonts-row").help(tr!("Package supported Inter, IBM Plex Mono and Space Mono faces with their licenses. System fonts are never copied.")));
-            }
-            if let Scope::Selection { first, .. } = &scope && ed.doc.nodes.get(first).and_then(sheet_model::Node::parent_id).is_some() {
-                body = body.child(label(tr!("The parent isn’t included. Check inherited styles and layout in the destination."), ty::XS, t.muted_fg).key("export/parent-note").wrap().w_full());
-            }
-        }
-        if let Ok(root) = scope.single() {
-            if !three { body = body.children(export_check(t, ed, root, !image)); }
-        } else if let Scope::Selection { rest, .. } = &scope {
-            body = body.child(label(tr!("{{0}} layers in one SVG, without the stage background.", rest.len() + 1), ty::SM, t.ink).key("export/multi").wrap().w_full());
-        }
-    } else {
-        body = body.child(label(tr!("The full document, including every page. Local assets remain references."), ty::XS, t.muted_fg).key("export/full-document-label").wrap().w_full());
-    }
-    let save = primary(t, "export/save", tr!("Export…")).on_press(App::save_export);
-    let mut actions = row().key("export/actions").gap(6.0).flex_wrap().child(save);
-    if svg {
-        actions = actions.child(ghost(t, "export/copy", tr!("Copy SVG")).on_press(|s: &mut App, tx: &mut rune::Tx| s.copy_svg(Source::Panel, tx)));
-    } else if ed.export_format == ExportFormat::Png {
-        actions = actions.child(ghost(t, "export/copy", tr!("Copy PNG")).on_press(App::copy_png));
-    }
-    if image {
-        let title = if svg { tr!("SVG preview") } else { tr!("Canvas preview") };
-        actions = actions.child(ghost(t, "export/preview", title).on_press(preview_image));
-        if let Some(preview) = ed.export_preview.as_ref().filter(|preview| preview.current(ed)) {
-            body = body.child(label(title, ty::XS, t.muted_fg).key("export/preview-label")).child(el().key("export/image-preview").w_full().h(144.0)
-                .fill(t.well).pixels_fit(&preview.pixels, rune::SurfaceFit::Fit));
-            let retry = if svg { tr!("Click SVG preview") } else { tr!("Click Canvas preview") };
-            if let Some(note) = preview.images.note(retry) {
-                body = body.child(label(note, ty::XS, t.muted_fg).key("export/preview-note").wrap().w_full());
-            }
-        }
-        match ed.export_format {
-            ExportFormat::Webp => body = body.child(label(tr!("WebP keeps transparency, like PNG. JPG flattens alpha over white."), ty::XS, t.muted_fg).key("export/format-note").wrap().w_full()),
-            ExportFormat::Svg => body = body.child(label(tr!("SVG 1.1 keeps text editable unless outlined. Shader stills and smooth conic gradients use the raster scale (2× minimum)."), ty::XS, t.muted_fg).key("export/format-note").wrap().w_full()),
-            ExportFormat::Pdf => body = body.child(label(tr!("One PDF page at the chosen scale, as a flattened image. Use SVG for editable vectors."), ty::XS, t.muted_fg).key("export/format-note").wrap().w_full()),
-            _ => {}
-        }
-    } else {
-        actions = actions.child(ghost(t, "export/code-preview", tr!("Preview")).on_press(App::preview_code));
-        if let Some(preview) = ed.export_code_preview.as_ref().filter(|p| p.current(ed)) {
-            let mut text = preview.text.clone();
-            if preview.omitted > 0 { text.push_str(&tr!("\n… {{0}} more lines in the file", preview.omitted)); }
-            body = body.child(
-                col().key("export/code-preview-box").w_full().h(220.0).padding(8.0).radius(8.0).fill(t.well)
-                    .scroll(ScrollSpec::default())
-                    .label(tr!("Code preview"))
-                    .child(label(text, ty::MONO_XS, t.ink).wrap().w_full()),
-            );
-        }
-    }
-    body = body.child(actions);
-    if svg && !ed.exports.last_svg_notes.is_empty() {
-        let mut notes = col().key("export/svg-notes").w_full().gap(5.0).padding(9.0).radius(8.0).fill(t.field)
-            .child(label(tr!("Last SVG export"), ty::MEDIUM, t.ink));
-        for (i, line) in ed.exports.last_svg_notes.iter().enumerate() {
-            notes = notes.child(label(line.shown(), ty::XS, t.ink).key(format!("export/svg-note/{i}")).wrap().w_full());
-        }
-        body = body.child(notes);
-    }
-    body = body.child(crate::figma_import::controls(t, ed.figma_report.as_ref()).key("export/import-report"));
-    col().key("export").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body)
 }

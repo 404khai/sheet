@@ -111,6 +111,15 @@ The live `tools/list` exposes all 19 callable tools. For each group it lists the
 | **Screenshots & exports** | `getWebScreenshot`, `exportDesign`, `exportCode` |
 | **Sharing & links** | `shareDesign`, `stopSharing`, `listShares`, `createHandOffLink`, `getPlayUrl` |
 
+### Export an Expo project
+
+Pass `format: "expo"` with a visible, top-level phone or tablet frame as `rootId` to include that frame and the mobile screens it links to on the same page. A page ID exports its mobile frames and omits desktop content. Omit `rootId` for Page 1. A page without mobile screens, a nested layer or a non-mobile frame returns an error.
+
+- `exportDesign` writes a runnable Expo project to an absolute `.zip` path or returns base64 `data` with `mimeType: "application/zip"`. Use `confirmed: true` only after approval to replace an existing ZIP.
+- `exportCode` returns editable React Native TSX in `code` or writes it to a new absolute `.tsx` path. Images are inline. Omit `language` or use `"tsx"`.
+
+Both calls return an `expo` report with screen, state, control and artwork counts and warnings. Omit Tailwind, `fullCss` and `embedFonts`. Supply a path for outputs over 2 MiB. A project can contain up to 24 screens, 24 visual states per screen and 4,096 laid-out layers across states. For a large design, export a single flow. [Run and edit the project](./workflows.md#expo-and-react-native).
+
 ### Export SVG or PDF
 
 Call `exportDesign` with `designId`, `format: "svg"` or `"pdf"`, and an optional `rootId`. Omit the root for Page 1. SVG exports the subtree as vectors where supported. PDF captures the visible region as a single flattened JPEG page, including overlapping artwork. A device frame is captured alone, without artwork that overlaps it on the canvas. SVG dimensions are canvas units. PDF dimensions are raster pixels at the requested `pixelRatio` (1 to 3).

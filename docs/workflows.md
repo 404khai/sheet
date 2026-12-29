@@ -213,15 +213,31 @@ Image and PDF exports use the artwork’s bounds on open pages. A bounded page k
 | **HTML** | Export panel, right-click → **Copy as HTML**, or MCP (`exportDesign`) | Embeds local images. **Embed licensed fonts** packages supported Inter, IBM Plex Mono and Space Mono faces with notices. Agents can ask for Tailwind classes, whose browser script needs network access. |
 | **Three.js (.ts)** | Export panel or MCP (`format: "three"`) | One scene with orbit, zoom, optional spin and cleanup. PNG, JPG, WebP, SVG and PDF capture the authored still. |
 | **React (TSX / JSX)** | MCP (`exportCode`, `exportDesign`) | CSS or Tailwind styling; keeps component props; embeds local images. |
+| **Expo / React Native** | **Export → Code → Expo** or [MCP](./mcp-and-agents.md#export-an-expo-project) | Mobile screens only. Save an Expo project ZIP or copy a standalone TSX module with embedded artwork. |
 | **JSON** | Export panel or MCP (`exportDesign`) | Exports the entire document (all pages); local assets stay references. |
+
+The file name and output illustration update with your choices. Use **Preview** to replace the illustration with the image or a syntax-highlighted sample of the generated code. Expand **Font substitutions** or **Export checks** to see details. Save and copy stay at the bottom of the inspector as you scroll.
+
+### Expo and React Native
+
+Select a visible top-level phone or tablet frame and open **Export → Code → Expo**. Sheet recognizes device frames, phone-shaped custom frames and mobile presets. A desktop, watch, poster or nested layer won't offer this format. If the screen has no casing, select the outer frame instead of the content inside it.
+
+- **Selection** starts on that screen and follows links to other mobile frames on the same page.
+- **Page** includes only the mobile frames on that page. Multiple screens open in a picker.
+- **Preview** shows the start of the TSX. **Copy TSX** puts the complete module, including inline images, on the clipboard. Install the packages listed at the top in your existing Expo app. The default component can serve as your app entry point. If you already have a navigator, register the individual screen functions with it and keep your own navigation container.
+- **Export ZIP…** packages the project with local artwork. Unzip it, run `npm install` and `npm start` in the project folder, and open it on iOS or Android. Run `npm run typecheck` after editing.
+
+Edit the screen functions and React Native styles in `App.tsx`. They use measured positions scaled to the device width, native scrolling, safe areas, inputs and supported prototype actions. The exported code leaves the status bar to the operating system. Sheet’s simulated clock, camera, battery and signal indicators stay on the canvas. Imported status-bar groups explicitly named at the top of a screen are omitted too. Review text wrapping with the device fonts. Icons and pictures become PNGs. Add remote images to Assets before exporting. Check `export-notes.json` for missing artwork and interactions that need native handlers.
+
+Sheet generates this code on request. Changes to exported files stay in the Expo project.
 
 ### Copy or export SVG
 
 Right-click **Copy as SVG** to copy one layer or several together, without grouping. Sheet keeps their positions and crops the SVG to their combined artwork, with no stage background. With nothing selected, right-click blank canvas and choose **Copy as SVG** (or press your assigned shortcut) to copy the current page with its stage. The command has no shortcut by default. You can assign one in **Settings → Keyboard shortcuts**.
 
-In **Export → SVG**, **Export…**, **Copy SVG** and **SVG preview** use the same **Selection** or **Page** area. The right-click command always follows the selection instead. **Outline text** converts glyphs to paths where possible for files, layer presets and copies in this tab. Leave it off for editable text. **Raster scale** affects embedded raster effects (minimum 2×), not the SVG dimensions.
+In **Export → Image → SVG**, **Export SVG…**, **Copy SVG** and **Preview** use the same **Selection** or **Page** area. The right-click command always follows the selection instead. **Outline text** converts glyphs to paths where possible for files, layer presets and copies in this tab. Leave it off for editable text. **Raster scale** affects embedded raster effects (minimum 2×), not the SVG dimensions.
 
-Sheet prepares the artwork in the background. The status message and **Last SVG export** in the panel report what the renderer flattened or left out. A saved file's notes come from the render that produced that file, not the preview. Copy offers both SVG artwork and plain text markup. If a browser accepts only text, or the desktop SVG exceeds 32 MiB, use **Export…** for a file.
+Sheet prepares the artwork in the background. The status message and **Last SVG export** in the panel report what the renderer flattened or left out. A saved file's notes come from the render that produced that file, not the preview. Copy offers both SVG artwork and plain text markup. If a browser accepts only text, or the desktop SVG exceeds 32 MiB, use **Export SVG…** for a file.
 
 For MCP, check `exportDesign`'s `warnings` for rasterized effects and omitted features. Linked SVG image files rasterized as PNG are not listed.
 

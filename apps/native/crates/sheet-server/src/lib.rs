@@ -51,6 +51,7 @@ pub mod tools;
 #[cfg(not(target_arch = "wasm32"))]
 mod upload;
 pub mod export;
+pub mod mobile;
 pub mod web_export;
 
 use std::collections::HashMap;

@@ -1036,6 +1036,9 @@ async fn drawn(handle: &Handle, access: &Access, design: &str, files: &[(String,
                 made.notes.images_missing |= response.headers().has("X-Sheet-Images").unwrap_or(false);
                 made.push(name.clone(), rendered);
             }
+            // An older desktop cannot decode the Expo format. Use the paired
+            // editor's copy, with the same mobile scope checks.
+            400 if file.format.is_mobile() => return Ok(None),
             // A desktop predating SVG options ignores additional_roots and can refuse a valid multi-selection.
             409 if file.svg.is_some() && !response.headers().has("X-Sheet-Svg").unwrap_or(false) => return Ok(None),
             409 => return Err(String::from_utf8_lossy(&bytes).into_owned()),

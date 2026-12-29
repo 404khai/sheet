@@ -7157,6 +7157,7 @@ fn frame_picker_device_ids_round_trip_and_leave_exported_markup_clean() {
             };
             assert_eq!(preset.mockup().is_some(), hardware, "{}", preset.name);
             let Some(device) = preset.mockup() else { continue };
+            assert_eq!(device.is_mobile(), matches!(group.id, "phone" | "tablet"), "{}", preset.name);
             assert!(ids.insert(device.id));
             assert_eq!(DeviceFrame::by_id(device.id), Some(device));
             let (width, height) = (preset.width, preset.height);

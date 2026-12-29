@@ -23,18 +23,22 @@ pub enum Format {
     #[serde(rename = "effect-ui")]
     EffectUi,
     Three,
+    Expo,
+    /// Portable source for Preview and Copy TSX in the Expo panel.
+    #[serde(rename = "expo-tsx")]
+    ExpoTsx,
     Json,
 }
 
 impl Format {
-    pub const ALL: [Format; 9] = [
+    pub const ALL: [Format; 10] = [
         Format::Png, Format::Jpg, Format::Webp, Format::Svg, Format::Pdf,
-        Format::Html, Format::EffectUi, Format::Three, Format::Json,
+        Format::Html, Format::Expo, Format::EffectUi, Format::Three, Format::Json,
     ];
 
-    /// The two TypeScript formats share an extension but need distinct panel keys.
+    /// Keep the panel keys distinct even when two formats share an extension.
     pub fn key(self) -> &'static str {
-        if self == Format::Three { "three" } else { self.ext() }
+        match self { Format::Three => "three", Format::Expo => "expo", _ => self.ext() }
     }
 
     pub fn ext(self) -> &'static str {
@@ -46,6 +50,8 @@ impl Format {
             Format::Pdf => "pdf",
             Format::Html => "html",
             Format::EffectUi | Format::Three => "ts",
+            Format::Expo => "zip",
+            Format::ExpoTsx => "tsx",
             Format::Json => "json",
         }
     }
@@ -60,13 +66,19 @@ impl Format {
             Format::Html => "HTML",
             Format::EffectUi => "Effect UI",
             Format::Three => "Three.js",
+            Format::Expo => "Expo",
+            Format::ExpoTsx => "React Native",
             Format::Json => "JSON",
         }
     }
 
     /// A picture of the design (with a scale), rather than code.
     pub fn is_image(self) -> bool {
-        !matches!(self, Format::Html | Format::EffectUi | Format::Three | Format::Json)
+        matches!(self, Format::Png | Format::Jpg | Format::Webp | Format::Svg | Format::Pdf)
+    }
+
+    pub fn is_mobile(self) -> bool {
+        matches!(self, Format::Expo | Format::ExpoTsx)
     }
 }
 
@@ -114,9 +126,20 @@ impl Request {
                 web_export::export_with_images(db, doc, self.root.as_deref(), sheet_model::code::Styling::Inline, target, options, cache)?.code.into_bytes()
             }
             Format::Three => doc.to_three(self.root.as_deref())?.into_bytes(),
+            Format::Expo | Format::ExpoTsx => return self.mobile(doc, images, None),
             Format::Json => serde_json::to_vec_pretty(&**doc).map_err(|e| e.to_string())?,
             _ => return self.image(doc, images),
         };
+        Ok(Rendered::Bytes(bytes))
+    }
+
+    /// A desktop job can reuse the committed layout captured at the press.
+    pub fn mobile(
+        &self, doc: &Arc<Document>, images: &Images, measured: Option<(&sheet_css::StyledTree, &sheet_layout::Layout)>,
+    ) -> Result<Rendered, String> {
+        if !self.format.is_mobile() { return Err("Choose Expo to export a mobile screen.".into()); }
+        let prepared = crate::mobile::prepare(doc, self.root.as_deref(), images, measured)?;
+        let bytes = if self.format == Format::Expo { prepared.project()?.bytes } else { prepared.source()?.code.into_bytes() };
         Ok(Rendered::Bytes(bytes))
     }
 
@@ -127,7 +150,7 @@ impl Request {
             Format::Png | Format::Svg => ImageFormat::Png,
             Format::Jpg | Format::Pdf => ImageFormat::Jpeg,
             Format::Webp => ImageFormat::Webp,
-            Format::Html | Format::EffectUi | Format::Three | Format::Json => return Err("Choose an image format.".into()),
+            _ => return Err("Choose an image format.".into()),
         };
         let capture = CaptureOptions { root, width: WIDTH, pixel_ratio: self.scale, format, images };
         let bytes = match self.format {

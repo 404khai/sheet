@@ -501,6 +501,29 @@ impl Ctx<'_> {
         let (doc, revision) = load(self.db, design)?;
         let raw_format = opt_str(args, "format").unwrap_or("react");
         let raw_lang = opt_str(args, "language");
+        if raw_format == "expo" {
+            if args.get("language").is_some() && raw_lang != Some("tsx") {
+                return Err("Expo exports React Native TypeScript. Omit language or choose tsx.".into());
+            }
+            crate::web_export::Options::from_args(args, "expo")?;
+            let root = args.get("rootId").map(|_| str_arg(args, "rootId")).transpose()?;
+            let path = args.get("path").map(|_| crate::tools::export_path(str_arg(args, "path")?)).transpose()?;
+            if path.as_ref().is_some_and(|p| p.symlink_metadata().is_ok()) {
+                return Err("That file already exists. Choose a new path for the React Native module.".into());
+            }
+            let images = crate::tools::design_images(self.db, &doc);
+            let source = sheet_render::workers::background(|| crate::mobile::source(&doc, root, &images))?;
+            let mut result = json!({ "revision":revision, "filename":"App.tsx", "bytes":source.code.len(), "expo":source.report });
+            if let Some(path) = path {
+                crate::tools::write_design_export(&path, source.code.as_bytes(), false)?;
+                result["path"] = json!(path.display().to_string());
+            } else if source.code.len() > 2 * 1024 * 1024 {
+                return Err("This React Native module is too large to return inline. Supply an absolute path for the TSX file.".into());
+            } else {
+                result["code"] = Value::String(source.code);
+            }
+            return Ok(result);
+        }
         let (styling, target) = match (raw_format, raw_lang) {
             ("three", None | Some("tsx")) => (Styling::Inline, crate::web_export::Target::Three),
             ("three", _) => return Err("Omit language for a Three.js TypeScript module.".into()),
@@ -523,7 +546,7 @@ impl Ctx<'_> {
             }
             (other, _) => {
                 return Err(ToolError(format!(
-                    "`format` must be react, tailwind, effect-ui or three, not \"{other}\". Nothing was exported."
+                    "`format` must be react, tailwind, effect-ui, three or expo, not \"{other}\". Nothing was exported."
                 )));
             }
         };

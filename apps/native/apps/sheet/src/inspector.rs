@@ -198,12 +198,19 @@ fn export_section(t: &Theme, ed: &Editor, id: &str) -> El {
     if presets.is_empty() {
         return section(t, tr!("Export"), false, Some(add), None);
     }
+    let open = icon_button(t, "export-layer/open", "arrow-up-right", tr!("Show export options"))
+        .label(tr!("Show export options")).on_press(|s: &mut App| {
+            if let Some(ed) = s.editor_mut() { ed.export_selection = true; }
+            crate::editor_view::open_right(s, crate::editor::RightTab::Export);
+        });
+    let actions = row().items_center().gap(2.).child(open).child(add);
     // A suffix still at its default follows the scale; one typed by hand would be kept.
     let default_suffix = |s: Scale| if s.get() == 1 { String::new() } else { format!("@{}x", s.get()) };
-    let chip = |key: String, text: String, help: &str| row().key(key).h(26.0).px(8.0).radius(6.0).items_center()
-        .fill(t.field).border(1.0, t.field_edge).hover(t.hover).focusable(true).felt().press_scale(mo::PRESS)
+    let chip = |key: String, text: String, help: &str| row().key(key).h(26.).px(7.).gap(4.).radius(7.).items_center()
+        .hover(t.hover).focusable(true).felt().press_scale(mo::PRESS)
         .help(help.to_owned()).label(help.to_owned())
-        .child(label(text, ty::MONO_XS, t.ink));
+        .child(label(text, ty::LABEL, t.ink))
+        .child(icon("rotate", 10., t.muted_fg));
     let base = ed.layer_file_base(id);
     let mut body = col().w_full().gap(6.0);
     for (i, p) in presets.iter().enumerate() {
@@ -223,9 +230,11 @@ fn export_section(t: &Theme, ed: &Editor, id: &str) -> El {
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.edit_export_preset(db, Some(i), "Remove export preset", |p, i| {
                 if let Some(i) = i.filter(|i| *i < p.len()) { p.remove(i); }
             })));
-        body = body.child(row().w_full().gap(4.0).items_center()
-            .child(scale).child(format)
-            .child(label(p.file_name(&base), ty::MONO_XS, t.muted_fg).truncate().grow(1.0).min_w(0.0).px(4.0))
+        let filename = p.file_name(&base);
+        body = body.child(row().key(format!("export-layer/{i}/row")).w_full().gap(4.).items_center()
+            .child(label(filename.clone(), ty::SM, t.ink).truncate().grow(1.).min_w(0.).help_when_truncated(&filename))
+            .child(row().radius(8.).padding(2.).items_center().fill(t.field)
+                .child(scale).child(el().w(1.).h(12.).fill(t.edge)).child(format))
             .child(remove));
     }
     let dupes = sheet_model::export_presets::duplicate_names(&presets, &base);
@@ -233,9 +242,9 @@ fn export_section(t: &Theme, ed: &Editor, id: &str) -> El {
         body = body.child(label(tr!("Two presets write {{0}}; the second would overwrite the first.", dupes.join(", ")), ty::XS, t.destructive).wrap().w_full());
     }
     let n = presets.len();
-    let export = ghost(t, "export-layer/save", if n == 1 { tr!("Export layer…").to_owned() } else { tr!("Export {{0}} files…", n) })
-        .on_press(App::save_presets);
-    section(t, tr!("Export"), true, Some(add), Some(body.children(crate::panels::export_check(t, ed, Some(id), false)).child(export)))
+    let export = crate::panels::save_button(t, "export-layer/save", if n == 1 { tr!("Export layer…").to_owned() } else { tr!("Export {{0}} files…", n) })
+        .h(34.).on_press(App::save_presets);
+    section(t, tr!("Export"), true, Some(actions), Some(body.children(crate::panels::export_check(t, ed, Some(id), false)).child(export)))
 }
 
 fn styles(pairs: &[(&str, &str)]) -> BTreeMap<String, Option<String>> {

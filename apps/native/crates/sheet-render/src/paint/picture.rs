@@ -29,7 +29,14 @@ pub(super) fn draw(doc: &Document, styled: &StyledTree, b: &LaidBox) -> Option<r
 /// The SVG in box `b` as a picture, however simple it is.
 pub(crate) fn flat(doc: &Document, styled: &StyledTree, b: &LaidBox) -> Option<rune::Pixels> {
     let [_, _, w, h] = b.rect;
-    raster(doc, styled, b, (w.max(h) * SHARPNESS).clamp(64.0, SIDE), |svg| svg)
+    raster(doc, styled, b, (w.max(h) * SHARPNESS).clamp(64.0, SIDE), true, |svg| svg)
+}
+
+/// One-off artwork in a native export. It needs no GPU, page capture, or
+/// long-lived entry in the canvas's raster cache.
+pub fn svg_thumbnail(doc: &Document, styled: &StyledTree, b: &LaidBox, side: u32) -> Option<rune::Pixels> {
+    if !matches!(b.content, Content::Svg) || b.rect[2] <= 0. || b.rect[3] <= 0. { return None; }
+    raster(doc, styled, b, side.clamp(1, 1024) as f32, false, |svg| svg)
 }
 
 /// What the `<mask>` called `id` in the SVG of box `b` leaves of all of that box, as the alpha of a
@@ -40,7 +47,7 @@ pub(crate) fn mask(doc: &Document, styled: &StyledTree, b: &LaidBox, id: &str) -
         return None;
     }
     let attributes = &styled.nodes[b.styled].attributes;
-    raster(doc, styled, b, effect::shape_side(w, h), |svg| {
+    raster(doc, styled, b, effect::shape_side(w, h), true, |svg| {
         // The SVG only lends what it defines to one that has the same view, and nothing to inherit.
         let mut out = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}""#);
         for name in ["viewBox", "preserveAspectRatio"] {
@@ -60,7 +67,7 @@ pub(crate) fn mask(doc: &Document, styled: &StyledTree, b: &LaidBox, id: &str) -
 
 /// The SVG in box `b` as a picture with `side` pixels along its longer side, drawn from what `whole`
 /// makes of its source.
-fn raster(doc: &Document, styled: &StyledTree, b: &LaidBox, side: f32, whole: impl FnOnce(String) -> String) -> Option<rune::Pixels> {
+fn raster(doc: &Document, styled: &StyledTree, b: &LaidBox, side: f32, cache: bool, whole: impl FnOnce(String) -> String) -> Option<rune::Pixels> {
     let [_, _, w, h] = b.rect;
     let side = side as u32;
     let (view, to_box) = svg_view(&styled.nodes[b.styled].attributes, w, h);
@@ -72,11 +79,12 @@ fn raster(doc: &Document, styled: &StyledTree, b: &LaidBox, side: f32, whole: im
     let mut svg = String::new();
     writer.write(b.styled, Role::Root(w, h), [None; 3], [false; 2], to_box, &mut svg);
     let svg = whole(svg);
-    effect::kept(format!("{side} {svg}"), || {
+    let draw = || {
         let options = writer.fonts.into_iter().fold(rune::SvgRasterOptions::new(side), rune::SvgRasterOptions::font_bytes);
         let (w, h, rgba) = rune::svg_rgba_with_options(svg.as_bytes(), &options).ok()?;
         Some(rune::Pixels::from_rgba(w, h, rgba))
-    })
+    };
+    if cache { effect::kept(format!("{side} {svg}"), draw) } else { draw() }
 }
 
 fn has_dashes(styled: &StyledTree, i: usize) -> bool {

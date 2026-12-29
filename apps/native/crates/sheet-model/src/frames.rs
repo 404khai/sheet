@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 use crate::{Document, ElementNode, NAME_ATTRIBUTE, Namespace, Node, NodeId, PAGE_ATTRIBUTE};
 
 mod phone;
-pub use phone::status;
+pub use phone::{phone_shaped, status};
 
 /// Persisted editor presentation metadata. Markup exports omit this attribute.
 pub const DEVICE_ATTRIBUTE: &str = "data-sheet-device";

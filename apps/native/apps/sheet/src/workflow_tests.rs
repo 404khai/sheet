@@ -3109,6 +3109,151 @@ fn canvas_secondary_press_keeps_both_layers_for_copy_as_svg() {
 }
 
 #[test]
+fn expo_panel_is_mobile_only_and_exports_source_and_project_without_rebuilding_the_canvas() {
+    use crate::editor::{ExportFormat, RightTab};
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.prefs.inspector_w = 272.;
+    app.with_editor(|ed, db| {
+        let html = "<main data-name='Inbox' style='position:absolute;width:390px;height:844px'><p>Messages</p></main>
+            <main data-name='Desktop' style='position:absolute;left:500px;width:1440px;height:900px'>Desktop only</main>";
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("screens");
+        ed.transact(db, sheet_model::Transaction::new("Screens", plan.operations));
+        ed.select(Some(ed.doc.roots[1].clone()));
+        ed.set_right(db, RightTab::Export);
+        ed.export_selection = true;
+        ed.fitted = true;
+        ed.set_camera([80., 80.], 0.6);
+    });
+    let (mut rt, board) = export_runtime(app);
+    rt.click("export/group/code");
+    rt.frame(0.016);
+    assert!(rt.find("export/format/expo").is_none(), "desktop selected");
+    rt.click("export/what/page");
+    rt.frame(0.016);
+    assert!(rt.find("export/format/expo").is_some(), "mixed page offers mobile-only export");
+    rt.click("export/format/expo");
+    rt.frame(0.016);
+    assert_eq!(rt.state.editor().expect("editor").export_format, ExportFormat::Expo);
+    assert!(rt.find("export/expo-note").is_some());
+    assert!(rt.find("export/check").is_none() && rt.find("export/scale").is_none());
+    rt.click("export/what/selection");
+    rt.frame(0.016);
+    assert!(rt.find("export/format/expo").is_none() && rt.find("export/save").is_none());
+    assert!(rt.find("export/mobile-unavailable").is_some());
+    rt.state.with_editor(|ed, db| {
+        assert!(ed.export_request(db).is_err());
+        let phone = ed.doc.roots[0].clone();
+        ed.select(Some(ed.index.children(&phone)[0].clone()));
+        assert!(ed.export_request(db).is_err(), "a nested layer is not a screen");
+        ed.select(Some(phone));
+        assert_eq!(ed.export_request(db).expect("mobile request").0, "inbox.zip");
+    });
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("editor");
+    let (doc, styled, layout, version) = (ed.doc.clone(), ed.styled.clone(), ed.layout.clone(), ed.version);
+    rt.click("export/code-preview");
+    settle_export(&mut rt, |rt| rt.find("export/code-preview-box").is_some());
+    rt.click("export/copy");
+    settle_export(&mut rt, |rt| rt.state.editor().and_then(|e| e.status.as_deref()) == Some("Copied React Native code."));
+    let clipboard = board.content().expect("clipboard");
+    let source = clipboard.text();
+    assert!(source.contains("from \"react-native\"") && source.contains("Messages") && !source.contains("Desktop only"), "{source}");
+    assert!(rt.state.editor().expect("editor").export_code_preview.as_ref().is_some_and(|p| p.text.starts_with("// Expo")));
+    let dir = tempfile::tempdir().expect("export folder");
+    let path = dir.path().join("Inbox.zip");
+    rt.click("export/save");
+    settle_export(&mut rt, |rt| rt.file_dialog().is_some());
+    assert_eq!(rt.file_dialog().expect("dialog").1.file_name.as_deref(), Some("inbox.zip"));
+    rt.resolve_file_dialog(Some(path.clone())).expect("save");
+    rt.frame(0.016);
+    assert!(std::fs::read(path).expect("ZIP").starts_with(b"PK\x03\x04"));
+    let ed = rt.state.editor().expect("editor");
+    assert!(std::sync::Arc::ptr_eq(&ed.doc, &doc));
+    assert!(std::sync::Arc::ptr_eq(&ed.styled, &styled));
+    assert!(std::sync::Arc::ptr_eq(&ed.layout, &layout));
+    assert_eq!(ed.version, version);
+}
+
+#[test]
+fn expo_availability_tracks_page_switches_edits_and_undo() {
+    use crate::export::{Scope, Source};
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.export_selection = false;
+        let available = |ed: &crate::editor::Editor| ed.expo_available(&ed.export_scope(Source::Panel));
+        ed.add_frame(db, 1440., 900., "Desktop");
+        assert!(!available(ed));
+        ed.add_page(db);
+        let page = ed.page.clone();
+        assert!(!available(ed));
+        ed.add_preset_frame(db, sheet_model::frames::IPHONE_18_PRO, true);
+        assert!(available(ed));
+        ed.undo(db);
+        assert!(!available(ed));
+        ed.redo(db);
+        assert!(available(ed));
+        ed.switch_page(None);
+        assert!(!available(ed));
+        ed.switch_page(page);
+        assert!(available(ed));
+        assert!(!ed.expo_available(&Scope::Selection { first: "missing".into(), rest: vec!["other".into()] }));
+    });
+}
+
+#[test]
+fn export_panel_keeps_the_actions_visible_and_can_close_previews_on_a_small_window() {
+    use crate::editor::{ExportFormat, RightTab};
+    let mut app = editor_with_text();
+    app.prefs.inspector_w = 272.;
+    app.with_editor(|ed, db| {
+        ed.set_right(db, RightTab::Export);
+        ed.export_format = ExportFormat::Html;
+    });
+    let mut rt = rune::Runtime::new(app, crate::view, (1050., 650.), rune::Env::default());
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(0.016);
+    assert!(rt.find("export/filename").is_some() && rt.find("export/save").is_some());
+    rt.click("export/code-preview");
+    settle_export(&mut rt, |rt| rt.find("export/close-preview").is_some());
+    assert!(rt.find("export/save").is_some());
+    rt.click("export/close-preview");
+    rt.frame(0.016);
+    assert!(rt.state.editor().expect("editor").export_code_preview.is_none());
+    rt.click("export/group/image");
+    for id in ["jpg", "webp", "svg", "pdf", "png"] {
+        rt.click(&format!("export/format/{id}"));
+        assert_eq!(rt.state.editor().expect("editor").export_format.key(), id);
+        assert!(rt.find("export/save").is_some() && rt.find("export/preview").is_some());
+    }
+}
+
+#[test]
+fn the_layer_export_shortcut_uses_the_selected_frame_after_a_page_export() {
+    use crate::editor::RightTab;
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_preset_frame(db, sheet_model::frames::IPHONE_18_PRO, true);
+        ed.export_selection = false;
+        ed.set_right(db, RightTab::Design);
+        ed.edit_export_preset(db, None, "Preset", |presets, _| presets.push(sheet_model::export_presets::ExportPreset::after(None)));
+    });
+    let (mut rt, _) = export_runtime(app);
+    rt.update(|_, tx| tx.scroll_into_view_in("inspector", "export-layer/open"));
+    rt.settle_all();
+    rt.click("export-layer/open");
+    rt.frame(0.016);
+    assert!(rt.state.editor().is_some_and(|ed| ed.export_selection && ed.right == RightTab::Export));
+    rt.click("export/group/code");
+    rt.frame(0.016);
+    assert!(rt.find("export/format/expo").is_some());
+}
+
+#[test]
 fn svg_panel_exports_and_copies_the_same_union_or_page_and_previews_the_svg() {
     let mut app = svg_editor();
     app.with_editor(|ed, db| {
