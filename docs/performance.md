@@ -36,6 +36,23 @@ Elapsed time starts immediately before launching Claude and ends when the final 
 | **Meridian** (1440×900 editorial landing page) | `bd8cece9` (baseline) | 119.4s | 428,116 | 10,389 | 15 | 0 |
 | **Meridian** (1440×900) | `aa79c2c1` | — *(parallel run)* | **134,151** | 7,030 | 3 | 0 |
 
+### Three-design Codex sample (29 December 2026)
+
+One [fixed trio](../benchmark/README.md#three-design-codex-comparison) per build, sequentially on Linux x64 (16 vCPUs, 32 GiB, Mesa llvmpipe), with Codex CLI 0.180.0, `gpt-6.3-astra` at high effort, Node 24.24.0 and debug-profile `sheet-mcp`. The table compares `4ae109a4` → `637a6b0b` using the same prompts and launch settings. Each attempt used a fresh blank design. The two added briefs are in [trio.mjs](../benchmark/scripts/trio.mjs).
+
+| Brief | Time | Total tokens | Output tokens | API equivalent | Sheet calls | Tool errors |
+|---|---:|---:|---:|---:|---:|---:|
+| Signal | 173.9 s → 177.9 s | 296,253 → 175,692 | 6,318 → 6,155 | $0.536 → $0.422 | 5 → 3 | 0 → 0 |
+| Ledger | 141.6 s → 148.0 s | 221,201 → 215,645 | 4,923 → 5,142 | $0.437 → $0.393 | 6 → 6 | 0 → 0 |
+| Meridian | 239.7 s → 232.4 s | 348,123 → 155,487 | 9,135 → 9,258 | $0.696 → $0.551 | 7 → 2 | 0 → 0 |
+| **Total** | **555.2 s → 558.4 s** | **865,577 → 546,824** | **20,376 → 20,555** | **$1.668 → $1.367** | **18 → 11** | **0 → 0** |
+
+**Total tokens fell 36.8%, with elapsed time up 0.6%.** Uncached input went from 67,805 to 43,969 tokens and cached input from 777,396 to 482,300. Output stayed near 20,500. Codex counts cached input inside total input, so it enters the total once. The estimate uses [standard short-context API rates](https://developers.openai.com/api/docs/models/gpt-6.3-astra) of $8 per million uncached input tokens, $0.40 cached and $40 output. The CLI reported no separate cache writes. Subscription charges can differ. Totals use unrounded values.
+
+In each run the first Sheet call started 7–15 seconds after launching Codex. Fewer reads reduced repeated input but did little to reduce generation time. One pair per brief cannot establish a typical speedup or a change in failure rate.
+
+All six original frames passed visual and structural review against the briefs. Each returned a full-size preview, with editable text and geometry, no external assets and no tool errors. As a separate rendering check, the final HTML and CSS of each design were reimported into both builds, preserving the phone preset and bar. The ordered layer trees apart from generated identities, CSS and all rendered pixels matched for the same inputs. Independently generated artwork differed between runs.
+
 ### MCP response sizes
 
 `apps/native/scripts/mcp-tokens.py` builds one three-frame design (24 cards each, the same `:root` tokens sent with each frame) and counts the characters of each response. It makes no model calls. Four characters are roughly one token. Pass a second `sheet-mcp` to compare two builds:
@@ -69,7 +86,7 @@ python3 scripts/mcp-authoring.py /path/to/old/sheet-mcp target/release/sheet-mcp
 uv run --with tiktoken==0.14.0 scripts/mcp-authoring.py /path/to/old/sheet-mcp target/release/sheet-mcp --tokens
 ```
 
-The two servers start with copies of the same temporary library. Half the 2,048 designs have content. The script checks the IDs for a duplicate and a missing name, checks 24 proposed Lucide icons, then compares a phone built in two steps to a single preset write with repeated rows. The phone must have the same node count, HTML apart from generated IDs, CSS and PNG. Read times include the stdio round trip and JSON-RPC decode. Alternating the order across 31 timed samples follows three warmups. The script counts tool arguments and text replies with `o200k_base` when requested. It excludes startup, image blocks, client instructions and model generation.
+The two servers start with copies of the same temporary library. Half the 2,048 designs have content. The script checks the IDs for a duplicate and a missing name, checks 24 proposed Lucide icons, then compares a phone built in two steps to a single preset write with repeated rows. The phone must have the same node count, HTML apart from generated IDs, CSS and PNG. Read times include the stdio round trip and JSON-RPC decode. After three warmups the script alternates build order across 31 timed samples. The script counts tool arguments and text replies with `o200k_base` when requested. It excludes startup, image blocks, client instructions and model generation.
 
 On Linux x64 with Rust 1.99.1, the medians across seven release-build runs against `4ae109a4` were as follows. Each run used a fresh library. Random IDs affect the token counts. Scheduling can dominate a short stdio call, so the duplicate-name speedup ranged from 50× to 403×.
 
