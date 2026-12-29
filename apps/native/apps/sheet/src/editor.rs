@@ -440,6 +440,7 @@ pub struct Editor {
     pub(crate) motion_root: Option<NodeId>,
     pub(crate) motion_gen: u64,
     pub inspection: sheet_css::cascade::Inspection,
+    pub(crate) related_motion: crate::motion::Related,
     pub rendered_fonts: Vec<sheet_render::fonts::ResolvedFont>,
     pub(crate) property_editor: Option<appearance::PropertyEditor>,
     pub(crate) common_styles: Vec<StyleGroup>,
@@ -980,6 +981,7 @@ impl Editor {
             motion_root: None,
             motion_gen: 0,
             inspection: Default::default(),
+            related_motion: Default::default(),
             rendered_fonts: Vec::new(),
             property_editor: None,
             common_styles: Vec::new(),
@@ -2694,6 +2696,7 @@ impl Editor {
         self.text_edit = None;
         self.property_editor = None;
         self.inspection = Default::default();
+        self.related_motion = Default::default();
         self.rendered_fonts.clear();
         let Some(id) = self.selected.clone() else {
             self.sync_stage_fields();
@@ -2844,21 +2847,13 @@ impl Editor {
             .filter(|(doc, layout)| Arc::ptr_eq(doc, &self.doc) && Arc::ptr_eq(layout, &self.layout))
             .filter(|_| self.page.is_none() && !self.styled.sibling_selectors && self.styled.by_id.contains_key(target))
             .and_then(|_| self.doc.top_of(target));
-        let (mut rules, mut matched) = if let Some(root) = root {
-            let roots = [root.to_owned()];
-            (
-                sheet_css::rules::rules_for_roots(&self.doc, viewport, target, &roots),
-                StyledTree::inspect_roots(&self.doc, &roots, env, &targets, &sizes, Default::default(), None),
-            )
-        } else {
-            (
-                sheet_css::rules::rules_for(&self.doc, viewport, target),
-                StyledTree::inspect(&self.doc, &self.page, env, &targets, &sizes, Default::default()),
-            )
-        };
+        let roots = root.map_or_else(|| self.doc.visible_root_ids(&self.page), |id| std::borrow::Cow::Owned(vec![id.to_owned()]));
+        let mut rules = sheet_css::rules::rules_for_roots(&self.doc, viewport, target, &roots);
+        let mut matched = StyledTree::inspect_roots(&self.doc, &roots, env, &targets, &sizes, Default::default(), None);
         // Tailwind's preflight resets every element it covers; listing it would bury the rest.
         rules.retain(|r| r.sheet != sheet_model::tailwind::BASE_STYLESHEET);
         self.inspection = matched.remove(target).unwrap_or_default();
+        self.related_motion = crate::motion::Related::inspect(self, target, &roots, env, &sizes);
         self.rendered_fonts = sheet_render::fonts::for_element(&self.doc, target, &self.inspection);
         // The keyframes the animation plays sit with the rules, so the CSS list shows them.
         if let Some(name) = Motion::Animation.effective(&self.inspection.declared).map(|l| l.parts[0].clone()) {

@@ -6,6 +6,21 @@ use crate::length::Length;
 use crate::style::{ComputedStyle, Display, FlexDirection};
 
 #[test]
+fn motion_candidates_include_repeated_inline_styles_and_input_only_rules() {
+    use crate::cascade::MotionHint;
+    let doc = Document::empty("d", "Motion", 0.);
+    let html = "<style>main:hover .badge {animation: flash 2s} .fade {transition-duration: .2s}</style>
+        <main><i class='badge'></i><i class='fade'></i><i style='transition:all .2s'></i><i style='transition:all .2s'></i><b></b></main>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let doc = doc.apply(&sheet_model::Transaction::new("Motion", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&doc, &doc.roots, Env { viewport: (800., 600.) });
+    let ids = doc.index();
+    let children = ids.children(&doc.roots[0]);
+    let flags: Vec<_> = children.iter().map(|id| tree.nodes[tree.by_id[id]].motion).collect();
+    assert_eq!(flags, [MotionHint::Interactive, MotionHint::Declared, MotionHint::Declared, MotionHint::Declared, MotionHint::None]);
+}
+
+#[test]
 fn resetting_a_custom_property_reveals_the_fallback_instead_of_the_inherited_value() {
     let style = style_of("<style>:root{--surface:red}</style><nav style='--surface:INITIAL;background-color:var(--surface,#ee4411)'></nav>");
     assert_eq!(style.background_color.to_hex(), "#ee4411");

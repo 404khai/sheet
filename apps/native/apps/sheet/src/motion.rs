@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 
 use sheet_css::tokens::{split_once_top, split_top, split_ws};
 
+mod related;
+pub(crate) use related::{Effect, Related};
+
 pub(crate) fn priority(value: &str) -> (&str, bool) {
     let value = value.trim();
     if let Some((value, suffix)) = split_once_top(value, '!')

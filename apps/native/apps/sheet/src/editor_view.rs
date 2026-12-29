@@ -126,7 +126,7 @@ pub(crate) use sheet_render::layer_glyph;
 
 /// The words a layer's own text children say, on one line and cut to 40 characters, or `None`
 /// when it holds no text.
-fn spoken_text(ed: &Editor, kids: &[NodeId]) -> Option<String> {
+pub(crate) fn spoken_text(ed: &Editor, kids: &[NodeId]) -> Option<String> {
     let mut words = String::new();
     for k in kids {
         if let Some(Node::Text(t)) = ed.doc.nodes.get(k) {

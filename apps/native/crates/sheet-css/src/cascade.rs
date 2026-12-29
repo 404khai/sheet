@@ -84,6 +84,8 @@ pub struct Styled {
     /// The custom properties (without `--`) this node's winning declarations name in
     /// `var()`, sorted; empty for most nodes, so it costs no allocation.
     pub uses: Vec<Arc<str>>,
+    /// Lets the inspector skip static boxes and unrelated interaction states.
+    pub motion: MotionHint,
     /// Set when this box is a query container (`container-type: inline-size` or `size`).
     pub container: Option<Container>,
 }
@@ -148,8 +150,29 @@ struct CompiledRule {
     selector: String,
     selectors: Vec<Selector>,
     declarations: Vec<(String, String, bool)>,
+    motion: MotionHint,
     /// `@container` conditions; each must hold against the nearest container that answers it.
     containers: Vec<ContainerQuery>,
+}
+
+/// The cascade still decides whether a candidate declaration wins, including
+/// `none`, variables, priorities and longhands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MotionHint {
+    #[default]
+    None,
+    Declared,
+    Interactive,
+}
+
+impl MotionHint {
+    fn of(key: &str, value: &str) -> Self {
+        if matches!(key, "transition" | "animation") || key.starts_with("transition-") || key.starts_with("animation-") {
+            if value.contains("var(") { Self::Interactive } else { Self::Declared }
+        } else {
+            Self::None
+        }
+    }
 }
 
 /// Stable author order, including rules inactive at the current viewport.
@@ -439,7 +462,11 @@ impl Sheets {
                     (k.trim().to_ascii_lowercase_keep_custom(), v, imp)
                 })
                 .collect();
-            rules.push(CompiledRule { order, sheet: sheet.id.clone(), rule_id: rule.id.clone(), selector: rule.selector.clone(), selectors, declarations, containers });
+            let mut motion = declarations.iter().map(|(key, value, _)| MotionHint::of(key, value)).max().unwrap_or_default();
+            if motion != MotionHint::None && selectors.iter().any(Selector::uses_input) {
+                motion = MotionHint::Interactive;
+            }
+            rules.push(CompiledRule { order, sheet: sheet.id.clone(), rule_id: rule.id.clone(), selector: rule.selector.clone(), selectors, declarations, motion, containers });
         }
         let index = RuleIndex::build(&rules);
         let siblings = rules.iter().flat_map(|r| &r.selectors).any(Selector::uses_siblings);
@@ -808,8 +835,8 @@ impl StyledTree {
         // Keep the full index below for :empty, and all siblings for any
         // combinator or pseudo-class whose match depends on their order.
         let single_path = paths.as_ref().filter(|_| {
-            !uses_siblings && state.hovered.is_none() && state.active.is_none() && state.focus.is_none()
-                && capture.as_ref().is_some_and(|c| c.ids.len() == 1)
+            !uses_siblings && capture.as_ref().is_some_and(|c| c.ids.len() == 1
+                && [state.hovered, state.active, state.focus].into_iter().flatten().all(|id| c.ids.contains(id)))
         });
 
         // Flatten: scope first, then depth-first in document order.
@@ -952,6 +979,7 @@ impl StyledTree {
             let parent_style = parent.map_or(&root_style, |p| &nodes[p].style);
             let parent_vars = parent.map(|p| vars[p].clone()).unwrap_or_default();
             let mut container_values = [None, None];
+            let mut motion = MotionHint::None;
             let (source, attributes, style, own_vars, uses, container) = match node {
                 None | Some(Node::Element(_)) => 'element: {
                     let el = El { shape: &shape, i };
@@ -967,6 +995,7 @@ impl StyledTree {
                             continue;
                         }
                         let best = rule.selectors.iter().filter(|s| matches(s, el)).map(|s| s.specificity).max();
+                        if best.is_some() || rule.motion == MotionHint::Interactive { motion = motion.max(rule.motion); }
                         if let Some(spec) = best {
                             repeated.rules.push((r, spec));
                         }
@@ -991,6 +1020,7 @@ impl StyledTree {
                         })
                     {
                         let prev = &nodes[hit];
+                        motion = motion.max(prev.motion);
                         container_values = container_properties[hit].clone();
                         let source = Source::Element { id: e.id.clone(), tag: e.tag.to_ascii_lowercase(), svg };
                         break 'element (source, e.attributes.clone(), prev.style.clone(), vars[hit].clone(), prev.uses.clone(), prev.container.clone());
@@ -1027,6 +1057,7 @@ impl StyledTree {
                             } else {
                                 Cow::Owned(k.to_ascii_lowercase())
                             };
+                            motion = motion.max(MotionHint::of(&key, val));
                             decls.push(((imp, 1, Specificity::default(), seq), key, val, None));
                             seq += 1;
                         }
@@ -1168,7 +1199,7 @@ impl StyledTree {
             }
             vars.push(own_vars);
             container_properties.push(container_values);
-            nodes.push(Arc::new(Styled { source, parent, children: std::mem::take(&mut children_of[i]), style, attributes, uses, container }));
+            nodes.push(Arc::new(Styled { source, parent, children: std::mem::take(&mut children_of[i]), style, attributes, uses, motion, container }));
         }
         StyledTree { nodes, by_id: Arc::new(by_id), container_queries, sibling_selectors }
     }
