@@ -15,7 +15,6 @@ use jsonc_parser::ParseOptions;
 
 use json::Json;
 
-pub const SERVER_NAME: &str = "sheet";
 pub const SKILL_NAME: &str = "sheet-design-guide";
 
 /// The live HTTP address or the absolute paths to the stdio executable and active library.
@@ -245,9 +244,10 @@ pub enum Configuration {
     Invalid,
 }
 
-/// Use the same comparison for the status indicator and the repair action.
-pub fn configuration(agent: Agent, endpoint: &Endpoint, home: &Path) -> Configuration {
-    match planned_config(agent, endpoint, &agent.config_path(home)) {
+/// Inspect only this build's entry, even when both builds use the same transport.
+/// The server name comes from the running app, independent of any address override.
+pub fn configuration(server: &str, agent: Agent, endpoint: &Endpoint, home: &Path) -> Configuration {
+    match planned_config(server, agent, endpoint, &agent.config_path(home)) {
         Ok((Installed::AlreadyInstalled, _)) => Configuration::Current,
         Ok((Installed::Installed, _)) => Configuration::Missing,
         Ok((Installed::Updated, _)) => Configuration::NeedsUpdate,
@@ -256,16 +256,16 @@ pub fn configuration(agent: Agent, endpoint: &Endpoint, home: &Path) -> Configur
     }
 }
 
-pub fn install_agent(agent: Agent, endpoint: &Endpoint, home: &Path) -> Result<(PathBuf, Installed), InstallError> {
+pub fn install_agent(server: &str, agent: Agent, endpoint: &Endpoint, home: &Path) -> Result<(PathBuf, Installed), InstallError> {
     let path = agent.config_path(home);
-    let (status, text) = planned_config(agent, endpoint, &path)?;
+    let (status, text) = planned_config(server, agent, endpoint, &path)?;
     if status != Installed::AlreadyInstalled {
         write_atomic(&path, &text).map_err(|e| InstallError::WriteFailed { path: path.clone(), detail: e.to_string() })?;
     }
     Ok((path, status))
 }
 
-fn planned_config(agent: Agent, endpoint: &Endpoint, path: &Path) -> Result<(Installed, String), InstallError> {
+fn planned_config(server: &str, agent: Agent, endpoint: &Endpoint, path: &Path) -> Result<(Installed, String), InstallError> {
     let unreadable = |detail| InstallError::Unreadable { path: path.into(), detail };
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
@@ -273,10 +273,10 @@ fn planned_config(agent: Agent, endpoint: &Endpoint, path: &Path) -> Result<(Ins
         Err(e) => return Err(unreadable(e.to_string())),
     };
     if agent == Agent::Codex {
-        return codex_config(&text, endpoint).map_err(unreadable);
+        return codex_config(server, &text, endpoint).map_err(unreadable);
     }
     if agent == Agent::OpenCode {
-        return opencode_config(&text, endpoint).map_err(unreadable);
+        return opencode_config(server, &text, endpoint).map_err(unreadable);
     }
     let mut root = if text.trim().is_empty() {
         Json::Object(Vec::new())
@@ -288,15 +288,15 @@ fn planned_config(agent: Agent, endpoint: &Endpoint, path: &Path) -> Result<(Ins
     }
     let (key, expected) = agent.json_entry(endpoint);
     let mut servers = root.get(key).cloned().unwrap_or_else(|| Json::Object(Vec::new()));
-    let current = servers.get(SERVER_NAME);
+    let current = servers.get(server);
     let mut entry = current.cloned().unwrap_or_else(|| Json::Object(Vec::new()));
     if !matches!(servers, Json::Object(_)) || !matches!(entry, Json::Object(_)) {
-        return Err(unreadable(format!("expected a server entry at {key}.{SERVER_NAME}")));
+        return Err(unreadable(format!("expected a server entry at {key}.{server}")));
     }
     let was_stdio = match (entry.get("command"), entry.get("args")) {
         (None, None) => false,
         (Some(Json::String(command)), Some(Json::Array(args))) if sheet_command(agent, command, args.iter().map(Json::as_str)) => true,
-        _ => return Err(unreadable(format!("unrecognised command at {key}.{SERVER_NAME}"))),
+        _ => return Err(unreadable(format!("unrecognised command at {key}.{server}"))),
     };
     let status = endpoint.change(current.is_some(), was_stdio, |key| {
         match entry.remove(key) {
@@ -322,14 +322,14 @@ fn planned_config(agent: Agent, endpoint: &Endpoint, path: &Path) -> Result<(Ins
     if current == Some(&entry) {
         return Ok((Installed::AlreadyInstalled, text));
     }
-    servers.set(SERVER_NAME, entry);
+    servers.set(server, entry);
     root.set(key, servers);
     Ok((status, format!("{}\n", root.pretty())))
 }
 
 /// OpenCode V2's native config is JSONC with servers under `mcp.servers`. Its CST writer
 /// changes only the Sheet entry, keeping the person's comments and formatting intact. Older
-/// Sheet versions wrote `mcp.sheet`, so that entry is moved into `mcp.servers` as well.
+/// Sheet versions wrote directly under `mcp`. Only migrate the matching server name.
 fn jsonc_options() -> ParseOptions {
     ParseOptions {
         allow_loose_object_property_names: false,
@@ -344,7 +344,7 @@ fn jsonc_options() -> ParseOptions {
     }
 }
 
-fn opencode_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String), String> {
+fn opencode_config(server: &str, text: &str, endpoint: &Endpoint) -> Result<(Installed, String), String> {
     use serde_json::{Value, json};
     let fresh = text.trim().is_empty();
     let root = CstRootNode::parse(if fresh { "{}" } else { text }, &jsonc_options()).map_err(|e| e.to_string())?;
@@ -357,14 +357,14 @@ fn opencode_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String
         None => root_obj.append("mcp", CstInputValue::Object(Vec::new()))
             .object_value().ok_or_else(|| "expected an object at mcp".to_owned())?,
     };
-    let legacy = mcp.get("sheet");
+    let legacy = mcp.get(server);
     let servers = match mcp.get("servers") {
         Some(prop) => Some(prop.object_value().ok_or_else(|| "expected a server map at mcp.servers".to_owned())?),
         None => None,
     };
-    let target = servers.as_ref().and_then(|servers| servers.get("sheet"));
+    let target = servers.as_ref().and_then(|servers| servers.get(server));
     if target.is_some() && legacy.is_some() {
-        return Err("both mcp.sheet and mcp.servers.sheet exist. Remove the old mcp.sheet entry before connecting Sheet.".into());
+        return Err(format!("both mcp.{server} and mcp.servers.{server} exist. Remove the old mcp.{server} entry before connecting Sheet."));
     }
     let (current, from_legacy) = if target.is_some() {
         (target.as_ref().and_then(|prop| prop.to_serde_value()), false)
@@ -373,7 +373,7 @@ fn opencode_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String
     };
     let mut fields = match current {
         Some(Value::Object(fields)) => fields,
-        Some(_) => return Err("expected a server entry at mcp.servers.sheet".to_owned()),
+        Some(_) => return Err(format!("expected a server entry at mcp.servers.{server}")),
         None => serde_json::Map::new(),
     };
     let was_stdio = match fields.get("command") {
@@ -381,7 +381,7 @@ fn opencode_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String
         Some(Value::Array(command)) if fields.get("type").and_then(Value::as_str) == Some("local")
             && command.split_first().is_some_and(|(exe, args)| exe.as_str().is_some_and(|exe|
                 sheet_command(Agent::OpenCode, exe, args.iter().map(Value::as_str)))) => true,
-        _ => return Err("unrecognised command at mcp.servers.sheet".into()),
+        _ => return Err(format!("unrecognised command at mcp.servers.{server}")),
     };
     let before = fields.clone();
     let status = endpoint.change(target.is_some() || from_legacy, was_stdio, |key| {
@@ -421,11 +421,11 @@ fn opencode_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String
         None => mcp.append("servers", CstInputValue::Object(Vec::new()))
             .object_value().ok_or_else(|| "expected a server map at mcp.servers".to_owned())?,
     };
-    match servers.get("sheet") {
+    match servers.get(server) {
         Some(prop) => {
             // Update only the changed fields of an existing entry. Replacing the whole value
             // would discard comments inside it, including on options this repair keeps intact.
-            let object = prop.object_value().ok_or_else(|| "expected an object at mcp.servers.sheet".to_owned())?;
+            let object = prop.object_value().ok_or_else(|| format!("expected an object at mcp.servers.{server}"))?;
             for key in before.keys().filter(|k| !fields.contains_key(*k)) {
                 if let Some(field) = object.get(key) { field.remove(); }
             }
@@ -437,7 +437,7 @@ fn opencode_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String
                 }
             }
         }
-        None => { servers.append("sheet", cst_input(&Value::Object(fields))); }
+        None => { servers.append(server, cst_input(&Value::Object(fields))); }
     }
     if let Some(prop) = legacy {
         prop.remove();
@@ -473,22 +473,22 @@ fn cst_input(value: &serde_json::Value) -> CstInputValue {
     }
 }
 
-fn codex_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String), String> {
+fn codex_config(server: &str, text: &str, endpoint: &Endpoint) -> Result<(Installed, String), String> {
     use toml_edit::{Array, DocumentMut, Item, Table, Value};
     let mut doc = text.parse::<DocumentMut>().map_err(|e| e.message().to_owned())?;
     let mut parent = Table::new();
     parent.set_implicit(true);
     let servers = doc.entry("mcp_servers").or_insert(Item::Table(parent)).as_table_like_mut()
         .ok_or("mcp_servers must be a table")?;
-    let existing = servers.contains_key(SERVER_NAME);
-    let sheet = servers.entry(SERVER_NAME).or_insert(Item::Table(Table::new())).as_table_like_mut()
-        .ok_or("mcp_servers.sheet must be a table")?;
+    let existing = servers.contains_key(server);
+    let sheet = servers.entry(server).or_insert(Item::Table(Table::new())).as_table_like_mut()
+        .ok_or_else(|| format!("mcp_servers.{server} must be a table"))?;
     let was_stdio = match (sheet.get("command"), sheet.get("args")) {
         (None, None) => false,
         (Some(command), Some(args)) if command.as_str().zip(args.as_array()).is_some_and(|(exe, args)| {
             sheet_command(Agent::Codex, exe, args.iter().map(Value::as_str))
         }) => true,
-        _ => return Err("unrecognised command at mcp_servers.sheet".into()),
+        _ => return Err(format!("unrecognised command at mcp_servers.{server}")),
     };
     let status = endpoint.change(existing, was_stdio, |key| {
         sheet.remove(key).is_none_or(|v| v.as_table_like().is_some_and(|t| t.is_empty())
@@ -513,7 +513,7 @@ fn codex_config(text: &str, endpoint: &Endpoint) -> Result<(Installed, String), 
     for (key, value) in expected {
         match sheet.get_mut(key) {
             Some(item) => {
-                let old = item.as_value_mut().ok_or_else(|| format!("invalid mcp_servers.sheet.{key}"))?;
+                let old = item.as_value_mut().ok_or_else(|| format!("invalid mcp_servers.{server}.{key}"))?;
                 if match &value {
                     Value::String(s) => old.as_str() == Some(s.value()),
                     Value::Boolean(b) => old.as_bool() == Some(*b.value()),

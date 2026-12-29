@@ -12,6 +12,11 @@ the project is not a canvas edit. For critique or export alone, don't edit.
 
 ## Start in the right place
 
+Use `sheet-dev` for Sheet Dev or a `sheet-dev://` link and `sheet` for the
+installed app or a `sheet://` link. Keep all calls on the intended connection.
+If it is unavailable, stop and help reconnect it. If both are connected and
+the target library is unclear, ask which to use before editing.
+
 Use the live Sheet MCP schemas (clients may prefix tool names). This guide
 names operations: route them via the [tool mapping](references/mcp-tools.md#tool-mapping).
 For groups, put `op` and the operation fields in one flat object, never in

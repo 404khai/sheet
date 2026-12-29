@@ -197,7 +197,10 @@ fn unknown_http_sessions_require_reinitialization_before_any_tool_runs() {
     let db = sheet_db::Db::open(&path).expect("open");
     let addr = crate::spawn("127.0.0.1:0", path, Default::default()).expect("server");
     let init = json!({"id":1, "method":"initialize", "params":{"clientInfo":{"name":"codex"}}});
-    let first = post(addr, None, &init).0;
+    let (first, reply) = post(addr, None, &init);
+    assert_eq!(reply["result"]["serverInfo"]["name"], crate::MCP_SERVER_NAME);
+    assert_eq!(reply["result"]["serverInfo"]["title"], crate::APP_NAME);
+    assert!(reply["result"]["instructions"].as_str().is_some_and(|s| s.contains(crate::DESIGN_URL_PREFIX)));
     assert!(!first.is_empty());
     let read = mcp_request(2, "context", json!({"op":"listDesigns"}));
     let write = mcp_request(3, "design", json!({"op":"createDesign","name":"Session test"}));
@@ -2024,7 +2027,8 @@ fn stdio_keeps_one_session_and_answers_line_by_line() {
     assert!(served.is_ok());
     let replies: Vec<Value> = String::from_utf8_lossy(&out).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     assert_eq!(replies.len(), 3, "the notification gets no reply");
-    assert_eq!(replies[0].pointer("/result/serverInfo/name"), Some(&json!("sheet")));
+    let expected = if cfg!(debug_assertions) { "sheet-dev" } else { "sheet" };
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], expected);
     assert_eq!(replies[1].pointer("/result/isError"), Some(&json!(false)), "{}", replies[1]);
     let you: Value = serde_json::from_str(replies[2].pointer("/result/content/0/text").and_then(Value::as_str).unwrap_or("{}")).unwrap_or(Value::Null);
     assert_eq!(you["you"], json!("Claude"), "the session from initialize names the agent: {you}");

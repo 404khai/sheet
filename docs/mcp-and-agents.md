@@ -42,6 +42,10 @@ When started as Sheet quits, the server writes its messages to `background.log` 
 2. Click **Set up** beside an agent. To switch an existing Sheet entry, click **Use stdio** or **Use HTTP**. On the welcome screen, click the agent's name. You can mix transports across agents. VS Code and GitHub Copilot share one entry.
 3. Restart the agent or refresh its MCP tools. **Check configuration** checks the stdio launcher and rereads the files without starting a server. For HTTP, **Check connection** rereads the files and pings the endpoint.
 
+**Using Sheet Dev alongside Sheet** — Set up the agent in each app. Sheet Dev registers `sheet-dev` and the installed app registers `sheet`. Each app checks and repairs only its own entry, for both HTTP and stdio. When both are available, ask your agent to use `sheet-dev` for the development library.
+
+If an earlier version of Sheet Dev set up your agent, click **Set up** in Sheet Dev to add `sheet-dev`. If `sheet` still points to the development library, click **Repair** in the installed app. Restart the agent to load both connections.
+
 To work on demand without a login item, configure your agents for **Stdio** and turn off **Stay connected when Sheet is closed** (`backgroundAgents: false`). This also stops background access for [browsers and HTTP agents](#when-sheet-is-closed).
 
 ![Stdio selected in Settings → Agents, with Use stdio beside the two existing HTTP connections](./images/agents-stdio.png)
@@ -54,7 +58,9 @@ Stdio setup always passes the active library’s absolute path, including for th
 
 ### Configuration files
 
-Sheet updates each file atomically and preserves its permissions. It refuses to overwrite unreadable files, symlinks, and custom commands. In the table, `command` means the executable path and `args` contains `["--stdio", "--database=<absolute file path>"]` unless noted.
+Sheet updates each file atomically and preserves its permissions. It refuses to overwrite unreadable files, symlinks, and custom commands. The table shows the installed app’s entries. Sheet Dev uses the same keys with the server name `sheet-dev`. For example, Codex can have both `[mcp_servers.sheet]` and `[mcp_servers.sheet-dev]`.
+
+In the table, `command` means the executable path and `args` contains `["--stdio", "--database=<absolute file path>"]` unless noted.
 
 | Agent | User-level config file | Entry | HTTP | Stdio |
 | --- | --- | --- | --- | --- |

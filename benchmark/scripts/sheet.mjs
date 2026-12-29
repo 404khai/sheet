@@ -27,7 +27,7 @@ export function callSheet(dir, name, args = {}, execute = execFileSync) {
   const [init, response] = output.trim().split('\n').map((line) => JSON.parse(line));
   const result = response?.result;
   const block = result?.content?.[0];
-  if (init?.id !== 1 || init.result?.serverInfo?.name !== 'sheet' || response?.id !== 2 ||
+  if (init?.id !== 1 || !['sheet', 'sheet-dev'].includes(init.result?.serverInfo?.name) || response?.id !== 2 ||
       result?.isError !== false || block?.type !== 'text')
     throw Error('Sheet could not complete ' + (args.op ?? name) + '. Check the local sheet-mcp build.');
   return JSON.parse(block.text);

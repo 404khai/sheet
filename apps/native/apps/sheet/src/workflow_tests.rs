@@ -1145,6 +1145,7 @@ fn pasted_tsx_is_one_undoable_component_with_editable_typed_props() {
         ed.transact(db, Transaction::new("Link usage", ops));
         for scope in ["instance", "component", "variant"] {
             let prompt = ed.component_request(&inst.id, scope).unwrap();
+            assert!(prompt.contains(&format!("“{}”", sheet_server::MCP_SERVER_NAME)));
             assert!(prompt.contains(&ed.design.id) && prompt.contains(&inst.id));
             assert!(prompt.contains(&format!("scope \"{scope}\"")) && prompt.contains("previewComponentSync") && prompt.contains("approval"));
         }

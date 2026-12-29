@@ -85,7 +85,7 @@ test('setup and inspection address only a fresh catalog and its original design'
     const [expected, data] = calls[name];
     assert.deepEqual(params, expected);
     return [
-      { id: 1, result: { serverInfo: { name: 'sheet' } } },
+      { id: 1, result: { serverInfo: { name: 'sheet-dev' } } },
       { id: 2, result: { isError: false, content: [{ type: 'text', text: JSON.stringify(data) }] } },
     ].map((r) => JSON.stringify(r)).join('\n');
   };

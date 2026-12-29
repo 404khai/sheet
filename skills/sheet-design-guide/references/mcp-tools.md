@@ -8,10 +8,12 @@
    per call. Don't send an MCP envelope through an already-wrapped tool.
 2. If the server isn't connected, open Sheet on the same machine. Use
    **Settings → Agents** to connect the client or copy the live MCP address.
-   Default: Streamable HTTP `http://127.0.0.1:4100/mcp`. Refresh the client's
-   tools after setup. `GET /ready` on that origin checks the service, not
-   access to a specific design. A remote runner's `127.0.0.1` is not the
-   designer's computer. Don't expose the local server publicly.
+   The default HTTP endpoints are `http://127.0.0.1:4100/mcp` for `sheet`
+   and `http://127.0.0.1:4101/mcp` for `sheet-dev`. They serve separate
+   libraries. Refresh the client's tools after setup. `GET /ready` checks
+   whether the server is running. Verify access to the design separately.
+   A remote runner's `127.0.0.1` points to the runner itself. Don't expose
+   the local server publicly.
 3. A stdio client can launch an installed `sheet-mcp --stdio`. A source
    checkout can use `cargo run -p sheet-server --bin sheet-mcp -- --stdio`
    from `apps/native`. Use the intended database and a single session.
