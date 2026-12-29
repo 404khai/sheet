@@ -48,7 +48,7 @@ impl Scope {
 #[derive(Default)]
 pub struct Notes {
     pub svg: bool,
-    code: bool,
+    code_error: Option<Message>,
     pub lines: Vec<String>,
     pub images_missing: bool,
     pub images_pending: bool,
@@ -424,14 +424,21 @@ impl App {
     }
 
     pub fn copy_tsx(&mut self, tx: &mut Tx) {
-        let Some(ed) = self.editor().filter(|ed| ed.panel_format() == ExportFormat::Expo) else { return };
-        let scope = ed.export_scope(Source::Panel);
-        if !ed.expo_available(&scope) { return; }
-        let request = scope.request(ExportFormat::ExpoTsx, 1., false, false);
-        self.prepare_one(Kind::Copy, tx, ("App.tsx".into(), request), |_, bytes, mut notes| {
-            let text = String::from_utf8(bytes).map_err(|_| notice!("Could not copy the React Native code."))?;
-            notes.code = true;
-            Ok(Output::Clipboard { content: rune::ClipboardContent::new(text), success: Some(notice!("Copied React Native code.")), notes })
+        let (Some(ed), Ok(db)) = (self.editor(), &self.db) else { return };
+        if !ed.can_export_selection() { return; }
+        let (format, success, failure) = match ed.panel_format() {
+            ExportFormat::Expo => (ExportFormat::ExpoTsx, notice!("Copied React Native code."), notice!("Could not copy the React Native code.")),
+            ExportFormat::Tsx => (ExportFormat::Tsx, notice!("Copied React code."), notice!("Could not copy the React code.")),
+            _ => return,
+        };
+        let file = match ed.export_request_for(db, format, Source::Panel) {
+            Ok(file) => file,
+            Err(error) => return self.show_error(error),
+        };
+        self.prepare_one(Kind::Copy, tx, file, move |_, bytes, mut notes| {
+            let text = String::from_utf8(bytes).map_err(|_| failure.clone())?;
+            notes.code_error = Some(failure);
+            Ok(Output::Clipboard { content: rune::ClipboardContent::new(text), success: Some(success), notes })
         });
     }
 }
@@ -441,7 +448,7 @@ fn copied(app: &mut App, generation: u64, ok: bool, success: Option<Message>, no
     ed.exports.copy = None;
     let message = if ok { success } else if notes.svg {
         Some(notice!("Could not copy as SVG."))
-    } else if notes.code { Some(notice!("Could not copy the React Native code.")) }
+    } else if let Some(message) = &notes.code_error { Some(message.clone()) }
     else { Some(notice!("Could not copy the image. Check clipboard access.")) };
     ed.export_notice(message, notes);
 }

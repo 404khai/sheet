@@ -255,6 +255,14 @@ pub enum Override {
 }
 
 impl Override {
+    /// Inline style edits, including those kept alongside attribute overrides.
+    pub fn styles(&self) -> Option<&BTreeMap<String, Option<String>>> {
+        match self {
+            Self::Attributes { properties, .. } | Self::CustomProperties { properties } => Some(properties),
+            Self::Text { .. } => None,
+        }
+    }
+
     pub(crate) fn same_kind(&self, other: &Override) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }

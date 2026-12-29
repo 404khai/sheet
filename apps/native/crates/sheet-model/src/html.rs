@@ -25,7 +25,11 @@ pub const IMPORT_STYLESHEET: &str = "Imported CSS";
 /// node stores it.
 const NODE_ATTRIBUTE: &str = "data-sheet-node";
 /// How the attribute that marks a local import's roots starts; its rules match under it.
-pub(crate) const SCOPE_MARKER: &str = "data-scope_";
+pub const SCOPE_MARKER: &str = "data-scope_";
+
+pub fn new_scope_marker() -> String {
+    new_id(SCOPE_MARKER.trim_end_matches('_'))
+}
 const GAP: f64 = 80.0;
 
 /// Where imported markup goes.
@@ -1428,7 +1432,7 @@ impl Document {
             if roots.is_empty() || nodes.iter().any(|node| matches!(node, Node::Text(_)) && roots.contains(&node.id().to_owned())) {
                 return Err("Local CSS needs element roots. Wrap the markup in an element or explicitly choose global CSS.".into());
             }
-            let marker = new_id(SCOPE_MARKER.trim_end_matches('_'));
+            let marker = new_scope_marker();
             for (selector, _, conditions) in &mut rules {
                 if conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. })) {
                     return Err("Keyframes are document-wide. Remove them or explicitly choose global CSS.".into());

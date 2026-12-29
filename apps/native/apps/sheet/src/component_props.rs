@@ -11,6 +11,8 @@ use sheet_model::{Component, Instance, Node, NodeId, Operation, Override, PropDe
 
 use crate::editor::Editor;
 
+pub(crate) mod responsive;
+
 /// A field open in the instance inspector.
 pub enum PropEdit {
     /// The value of a text or attribute prop of one instance.

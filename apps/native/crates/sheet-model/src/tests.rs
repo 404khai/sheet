@@ -1,6 +1,36 @@
 use super::*;
 use crate::ops::NodePatch;
 
+#[test]
+fn responsive_component_clipboards_keep_css_and_import_it_as_rules() {
+    let doc = Document::empty("d", "Components", 0.);
+    let source = r#"function Banner({title = "Now"}) { return <article style={{width:350, containerType:"inline-size"}}><b className="title">{title}</b></article>; }"#;
+    let css = "@container (max-width: 260px){.title{display:none !important}}";
+    let plan = doc.import_component(&jsx::Import { symbol: "Banner".into(), code: source.into(), css: Some(css.into()), ..Default::default() }).expect("import");
+    let id = plan.component_id;
+    let doc = doc.apply(&Transaction::new("Banner", plan.operations)).expect("component").document;
+    assert!(doc.responsive_component(&id));
+    let css = doc.component_css(&id);
+    let html = doc.clipboard_html(&doc.components[&id].template_root_ids);
+    assert!(html.starts_with(&format!("<style>{css}</style><article")), "{html}");
+    for code in [doc.component_jsx(&id, code::Lang::Tsx).unwrap(), doc.component_jsx(&id, code::Lang::Jsx).unwrap(), doc.component_effect_ui(&id).unwrap()] {
+        assert!(code.contains("@container (max-width: 260px)"), "{code}");
+        let next = Document::empty("other", "Other", 0.);
+        let plan = next.import_component(&jsx::Import { symbol: "Banner".into(), code: code.clone(), ..Default::default() })
+            .unwrap_or_else(|e| panic!("{e}\n{code}"));
+        let next = next.apply(&Transaction::new("Paste", plan.operations)).expect("paste").document;
+        assert_eq!(next.component_css(&plan.component_id), css, "{code}");
+        assert_eq!(next.nodes.len(), doc.nodes.len(), "no style or fragment layers");
+        assert_eq!(next.element(&next.components[&plan.component_id].template_root_ids[0]).expect("root").tag, "article");
+    }
+    for code in [
+        r#"function Unsafe({css = ""}) { return <><style data-component-css="">{css}</style><article/></> }"#,
+        r#"function Unsafe() { return <div><style data-component-css="">{"p{color:red}"}</style></div> }"#,
+    ] {
+        assert!(doc.import_component(&jsx::Import { symbol: "Unsafe".into(), code: code.into(), ..Default::default() }).is_err());
+    }
+}
+
 thread_local! {
     static IDS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }

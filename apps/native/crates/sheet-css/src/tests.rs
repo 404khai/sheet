@@ -6,6 +6,26 @@ use crate::length::Length;
 use crate::style::{ComputedStyle, Display, FlexDirection};
 
 #[test]
+fn a_nested_layout_can_explicitly_inherit_its_parents_spacing_and_alignment() {
+    let doc = Document::empty("d", "Layout", 0.);
+    let plan = doc.import_html("<div style='display:flex;gap:8px 12px;align-items:center;justify-content:space-between'>\
+        <div style='display:flex;row-gap:inherit;column-gap:inherit;align-items:inherit;justify-content:inherit'></div>\
+        <div style='display:flex'></div></div>", sheet_model::html::Target::Append { parent: None }).unwrap();
+    let doc = doc.apply(&sheet_model::Transaction::new("Layout", plan.operations)).unwrap().document;
+    let tree = StyledTree::build(&doc, &doc.roots, Env { viewport: (800., 600.) });
+    let index = doc.index();
+    let kids = index.children(&doc.roots[0]);
+    let style = |id: &str| &tree.nodes[tree.by_id[id]].style;
+    let child = style(&kids[0]);
+    assert_eq!(child.row_gap.fixed(), Some(8.));
+    assert_eq!(child.column_gap.fixed(), Some(12.));
+    assert_eq!(child.align_items, Some(crate::style::Align::Center));
+    assert_eq!(child.justify_content, Some(crate::style::Align::SpaceBetween));
+    assert_eq!(style(&kids[1]).column_gap.fixed(), Some(0.));
+    assert_ne!(style(&kids[1]).align_items, child.align_items);
+}
+
+#[test]
 fn motion_candidates_include_repeated_inline_styles_and_input_only_rules() {
     use crate::cascade::MotionHint;
     let doc = Document::empty("d", "Motion", 0.);

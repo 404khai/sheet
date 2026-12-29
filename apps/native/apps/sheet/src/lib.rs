@@ -1421,7 +1421,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if e.canvas_text.take().is_some() { return true; }
         e.name_edit = None;
-        if e.component_edit.take().is_some() || e.prop_edit.take().is_some() || e.page_edit.take().is_some()
+        if e.size_rule_edit.take().is_some() || e.component_edit.take().is_some() || e.prop_edit.take().is_some() || e.page_edit.take().is_some()
             || e.var_edit.take().is_some() || e.var_search.take().is_some() {
             return true;
         }

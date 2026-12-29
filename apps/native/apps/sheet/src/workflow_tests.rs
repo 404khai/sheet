@@ -3041,6 +3041,47 @@ fn copied_svg(board: &rune::clipboard::MemoryClipboard) -> String {
 }
 
 #[test]
+fn react_export_previews_copies_and_saves_the_resized_instance() {
+    use crate::editor::{ExportFormat, RightTab};
+    let mut app = editor_with_card();
+    app.with_editor(|ed, db| {
+        ed.begin_resize([1, 1]);
+        ed.preview_resize_with([74., 40.], false, true);
+        ed.end_resize(db, false);
+        ed.export_selection = true;
+        ed.set_right(db, RightTab::Export);
+    });
+    let (mut rt, board) = export_runtime(app);
+    rt.click("export/group/code");
+    rt.frame(0.016);
+    rt.click("export/format/tsx");
+    rt.frame(0.016);
+    rt.settle_all();
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.panel_format(), ExportFormat::Tsx);
+    let width = ed.style("width").expect("resized width").to_owned();
+    let height = ed.style("height").expect("resized height").to_owned();
+    rt.click("export/code-preview");
+    settle_export(&mut rt, |rt| rt.find("export/code-preview-box").is_some());
+    let preview = &rt.state.editor().expect("editor").export_code_preview.as_ref().expect("TSX").text;
+    for needle in ["function Card(", "<Card ", &width, &height] {
+        assert!(preview.contains(needle), "{needle} missing in {preview}");
+    }
+    rt.click("export/copy");
+    settle_export(&mut rt, |_| board.revision() > 0);
+    let text = board.content().expect("clipboard").text().to_owned();
+    assert!(!text.contains("100dvh"));
+    rt.click("export/save");
+    settle_export(&mut rt, |rt| rt.file_dialog().is_some());
+    assert_eq!(rt.file_dialog().expect("dialog").1.file_name.as_deref(), Some("card.tsx"));
+    let dir = tempfile::tempdir().expect("export folder");
+    let path = dir.path().join("card.tsx");
+    rt.resolve_file_dialog(Some(path.clone())).expect("save");
+    rt.frame(0.016);
+    assert_eq!(std::fs::read_to_string(path).expect("TSX"), text);
+}
+
+#[test]
 fn copy_svg_waits_for_the_clipboard_and_reports_rejection() {
     let (mut rt, board) = export_runtime(svg_editor());
     rt.update(|app, tx| app.layer_action("copy-svg", tx));

@@ -65,11 +65,11 @@ pub enum Gesture {
     Inert,
     /// Resizing from a handle. `handle` is -1, 0 or 1 per axis (left/none/right, top/none/bottom);
     /// `start` is the box in page points at the press, `origin` its authored left/top when it
-    /// is free-positioned, `base` the document the preview is drawn from, and `content_box`
-    /// whether its width and height exclude padding and borders at the press. `snap` holds the
+    /// is free-positioned, `base` the document the preview is drawn from, and `insets`
+    /// the padding and borders excluded from its CSS dimensions. `snap` holds the
     /// sibling guides the dragged edges can catch. `last` is the raw pointer delta for modifier
     /// changes, absent until the first drag move.
-    Resizing { id: NodeId, handle: [i8; 2], start: [f32; 4], origin: Option<(f32, f32)>, content_box: bool, base: Arc<Document>, styles: BTreeMap<String, Option<String>>, snap: crate::snapping::Snapping, last: Option<[f32; 2]> },
+    Resizing { id: NodeId, handle: [i8; 2], start: [f32; 4], origin: Option<(f32, f32)>, insets: [f32; 2], base: Arc<Document>, styles: BTreeMap<String, Option<String>>, snap: crate::snapping::Snapping, last: Option<[f32; 2]> },
     /// Drawing a rectangle from `start` to `now`, both in page points.
     Drawing { start: [f32; 2], now: [f32; 2] },
     /// A press on the page or a frame background. Keep the selection intact until release.
@@ -142,6 +142,20 @@ pub fn resize_styles(handle: [i8; 2], start: [f32; 4], origin: Option<(f32, f32)
         }
     }
     out
+}
+
+/// Handles and constraints work in border boxes. Keep a content-box layer's
+/// sizing model so dragging a side cannot also shrink the untouched axis.
+fn resize_content_sizes(styles: &mut BTreeMap<String, Option<String>>, insets: [f32; 2]) {
+    for (key, extra) in ["width", "height"].into_iter().zip(insets) {
+        if extra <= 0. { continue; }
+        let Some(Some(size)) = styles.get_mut(key) else { continue };
+        if let Some(value) = px(Some(size)) {
+            *size = fmt_px((value - extra).max(0.));
+        } else if size.ends_with('%') {
+            *size = format!("calc({size} - {})", fmt_px(extra));
+        }
+    }
 }
 
 /// One property row in the inspector being edited.
@@ -385,10 +399,15 @@ pub struct Editor {
     pub component_edit: Option<(String, TextEdit)>,
     /// A prop value or a new variant being typed in the instance inspector.
     pub prop_edit: Option<crate::component_props::PropEdit>,
+    pub size_rule_edit: Option<crate::component_props::responsive::Edit>,
+    pub size_rules_open: bool,
     pub reset_preview: Option<crate::component_props::ResetPreview>,
     /// The image the delete confirmation is about.
     pub asset_deletion: Option<AssetDeletion>,
     pub editing_shared_props: bool,
+    /// The instance through which the inspector is editing template styles.
+    /// A new selection always starts with local edits.
+    pub shared_style_instance: Option<String>,
     pub component_drag: Option<(String, [f32; 2])>,
     /// A library component being dragged from the panel: its name and the page point under it.
     pub kit_drag: Option<(String, [f32; 2])>,
@@ -945,9 +964,12 @@ impl Editor {
             frame_picker: None,
             component_edit: None,
             prop_edit: None,
+            size_rule_edit: None,
+            size_rules_open: false,
             reset_preview: None,
             asset_deletion: None,
             editing_shared_props: false,
+            shared_style_instance: None,
             component_drag: None,
             kit_drag: None,
             kit_placed: None,
@@ -2578,7 +2600,10 @@ impl Editor {
         self.additional_selection.clear();
         if self.selected != id {
             self.reset_preview = None;
+            self.size_rule_edit = None;
+            self.size_rules_open = false;
             self.editing_shared_props = false;
+            self.shared_style_instance = None;
             // Deselecting hides the right panel: it goes back to Design, which shows only with
             // a selection. Comment mode keeps its tab, as a click there is for a comment.
             if id.is_none() && self.tool != Tool::Comment {
@@ -2772,12 +2797,12 @@ impl Editor {
     /// As `set_styles`, returning whether a local transaction was committed.
     pub(crate) fn commit_styles(&mut self, db: &Db, styles: BTreeMap<String, Option<String>>, label: &str) -> bool {
         let Some(id) = self.style_target() else { return false };
-        match self.local_style_operation(&self.doc, &id, styles) {
-            Ok(Some(op)) => match self.commit(db, &Transaction::new(label, vec![op])) {
+        match self.inspector_style_operations(&self.doc, &id, styles) {
+            Ok(ops) if !ops.is_empty() => match self.commit(db, &Transaction::new(label, ops)) {
                 Some(inverse) => { self.record_undo(inverse); true }
                 None => false,
             },
-            Ok(None) => false,
+            Ok(_) => false,
             Err(message) => { self.status = Some(message); false }
         }
     }
@@ -2805,8 +2830,8 @@ impl Editor {
             }
             _ => return,
         };
-        let operations = match self.local_style_operation(&base, &id, styles) {
-            Ok(op) => op.into_iter().collect(),
+        let operations = match self.inspector_style_operations(&base, &id, styles) {
+            Ok(ops) => ops,
             Err(message) => { self.status = Some(message); return; }
         };
         self.preview_operations(id, base, operations);
@@ -3345,6 +3370,13 @@ impl Editor {
                 true
             }
         });
+        // The first instance must have the same declaration order as a fresh
+        // render. Otherwise even undoing a template attribute edit moves its
+        // placement declarations from the beginning of the style to the end.
+        if let Some(Node::Element(live)) = original.nodes.first_mut() {
+            live.styles.clone_from(&root.styles);
+            live.styles.extend(properties.iter().filter_map(|(k, v)| Some((k.into(), v.clone()?))));
+        }
         let mut template = Vec::new();
         let mut nested = Layers { instances: copy.instances, ..Default::default() };
         let mut interiors = HashSet::new();
@@ -3428,7 +3460,7 @@ impl Editor {
     pub fn component_code(&self, component: &str) -> Option<String> {
         let c = self.doc.components.get(component)?;
         let root = c.template_root_ids.first()?;
-        Some(self.doc.portable_node_html(root))
+        Some(self.doc.clipboard_html(std::slice::from_ref(root)))
     }
 
     /// Turns the instance the selection belongs to into ordinary layers that look exactly as
@@ -3996,7 +4028,12 @@ impl Editor {
         }
         let start = self.layout.boxes[i].rect;
         let origin = self.movable(&id);
-        let content_box = self.styled.by_id.get(&id).is_some_and(|&s| !self.styled.nodes[s].style.box_sizing_border);
+        let layer = &self.layout.boxes[i];
+        let insets = if self.styled.nodes[layer.styled].style.box_sizing_border {
+            [0., 0.]
+        } else {
+            [layer.rect[2] - layer.content_size.0, layer.rect[3] - layer.content_size.1]
+        };
         let snap = if origin.is_some() { self.resize_snapping(&id, start) } else { crate::snapping::Snapping::default() };
         self.agent_motion.clear();
         self.live_base = self.open_page_resize_base(&id);
@@ -4005,7 +4042,7 @@ impl Editor {
             self.layout = layout.clone();
         }
         self.gesture = Gesture::Resizing {
-            id, handle, start, origin, content_box, base: self.doc.clone(),
+            id, handle, start, origin, insets, base: self.doc.clone(),
             styles: BTreeMap::new(), snap, last: None,
         };
     }
@@ -4074,19 +4111,17 @@ impl Editor {
     }
 
     fn preview_resize_styles(&mut self, delta: [f32; 2], keep_ratio: bool) -> bool {
-        let Gesture::Resizing { id, handle, start, origin, content_box, base, styles, .. } = &mut self.gesture else { return false };
-        let mut next = resize_styles(*handle, *start, *origin, delta, keep_ratio);
-        // The handles drag the border box; a content-box size would jump by the padding.
-        if *content_box && !next.is_empty() {
-            next.insert("box-sizing".into(), Some("border-box".to_owned()));
-        }
+        let Gesture::Resizing { id, handle, start, origin, insets, base, styles, .. } = &mut self.gesture else { return false };
+        let next = resize_styles(*handle, *start, *origin, delta, keep_ratio);
         if *styles == next {
             return false;
         }
         let id = id.clone();
         // An instance's nodes take styles as overrides; a plain patch would be refused and the
         // box would only move on release.
-        let Some(op) = style_operation(base, &id, next.clone()) else { return false };
+        let mut css = next.clone();
+        resize_content_sizes(&mut css, *insets);
+        let Some(op) = style_operation(base, &id, css) else { return false };
         let tx = Transaction::new("Resize", vec![op]);
         let preview = std::mem::replace(&mut self.doc, base.clone());
         let Ok(result) = Arc::unwrap_or_clone(preview).apply_owned(&tx) else { return false };
@@ -4101,7 +4136,10 @@ impl Editor {
     /// commits and lays the page out in full, so what is saved is exact.
     fn lay_out_live(&mut self, id: &str) {
         let base = self.live_base.get_or_insert_with(|| (self.styled.clone(), self.layout.clone())).clone();
-        let root = self.top_root(&base.1, id);
+        // A shared colour or radius scrub can repaint copies across several
+        // frames. Splicing only the selected frame would leave the rest stale.
+        let shared = self.shared_style_instance.is_some() && matches!(self.gesture, Gesture::Styling { .. });
+        let root = self.top_root(&base.1, id).filter(|_| !shared);
         let spliced = root.as_deref().is_some_and(|r| {
             // If we already spliced this root on the previous drag move, mutate our uniquely-owned
             // preview trees in place instead of cloning 10k-element Vec<Arc>s from base.
@@ -4153,7 +4191,7 @@ impl Editor {
 
     /// Saves the resize as one transaction (one undo step) from the press-time document.
     pub fn end_resize(&mut self, db: &Db, cancelled: bool) {
-        let Gesture::Resizing { id, base, styles, .. } = std::mem::replace(&mut self.gesture, Gesture::Idle) else { return };
+        let Gesture::Resizing { id, base, styles, insets, .. } = std::mem::replace(&mut self.gesture, Gesture::Idle) else { return };
         self.doc = base;
         if cancelled || styles.is_empty() {
             self.relayout();
@@ -4161,6 +4199,7 @@ impl Editor {
         }
         let mut styles = styles;
         self.keep_constraints(&id, &mut styles);
+        resize_content_sizes(&mut styles, insets);
         self.patch_styles(db, &id, styles, "Resize");
     }
 
@@ -4197,7 +4236,7 @@ impl Editor {
         }
         let mut styles = BTreeMap::new();
         styles.insert(name.to_owned(), if value.is_empty() { None } else { Some(value) });
-        self.patch_styles(db, &id, styles, "Edit style");
+        self.patch_inspector_css(db, &id, styles, "Edit style");
     }
 
     pub fn edit_status_bar(&mut self, db: &Db, key: &str, value: &str) {
@@ -4422,7 +4461,7 @@ impl Editor {
         self.new_prop = TextEdit::new("");
         let mut styles = BTreeMap::new();
         styles.insert(k, Some(v));
-        self.patch_styles(db, &id, styles, "Add style");
+        self.patch_inspector_css(db, &id, styles, "Add style");
     }
 
     pub fn copy_roots(&self) -> Vec<NodeId> {

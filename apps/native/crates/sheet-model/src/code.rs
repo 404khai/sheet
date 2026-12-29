@@ -571,7 +571,14 @@ impl<'d> Writer<'d> {
         }
         let mut body = String::new();
         if let Some(root) = c.template_root_ids.first().cloned() {
-            self.template(&c, &root, 2, &mut body);
+            if self.standalone && self.doc.responsive_component(id) {
+                let css = js_string(&self.doc.component_css(id));
+                body.push_str(&format!("    <>\n      <style data-component-css=\"\">{{{css}}}</style>\n      {{(\n"));
+                self.template(&c, &root, 4, &mut body);
+                body.push_str("      )}\n    </>\n");
+            } else {
+                self.template(&c, &root, 2, &mut body);
+            }
         }
         if self.patched.iter().any(|id| self.doc.template_owner(id).as_deref() == Some(&c.id)) {
             fields.push("  $parts?: Record<string, { text?: string; attrs?: Record<string, string | undefined>; style?: CSSProperties; child?: ReactNode }>;".into());

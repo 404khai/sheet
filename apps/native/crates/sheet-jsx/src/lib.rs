@@ -31,6 +31,8 @@ pub use unparsed::{function_range, locals, parameters, parse, single_component_n
 pub struct Definition {
     pub props: Vec<Prop>,
     pub body: Vec<Child>,
+    /// Literal CSS carried by a standalone Sheet export, never a renderable layer.
+    pub css: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
