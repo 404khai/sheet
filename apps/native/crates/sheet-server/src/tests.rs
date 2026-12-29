@@ -191,6 +191,43 @@ fn abandoned_helpers_release_their_labels_without_expiring_active_clients() {
 }
 
 #[test]
+fn design_links_parse_and_format_pages_nodes_and_frames() {
+    let prefix = crate::DESIGN_URL_PREFIX;
+    let plain = crate::DesignLink::parse(&format!("{prefix}d_1")).expect("plain");
+    assert_eq!(plain, crate::DesignLink { design_id: "d_1".into(), page: None, node: None });
+    assert_eq!(plain.to_url(), format!("{prefix}d_1"));
+
+    let page_one = crate::DesignLink::parse(&format!("{prefix}d_1?page=1")).expect("page 1");
+    assert_eq!(page_one.page, Some(None));
+    assert_eq!(page_one.to_url(), format!("{prefix}d_1?page=1"));
+    assert_eq!(crate::DesignLink::parse(&format!("{prefix}d_1?page=default")).expect("default").page, Some(None));
+
+    let page_two = crate::DesignLink::parse(&format!("{prefix}d_1?page=p_2")).expect("page 2");
+    assert_eq!(page_two.page, Some(Some("p_2".into())));
+    assert_eq!(page_two.to_url(), format!("{prefix}d_1?page=p_2"));
+
+    let frame = crate::DesignLink::parse(&format!("{prefix}d_1?frame=f_9")).expect("frame");
+    assert_eq!(frame.node.as_deref(), Some("f_9"));
+    assert_eq!(frame.to_url(), format!("{prefix}d_1?node=f_9"));
+
+    let combined = crate::DesignLink::parse(&format!("{prefix}d_1?page=p_2&node=n_3&frame=f_9&extra=1#frag")).expect("combined");
+    assert_eq!(combined, crate::DesignLink { design_id: "d_1".into(), page: Some(Some("p_2".into())), node: Some("n_3".into()) });
+    assert_eq!(combined.to_url(), format!("{prefix}d_1?page=p_2&node=n_3"));
+
+    for bad in [
+        format!("https://example.com/design/d_1"),
+        format!("{prefix}"),
+        format!("{prefix}../../etc"),
+        format!("{prefix}d_1?page=../x"),
+        format!("{prefix}d_1?node="),
+        format!("{prefix}d_1?frame=bad!id"),
+        format!("{prefix}d_1?broken"),
+    ] {
+        assert_eq!(crate::DesignLink::parse(&bad), None, "{bad}");
+    }
+}
+
+#[test]
 fn unknown_http_sessions_require_reinitialization_before_any_tool_runs() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("sheet.db");

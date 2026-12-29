@@ -82,6 +82,82 @@ pub const MCP_SERVER_NAME: &str = if cfg!(debug_assertions) { "sheet-dev" } else
 pub const DEFAULT_ADDR: &str = if cfg!(debug_assertions) { "127.0.0.1:4101" } else { "127.0.0.1:4100" };
 pub const DESIGN_URL_PREFIX: &str = if cfg!(debug_assertions) { "sheet-dev://design/" } else { "sheet://design/" };
 
+/// A parsed `sheet://design/<id>` (or `sheet-dev://design/<id>`) deep link.
+/// Optional query parameters: `page=<pageId>` (`1` or `default` for Page 1),
+/// `node=<nodeId>`, and `frame=<frameId>` (alias for `node`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesignLink {
+    pub design_id: String,
+    /// `Some(None)` targets Page 1; `Some(Some(id))` targets a page node.
+    pub page: Option<Option<String>>,
+    /// Node or frame ID to select and focus.
+    pub node: Option<String>,
+}
+
+fn is_valid_link_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && value.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+impl DesignLink {
+    pub fn parse(url: &str) -> Option<Self> {
+        let rest = url.strip_prefix(DESIGN_URL_PREFIX)?;
+        let rest = rest.split_once('#').map_or(rest, |(before, _)| before);
+        let (id, query) = rest.split_once('?').map_or((rest, ""), |(id, q)| (id, q));
+        if !is_valid_link_id(id) {
+            return None;
+        }
+        let mut page = None;
+        let mut node = None;
+        let mut frame = None;
+        if !query.is_empty() {
+            for pair in query.split('&') {
+                if pair.is_empty() { continue; }
+                let (key, value) = pair.split_once('=')?;
+                match key {
+                    "page" => {
+                        if matches!(value, "1" | "default") {
+                            page = Some(None);
+                        } else if is_valid_link_id(value) {
+                            page = Some(Some(value.to_owned()));
+                        } else {
+                            return None;
+                        }
+                    }
+                    "node" => {
+                        if !is_valid_link_id(value) { return None; }
+                        node = Some(value.to_owned());
+                    }
+                    "frame" => {
+                        if !is_valid_link_id(value) { return None; }
+                        frame = Some(value.to_owned());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(Self { design_id: id.to_owned(), page, node: node.or(frame) })
+    }
+
+    pub fn to_url(&self) -> String {
+        let mut url = format!("{DESIGN_URL_PREFIX}{}", self.design_id);
+        let mut params = Vec::new();
+        if let Some(page) = &self.page {
+            match page {
+                None => params.push("page=1".to_owned()),
+                Some(id) => params.push(format!("page={id}")),
+            }
+        }
+        if let Some(node) = &self.node {
+            params.push(format!("node={node}"));
+        }
+        if !params.is_empty() {
+            url.push('?');
+            url.push_str(&params.join("&"));
+        }
+        url
+    }
+}
+
 /// A generated command must use the library selected in Sheet. Only an unpinned
 /// manual launch may create a library from the agent's environment.
 #[cfg(not(target_arch = "wasm32"))]

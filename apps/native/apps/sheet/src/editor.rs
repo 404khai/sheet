@@ -2030,6 +2030,36 @@ impl Editor {
         if !self.fitted { self.fit_or_restore(); }
     }
 
+    /// Jumps to a deep-linked page and/or node (frame). When `node` exists, it determines the
+    /// page so the target is always visible. Returns a status message if a target was missing.
+    pub fn focus_target(&mut self, page: Option<PageId>, node: Option<&str>) -> Option<String> {
+        let mut warning = None;
+        if let Some(node_id) = node {
+            if self.doc.is_page_node(node_id) {
+                self.switch_page(Some(node_id.to_owned()));
+                self.select(None);
+                return None;
+            }
+            if self.doc.nodes.contains_key(node_id) {
+                let target_page = sheet_render::page_of(&self.doc, node_id);
+                self.switch_page(target_page);
+                self.select(Some(node_id.to_owned()));
+                self.zoom_to_selection();
+                return None;
+            }
+            warning = Some("That layer could not be found in this design.".to_owned());
+        }
+        if let Some(target_page) = page {
+            let exists = target_page.is_none() || self.doc.pages().iter().any(|p| p.id == target_page);
+            if exists {
+                self.switch_page(target_page);
+            } else if warning.is_none() {
+                warning = Some("That page could not be found in this design.".to_owned());
+            }
+        }
+        warning
+    }
+
     pub fn set_page(&mut self, page: PageId) {
         self.stop_prototype();
         if self.page == page {

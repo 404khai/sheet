@@ -1818,6 +1818,72 @@ fn design_links_route_by_id_and_archived_or_missing_links_preserve_the_current_t
 }
 
 #[test]
+fn design_links_jump_to_pages_and_nodes_and_warn_when_missing() {
+    let app = App::init_at(":memory:".into(), true);
+    let db = app.db.as_ref().expect("db");
+    let design = db.create("Multi-page").expect("design");
+    let (summary, _doc) = db.current_design(&design.id).expect("load");
+    let page_two = sheet_model::frames::page_node(sheet_model::frames::PageSpec {
+        name: "Second",
+        order: 1.0,
+        width: 1440.0,
+        height: 900.0,
+        background: None,
+        open: true,
+    });
+    let page_two_id = page_two.id().to_owned();
+    let frame = sheet_model::frames::frame_node(sheet_model::frames::FrameSpec {
+        parent: Some(page_two_id.clone()),
+        order: 0.0,
+        name: "Hero",
+        width: 1200.0,
+        height: 800.0,
+        left: 0.0,
+        top: 0.0,
+    });
+    let frame_id = frame.id().to_owned();
+    let tx_doc = sheet_model::Transaction::new("test", vec![
+        sheet_model::Operation::NodeInsert { node: page_two },
+        sheet_model::Operation::NodeInsert { node: frame },
+    ]);
+    db.apply(&design.id, summary.revision, &tx_doc, "test").expect("apply");
+
+    let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+    rt.frame(0.);
+    rt.update(|app, tx| {
+        let prefix = sheet_server::DESIGN_URL_PREFIX;
+
+        // Jump straight to a node on page 2 (even without ?page=).
+        app.open_design_link(&format!("{prefix}{}?node={frame_id}", design.id), tx);
+        let ed = app.editor().expect("open");
+        assert_eq!(ed.page.as_deref(), Some(page_two_id.as_str()), "status={:?}, selected={:?}, has_frame={}, has_page={}, page_of={:?}", ed.status, ed.selected, ed.doc.nodes.contains_key(&frame_id), ed.doc.is_page_node(&page_two_id), sheet_render::page_of(&ed.doc, &frame_id));
+        assert_eq!(ed.selected.as_deref(), Some(frame_id.as_str()));
+        assert!(ed.status.is_none(), "{:?}", ed.status);
+
+        // Jump back to Page 1 on an already-open tab.
+        app.open_design_link(&format!("{prefix}{}?page=1", design.id), tx);
+        let ed = app.editor().expect("open");
+        assert_eq!(ed.page, None);
+
+        // ?page=<pageId> switches to that page; ?frame=<id> aliases ?node=<id>.
+        app.open_design_link(&format!("{prefix}{}?page={page_two_id}", design.id), tx);
+        assert_eq!(app.editor().expect("open").page.as_deref(), Some(page_two_id.as_str()));
+
+        app.open_design_link(&format!("{prefix}{}?page=1&frame={frame_id}", design.id), tx);
+        let ed = app.editor().expect("open");
+        assert_eq!(ed.page.as_deref(), Some(page_two_id.as_str()), "status={:?}, selected={:?}, has_frame={}, has_page={}, page_of={:?}", ed.status, ed.selected, ed.doc.nodes.contains_key(&frame_id), ed.doc.is_page_node(&page_two_id), sheet_render::page_of(&ed.doc, &frame_id));
+        assert_eq!(ed.selected.as_deref(), Some(frame_id.as_str()));
+
+        // Missing node/page keeps the design open and reports a status message.
+        app.open_design_link(&format!("{prefix}{}?node=missing_layer", design.id), tx);
+        assert!(app.editor().expect("open").status.as_deref().is_some_and(|s| s.contains("layer")));
+
+        app.open_design_link(&format!("{prefix}{}?page=missing_page", design.id), tx);
+        assert!(app.editor().expect("open").status.as_deref().is_some_and(|s| s.contains("page")));
+    });
+}
+
+#[test]
 fn escape_dismisses_permanent_delete_without_archiving_the_design() {
     let mut app = App::init_at(":memory:".into(), true);
     let design = app.db.as_ref().expect("db").create("Board").expect("design");
