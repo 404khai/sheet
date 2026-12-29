@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use sheet_db::{Applied, Db, DesignHead, DesignLookup, Listing, now_ms};
-use sheet_model::frames::{DeviceFrame, FRAME_PRESET_GROUPS, FrameSpec, NEW_FRAME_SIZE, PageSpec, find_preset, frame_node_with_device, page_node, status};
+use sheet_model::frames::{DeviceFrame, FRAME_PRESET_GROUPS, FrameSpec, NEW_FRAME_SIZE, PageSpec, find_preset, frame_node_from_preset, page_node, status};
 use sheet_model::{Document, Node, Operation, Transaction};
 
 use sheet_render::ImageFormat;
@@ -310,7 +310,7 @@ fn export_exists_error(path: &std::path::Path) -> ToolError {
     ))
 }
 
-fn write_design_export(path: &std::path::Path, bytes: &[u8], confirmed: bool) -> Result<(), ToolError> {
+pub(super) fn write_design_export(path: &std::path::Path, bytes: &[u8], confirmed: bool) -> Result<(), ToolError> {
     use std::io::{ErrorKind, Write};
 
     let failed = |e| ToolError(format!("Could not write the export to {} ({e}). Choose a file in a writable folder.", path.display()));
@@ -837,7 +837,7 @@ impl Call<'_> {
         }
         let (left, top) = placement.resolve(self.db, doc, &page)?;
         let name = opt_str(args, "name").map(str::to_owned).or(preset.map(|p| p.name.to_owned())).unwrap_or_else(|| "Frame".into());
-        let mut node = frame_node_with_device(FrameSpec {
+        let mut node = frame_node_from_preset(FrameSpec {
             parent: page.clone(),
             order: doc.next_order(page.as_deref()),
             name: &name,
@@ -845,7 +845,7 @@ impl Call<'_> {
             height,
             left,
             top,
-        }, device);
+        }, preset, device);
         // Preserve createFrame's existing responsive phone container.
         // A visual device choice in the editor should never add CSS.
         if device.is_some() && let Node::Element(frame) = &mut node {
@@ -993,8 +993,8 @@ impl Call<'_> {
                 if args.get("rootIds").is_some() && (format != "pdf" || args.get("rootId").is_some()) {
                     return Err(ToolError("Use rootIds with pdf-deck and omit rootId.".into()));
                 }
-                if !matches!(format, "html" | "png" | "jpg" | "webp" | "svg" | "pdf" | "json" | "tsx" | "jsx" | "effect-ui" | "three") {
-                    return Err(ToolError(format!("`format` must be html, tsx, jsx, effect-ui, three, png, jpg, webp, svg, pdf, pdf-deck or json, not \"{format}\". Nothing was exported.")));
+                if !matches!(format, "html" | "png" | "jpg" | "webp" | "svg" | "pdf" | "json" | "tsx" | "jsx" | "effect-ui" | "three" | "expo") {
+                    return Err(ToolError(format!("`format` must be html, tsx, jsx, effect-ui, three, expo, png, jpg, webp, svg, pdf, pdf-deck or json, not \"{format}\". Nothing was exported.")));
                 }
                 let tailwind = match opt_str(args, "styling").unwrap_or("css") {
                     "css" => false,
@@ -1021,7 +1021,7 @@ impl Call<'_> {
                 }
                 let options = crate::web_export::Options::from_args(args, format).map_err(ToolError)?;
                 let (document, revision) = load(db, design)?;
-                let ext = if matches!(format,"effect-ui" | "three") { "ts" } else { format };
+                let ext = match format { "effect-ui" | "three" => "ts", "expo" => "zip", _ => format };
                 let filename = format!("{}.{ext}", slug(&document.name));
                 let mut meta = json!({ "filename": filename, "revision": revision });
                 let (mime, bytes, size) = match format {
@@ -1038,6 +1038,17 @@ impl Call<'_> {
                     }
                     "three" if tailwind => return Err("Omit Tailwind styling for a Three.js module.".into()),
                     "three" => ("text/plain", document.to_three(opt_str(args,"rootId"))?.into_bytes(), None),
+                    "expo" => {
+                        if tailwind { return Err("Omit Tailwind styling for a native Expo project.".into()); }
+                        let root = args.get("rootId").map(|_| str_arg(args, "rootId")).transpose()?;
+                        let images = design_images(db, &document);
+                        let project = sheet_render::workers::background(|| crate::mobile::export(&document, root, &images))?;
+                        if target.is_none() && project.bytes.len() > 2 * 1024 * 1024 {
+                            return Err("This Expo project is too large to return inline. Supply an absolute path for the ZIP file.".into());
+                        }
+                        meta["expo"] = json!(project.report);
+                        ("application/zip", project.bytes, None)
+                    }
                     "html" | "tsx" | "jsx" | "effect-ui" => {
                         let styling = if tailwind { sheet_model::code::Styling::Tailwind } else { sheet_model::code::Styling::Inline };
                         let target = match format {
@@ -1068,7 +1079,7 @@ impl Call<'_> {
                     meta["path"] = json!(path.display().to_string());
                     return Ok(meta);
                 }
-                if format == "pdf" {
+                if matches!(format, "pdf" | "expo") {
                     meta["encoding"] = json!("base64");
                     meta["data"] = json!(crate::base64_encode(&bytes));
                     return Ok(meta);

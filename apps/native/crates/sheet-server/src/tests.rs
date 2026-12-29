@@ -1849,9 +1849,9 @@ fn mcp_catalog_is_flat_compact_and_covers_each_operation() {
         "readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false
     }));
     assert_eq!(props("catalog")["format"]["enum"], json!(["tsx","effect-ui"]));
-    assert_eq!(props("exportCode")["format"]["enum"], json!(["react","tailwind","effect-ui","three"]));
+    assert_eq!(props("exportCode")["format"]["enum"], json!(["react","tailwind","effect-ui","three","expo"]));
     assert_eq!(props("exportCode")["language"]["enum"], json!(["tsx","jsx","effect-ui"]));
-    assert_eq!(props("exportDesign")["format"]["enum"], json!(["html","tsx","jsx","effect-ui","three","png","jpg","webp","svg","pdf","pdf-deck","json"]));
+    assert_eq!(props("exportDesign")["format"]["enum"], json!(["html","tsx","jsx","effect-ui","three","expo","png","jpg","webp","svg","pdf","pdf-deck","json"]));
     let roots = &props("exportDesign")["rootIds"];
     assert_eq!((roots["minItems"].as_u64(), roots["maxItems"].as_u64()), (Some(1), Some(32)));
     assert_eq!(roots["items"]["anyOf"], json!([{"type":"string","minLength":1},{"type":"null"}]));

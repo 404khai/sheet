@@ -23,6 +23,7 @@ use crate::text_host::{color, span_boxes, spans, style};
 pub(crate) mod effect;
 mod overview;
 pub(crate) mod picture;
+pub use picture::svg_thumbnail;
 pub(crate) mod record;
 pub use record::DisplayLists;
 use effect::{Placement, Tiles};
@@ -104,6 +105,14 @@ impl BoxTransform {
         let [a, b, c, d, e, f] = self.matrix;
         let (x, y) = (x - px, y - py);
         [px + a * x + c * y + e, py + b * x + d * y + f]
+    }
+
+    /// The same transform for a target whose pivot is fixed, e.g. the centre
+    /// of a React Native view. Only the translation changes with the pivot.
+    pub fn matrix_about(&self, [x, y]: [f32; 2]) -> [f32; 6] {
+        let [a, b, c, d, ..] = self.matrix;
+        let [tx, ty] = self.project([x, y]);
+        [a, b, c, d, tx - x, ty - y]
     }
 
     pub fn bounds(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
@@ -199,7 +208,7 @@ impl Media for NoMedia {
 const MAX_STOPS: usize = 16;
 
 /// The stops of a gradient whose line is `line` points long, cut to the part of it Rune draws.
-pub(crate) fn gradient_stops(stops: &Stops, current: sheet_css::Rgba, line: f32) -> Ramp {
+pub fn gradient_stops(stops: &Stops, current: sheet_css::Rgba, line: f32) -> Ramp {
     let mut ramp = stops_within_line(gradient_stops_exact(stops, current, line, false, Some(MAX_STOPS)));
     ramp.truncate(MAX_STOPS);
     ramp

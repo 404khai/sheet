@@ -2,6 +2,12 @@
 
 use super::{DEVICE_ATTRIBUTE, DeviceFrame, DeviceKind::*, FramePreset};
 
+/// A custom frame can be a phone screen even with no hardware attached.
+#[inline]
+pub fn phone_shaped(width: f32, height: f32) -> bool {
+    (300. ..=500.).contains(&width) && height >= width * 1.5
+}
+
 impl FramePreset {
     /// Match native layout's pixel rounding and fit both axes inside the Play shell's limit.
     pub fn screen_size(self, width: f32) -> (f32, f32) {
@@ -14,6 +20,11 @@ impl FramePreset {
 }
 
 impl DeviceFrame {
+    #[inline]
+    pub fn is_mobile(self) -> bool {
+        self.is_phone() || matches!(self.kind, IPad | IPadMini | PixelTablet | Surface)
+    }
+
     pub fn is_phone(self) -> bool {
         matches!(self.kind, Island(_) | Notch | HomeButton | Duo | DuoOpen | Pixel | PixelFold)
     }

@@ -35,6 +35,7 @@ Sheet is a native desktop design app for macOS, Windows, and Linux built in Rust
 - **[Version designs with Git](./docs/git.md).** Open your project folder and Sheet keeps each design in `designs/` as readable files, always in sync. Commit them with your code, see and restore those commits in History, and compare changed frames in a pull request.
 - **[Use Sheet in a browser](docs/workflows.md#open-sheet-in-a-browser).** Pair [web.usesheet.xyz](https://web.usesheet.xyz) with a one-time code for seven days. Agent and browser edits stay live after you close Sheet's window. Turn on cloud sync for that code to keep working while the computer is off. Public links need the computer on.
 - **Export one-way or share a local hand-off link.** Export PNG, JPG, WebP, SVG, PDF, HTML or whole-document JSON — or generate a signed, expiring local hand-off link for external tools. Agents can also export React (`.tsx`/`.jsx`) and Tailwind.
+- **[Export mobile screens to Expo](./docs/workflows.md#expo-and-react-native).** Select a phone or tablet frame, then use **Export → Code → Expo** to save a React Native project or copy editable TSX.
 
 ## Install
 

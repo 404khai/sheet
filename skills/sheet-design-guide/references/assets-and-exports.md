@@ -68,6 +68,7 @@ Pass the returned `nodeId` as `replaceId` for another iteration. Check
 | PNG / JPG / WebP | `getWebScreenshot` for a PNG check, or `exportDesign` with `format: "png"`, `"jpg"` or `"webp"`. WebP keeps transparency like PNG. Use `rootId` for a frame crop. Set `pixelRatio` between 1 and 3 |
 | HTML | `exportDesign` with `format: "html"`. Defaults to Page 1. Pass `rootId` for a page, frame or layer. Local images are embedded. The optional Tailwind browser script needs network access |
 | React / Tailwind | `exportCode` with `format: "react"` or `"tailwind"`, `language: "tsx"` or `"jsx"`, and optional `rootId`. Or use `exportDesign` with `format: "tsx"` or `"jsx"` and optional `styling` |
+| Expo / React Native | `format: "expo"` on `exportDesign` for a project ZIP or `exportCode` for a standalone TSX module. Use a phone or tablet frame as `rootId` to include linked mobile screens on its page. A page exports only its mobile frames. Omit `rootId` for Page 1 |
 | Three.js | `exportCode` or `exportDesign` with `format: "three"` and a `rootId` containing one scene. Save as `.ts`, install `three`, call the default `mount(canvas)` and keep its cleanup function |
 | Effect UI | `exportCode` with `format: "effect-ui"` (or `format: "tailwind"`, `language: "effect-ui"`), or `exportDesign` with `format: "effect-ui"` and optional `styling: "css"` or `"tailwind"`. Outputs TypeScript for `effect/ui` and `effect/ui/html` |
 | JSON | `exportDesign` with `format: "json"` for the **whole document** including other pages, regardless of `rootId`. Local assets stay references. Don't send it for a frame-only request. |
@@ -75,6 +76,14 @@ Pass the returned `nodeId` as `replaceId` for another iteration. Check
 
 An absolute `path` in an existing folder on **Sheet's machine** lets file
 exports return metadata instead of embedding content in the MCP response.
+
+For **Expo**, pass a visible top-level mobile frame or a page with mobile
+frames. Omit web styling options. Check `expo.screens` and `expo.warnings`.
+Use an absolute path for outputs over 2 MiB. Unzip the project, run
+`npm install`, then `npm run typecheck` and `npm start`. Screen components
+and styles live in `App.tsx`. The system supplies its own status bar.
+Check the device fonts and any missing images
+or unsupported actions listed in `export-notes.json`.
 
 For a **PDF deck**, check the current connection’s `exportDesign` schema
 with `tools/list`. If the `format` enum lacks
@@ -123,15 +132,15 @@ characters.
 In the editor, right-click **Copy as SVG** to copy selected layers together
 at their combined bounds without the stage. With no layers selected,
 right-click blank canvas (or use a custom shortcut) to copy the page with its
-stage. **Export → SVG** saves, copies or previews the area chosen in the panel. **Outline text** converts text to paths where possible
+stage. **Export → Image → SVG** saves, copies or previews the area chosen in the panel. **Outline text** converts text to paths where possible
 for SVG files, presets and copies in this tab. Leave it off for editable text.
 These controls do not change MCP requests.
 
 Check **Last SVG export** and the status message for what was flattened or
 omitted in that render. Smooth conic gradients become images. Shaders need
 a desktop GPU for a still frame and are omitted on browser local fallback.
-Backdrop blur is omitted. **SVG preview** renders the generated SVG. Other
-image formats use **Canvas preview**. Inspect the delivered file too.
+Backdrop blur is omitted. **Preview** shows the generated SVG for SVG
+exports and the canvas for other image formats. Inspect the delivered file too.
 
 Phone screenshots from `getWebScreenshot` and `writeHtml` previews show the
 status bar and camera inside the screen so you can check spacing and contrast.

@@ -5,10 +5,13 @@ use std::{collections::BTreeMap, sync::LazyLock};
 use crate::{Document, ElementNode, NAME_ATTRIBUTE, Namespace, Node, NodeId, PAGE_ATTRIBUTE};
 
 mod phone;
-pub use phone::status;
+pub use phone::{phone_shaped, status};
 
 /// Persisted editor presentation metadata. Markup exports omit this attribute.
 pub const DEVICE_ATTRIBUTE: &str = "data-sheet-device";
+/// A landscape screen can have the same size as a laptop. Preserve the
+/// selected preset independently of the layer name when the casing is off.
+pub const SCREEN_PRESET_ATTRIBUTE: &str = "data-sheet-screen-preset";
 pub const PIXEL_11: FramePreset = p("Google Pixel 11", 412.0, 924.0);
 pub const IPHONE_18_PRO: FramePreset = p("iPhone 18 Pro", 402.0, 874.0);
 
@@ -297,6 +300,10 @@ pub fn frame_node(spec: FrameSpec<'_>) -> Node {
 }
 
 pub fn frame_node_with_device(spec: FrameSpec<'_>, device: Option<DeviceFrame>) -> Node {
+    frame_node_from_preset(spec, None, device)
+}
+
+pub fn frame_node_from_preset(spec: FrameSpec<'_>, preset: Option<FramePreset>, device: Option<DeviceFrame>) -> Node {
     let mut attributes = crate::Props::new();
     attributes.insert(NAME_ATTRIBUTE.into(), spec.name.to_owned());
     let mut styles = crate::Props::new();
@@ -313,6 +320,8 @@ pub fn frame_node_with_device(spec: FrameSpec<'_>, device: Option<DeviceFrame>) 
     }
     if let Some(device) = device {
         attributes.insert(DEVICE_ATTRIBUTE.into(), device.id.to_owned());
+    } else if let Some(p) = preset && p.width >= p.height && p.mockup().is_some_and(DeviceFrame::is_mobile) {
+        attributes.insert(SCREEN_PRESET_ATTRIBUTE.into(), p.name.to_owned());
     }
     Node::Element(ElementNode { id: crate::new_id("element"), parent_id: spec.parent, order: spec.order, namespace: Namespace::Html, tag: "div".into(), attributes, styles })
 }

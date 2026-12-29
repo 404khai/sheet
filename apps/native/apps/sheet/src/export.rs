@@ -48,6 +48,7 @@ impl Scope {
 #[derive(Default)]
 pub struct Notes {
     pub svg: bool,
+    code: bool,
     pub lines: Vec<String>,
     pub images_missing: bool,
     pub images_pending: bool,
@@ -124,12 +125,29 @@ pub struct Jobs {
     pending: Vec<Job>,
     copy: Option<u64>,
     pub last_svg_notes: Vec<Message>,
+    /// A page with many desktop frames only needs one scan per layout.
+    mobile_page: std::cell::Cell<Option<(u64, bool)>>,
 }
 
 impl Editor {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_pending_export(&self) -> bool {
         !self.exports.pending.is_empty()
+    }
+
+    pub fn expo_available(&self, scope: &Scope) -> bool {
+        let Ok(root) = scope.single() else { return false };
+        let available = || sheet_server::mobile::available(&self.doc, &self.styled, &self.layout, root);
+        if let Scope::Page(page) = scope {
+            if page != &self.page { return false; }
+            if let Some((version, has_mobile)) = self.exports.mobile_page.get() && version == self.version {
+                return has_mobile;
+            }
+            let has_mobile = available();
+            self.exports.mobile_page.set(Some((self.version, has_mobile)));
+            return has_mobile;
+        }
+        available()
     }
 
     pub fn export_notice(&mut self, message: Option<Message>, notes: Notes) {
@@ -156,6 +174,13 @@ impl Editor {
     pub fn park_exports(&mut self) {
         self.exports.pending.retain(|job| job.kind == Kind::Save);
         self.exports.copy = None;
+        self.clear_export_progress();
+    }
+
+    pub fn close_export_preview(&mut self) {
+        self.exports.pending.retain(|job| job.kind != Kind::Preview);
+        self.export_preview = None;
+        self.export_code_preview = None;
         self.clear_export_progress();
     }
 
@@ -202,8 +227,10 @@ impl App {
                 Ok(doc) => doc,
                 Err(err) => { let _ = send.send(Err(Message::Plain(err))); return; }
             };
-            // Only code needs the editor's database. Image requests never take it to a worker.
-            if let [(name, request)] = files.as_slice() && !request.format.is_image() {
+            // Expo packages are built on the existing worker pool. A mobile export
+            // only needs the asset resolver, not the editor's decoded full-size images.
+            let mobile = matches!(files.as_slice(), [(_, req)] if req.format.is_mobile());
+            if let [(name, request)] = files.as_slice() && !request.format.is_image() && !mobile {
                 let result = request.run(db, &doc, &ed.images).map_err(Message::Plain).and_then(|file| {
                     let mut made = Made::default();
                     made.push(name.clone(), file);
@@ -212,16 +239,18 @@ impl App {
                 let _ = send.send(result);
                 return;
             }
+            let layout = if mobile { ed.mobile_layout() } else { None };
             let images = ed.images.clone();
             let wake = self.save_wake.clone();
             let worker = send.clone();
             if let Err(e) = sheet_render::workers::spawn_background(move || {
-                let images = images.synchronous();
+                let images = if mobile { images } else { images.synchronous() };
+                let measured = layout.as_ref().map(|(s, l)| (s.as_ref(), l.as_ref()));
                 let mut made = Made::default();
                 let many = files.len() > 1;
                 let ((result, pending), missing) = sheet_render::Images::failing(|| sheet_render::Images::awaiting(|| {
                     files.into_iter().try_for_each(|(name, request)| {
-                        let file = request.image(&doc, &images).map_err(|e| if many {
+                        let file = if mobile { request.mobile(&doc, &images, measured) } else { request.image(&doc, &images) }.map_err(|e| if many {
                             notice!("{{0}} failed ({{1}}). Nothing was saved.", name, e)
                         } else { Message::Plain(e) })?;
                         made.push(name, file);
@@ -327,9 +356,25 @@ impl App {
         let (Some(ed), Ok(db)) = (self.editor(), &self.db) else { return };
         let preview = CodePreview::blank(ed);
         match ed.export_request(db) {
-            Ok(file) => self.prepare_one(Kind::Preview, tx, file, move |_, bytes, _| Ok(Output::Code(preview.with(&bytes)))),
+            Ok((name, mut request)) => {
+                // Never pass a binary ZIP through the text preview.
+                if request.format == ExportFormat::Expo { request.format = ExportFormat::ExpoTsx; }
+                self.prepare_one(Kind::Preview, tx, (name, request), move |_, bytes, _| Ok(Output::Code(preview.with(&bytes))));
+            }
             Err(err) => self.show_error(err),
         }
+    }
+
+    pub fn copy_tsx(&mut self, tx: &mut Tx) {
+        let Some(ed) = self.editor().filter(|ed| ed.export_format == ExportFormat::Expo) else { return };
+        let scope = ed.export_scope(Source::Panel);
+        if !ed.expo_available(&scope) { return; }
+        let request = scope.request(ExportFormat::ExpoTsx, 1., false, false);
+        self.prepare_one(Kind::Copy, tx, ("App.tsx".into(), request), |_, bytes, mut notes| {
+            let text = String::from_utf8(bytes).map_err(|_| notice!("Could not copy the React Native code."))?;
+            notes.code = true;
+            Ok(Output::Clipboard { content: rune::ClipboardContent::new(text), success: Some(notice!("Copied React Native code.")), notes })
+        });
     }
 }
 
@@ -338,7 +383,8 @@ fn copied(app: &mut App, generation: u64, ok: bool, success: Option<Message>, no
     ed.exports.copy = None;
     let message = if ok { success } else if notes.svg {
         Some(notice!("Could not copy as SVG."))
-    } else { Some(notice!("Could not copy the image. Check clipboard access.")) };
+    } else if notes.code { Some(notice!("Could not copy the React Native code.")) }
+    else { Some(notice!("Could not copy the image. Check clipboard access.")) };
     ed.export_notice(message, notes);
 }
 

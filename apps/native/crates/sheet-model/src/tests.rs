@@ -7300,6 +7300,26 @@ fn phone_presets_have_stable_hardware_and_editable_chrome_only_on_the_frame() {
 }
 
 #[test]
+fn landscape_mobile_presets_keep_their_identity_without_exporting_it_as_markup() {
+    use crate::frames::{DeviceFrame, FrameSpec, SCREEN_PRESET_ATTRIBUTE, find_preset, frame_node_from_preset};
+    for (name, mobile) in [("iPhone Duo unfolded", true), ("Google Pixel Tablet", true), ("Surface Pro 11", true), ("Desktop", false)] {
+        let preset = find_preset(name).expect("preset");
+        let node = frame_node_from_preset(FrameSpec {
+            parent: None, order: 1., name: "Dashboard", left: 0., top: 0., width: preset.width, height: preset.height,
+        }, Some(preset), None);
+        let id = node.id().to_owned();
+        let doc = Document::empty("d", "Dashboard", 0.).apply(&Transaction::new("Insert", vec![Operation::NodeInsert { node }])).unwrap().document;
+        let saved = Document::parse(doc.to_json()).expect("saved frame");
+        let attrs = &saved.element(&id).expect("frame").attributes;
+        assert_eq!(attrs.get(SCREEN_PRESET_ATTRIBUTE).map(String::as_str), mobile.then_some(name));
+        assert!(DeviceFrame::of(&saved.nodes[&id]).is_none());
+        for html in [saved.to_html(), saved.portable_html(), saved.to_tailwind_page()] {
+            assert!(!html.contains(SCREEN_PRESET_ATTRIBUTE));
+        }
+    }
+}
+
+#[test]
 fn frame_picker_device_ids_round_trip_and_leave_exported_markup_clean() {
     use crate::frames::{DEVICE_ATTRIBUTE, DeviceFrame, FrameSpec, FRAME_PRESET_GROUPS, frame_node_with_device};
     let mut ids = std::collections::HashSet::new();
@@ -7312,6 +7332,7 @@ fn frame_picker_device_ids_round_trip_and_leave_exported_markup_clean() {
             };
             assert_eq!(preset.mockup().is_some(), hardware, "{}", preset.name);
             let Some(device) = preset.mockup() else { continue };
+            assert_eq!(device.is_mobile(), matches!(group.id, "phone" | "tablet"), "{}", preset.name);
             assert!(ids.insert(device.id));
             assert_eq!(DeviceFrame::by_id(device.id), Some(device));
             let (width, height) = (preset.width, preset.height);

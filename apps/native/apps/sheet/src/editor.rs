@@ -1266,6 +1266,9 @@ impl Editor {
     pub fn export_request(&self, db: &Db) -> Result<(String, Request), String> {
         use crate::export::{Scope, Source};
         let scope = if self.export_format == ExportFormat::Json { Scope::Page(None) } else { self.export_scope(Source::Panel) };
+        if self.export_format.is_mobile() && !self.expo_available(&scope) {
+            return Err(tr!("Select a phone or tablet frame, or choose a page with mobile frames.").into());
+        }
         if self.export_format != ExportFormat::Svg { scope.single()?; }
         let base = match &scope {
             Scope::Selection { first, rest } if rest.is_empty() => self.layer_file_base(first),
@@ -1273,6 +1276,16 @@ impl Editor {
         };
         let request = scope.request(self.export_format, self.export_scale, self.export_embed_fonts, self.export_outline_text);
         Ok((format!("{base}.{}", self.export_format.ext()), request))
+    }
+
+    /// Reuse a fully measured, committed page. Pointer previews and stale
+    /// image dimensions must never leak into an exported project.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn mobile_layout(&self) -> Option<(Arc<StyledTree>, Arc<Layout>)> {
+        let (doc, layout) = self.laid.as_ref()?;
+        (!self.layout_awaits && self.playing.is_none() && self.motion_frame.is_none()
+            && Arc::ptr_eq(doc, &self.doc) && Arc::ptr_eq(layout, &self.layout))
+            .then(|| (self.styled.clone(), layout.clone()))
     }
 
     /// Use the name on disk even before the next refresh after a rename.
@@ -5021,7 +5034,7 @@ impl Editor {
 
     /// Adds a frame from the frame tool, beside what is on the page.
     pub fn add_frame(&mut self, db: &Db, w: f32, h: f32, name: &str) {
-        if let Some(id) = self.insert_frame(db, w.into(), h.into(), name, None) {
+        if let Some(id) = self.insert_frame(db, w.into(), h.into(), name, None, None) {
             self.select(Some(id));
         }
     }
@@ -5038,7 +5051,7 @@ impl Editor {
             self.finish_pen(db, false);
             if !self.pen.is_empty() { return; }
         }
-        if let Some(id) = self.insert_frame(db, preset.width, preset.height, preset.name, device) {
+        if let Some(id) = self.insert_frame(db, preset.width, preset.height, preset.name, Some(preset), device) {
             self.tool = Tool::Select;
             self.select_media(id);
         }
@@ -5054,13 +5067,13 @@ impl Editor {
         } else {
             (*self.doc).clone()
         };
-        let (_, frame) = self.frame_transaction(&preview, preset.width, preset.height, preset.name, device)?;
+        let (_, frame) = self.frame_transaction(&preview, preset.width, preset.height, preset.name, Some(preset), device)?;
         preview.apply_owned(&frame).map(|_| ()).map_err(|e| e.to_string())
     }
 
-    fn insert_frame(&mut self, db: &Db, width: f64, height: f64, name: &str, device: Option<DeviceFrame>) -> Option<NodeId> {
+    fn insert_frame(&mut self, db: &Db, width: f64, height: f64, name: &str, preset: Option<FramePreset>, device: Option<DeviceFrame>) -> Option<NodeId> {
         // Recompute the position from the live layout after a successful draft save.
-        let (id, tx) = match self.frame_transaction(&self.doc, width, height, name, device) {
+        let (id, tx) = match self.frame_transaction(&self.doc, width, height, name, preset, device) {
             Ok(frame) => frame,
             Err(message) => { self.status = Some(message); return None; }
         };
@@ -5068,8 +5081,8 @@ impl Editor {
         self.doc.nodes.contains_key(&id).then_some(id)
     }
 
-    fn frame_transaction(&self, doc: &Document, width: f64, height: f64, name: &str, device: Option<DeviceFrame>) -> Result<(NodeId, Transaction), String> {
-        use sheet_model::frames::{FrameSpec, frame_node_with_device};
+    fn frame_transaction(&self, doc: &Document, width: f64, height: f64, name: &str, preset: Option<FramePreset>, device: Option<DeviceFrame>) -> Result<(NodeId, Transaction), String> {
+        use sheet_model::frames::{FrameSpec, frame_node_from_preset};
         let [side, upper, lower] = device.map_or([0.; 3], |d| d.outsets(width, height));
         let (left, top) = if let Some(page) = self.page.as_deref().filter(|_| doc.is_bounded_page(&self.page)) {
             let (x, y) = doc.bounded_frame_spot(page, width + 2. * side, height + upper + lower, None, None)?;
@@ -5082,7 +5095,7 @@ impl Editor {
             }
         };
         let spec = FrameSpec { parent: self.page.clone(), order: doc.next_order(self.page.as_deref()), name, width, height, left, top };
-        let node = frame_node_with_device(spec, device);
+        let node = frame_node_from_preset(spec, preset, device);
         let id = node.id().to_owned();
         Ok((id, Transaction::new("Add frame", vec![Operation::NodeInsert { node }])))
     }

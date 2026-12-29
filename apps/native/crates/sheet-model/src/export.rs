@@ -5,6 +5,11 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{Condition, Document, Namespace, Node, NodeId, Props, StyleRule, StyleSheet, frames, interactions};
 
+fn editor_attribute(key: &str) -> bool {
+    matches!(key, frames::DEVICE_ATTRIBUTE | frames::SCREEN_PRESET_ATTRIBUTE | crate::export_presets::ATTRIBUTE)
+        || frames::status::attribute(key)
+}
+
 fn escape_text(s: &str, out: &mut String) {
     let mut last = 0;
     for (i, b) in s.bytes().enumerate() {
@@ -158,7 +163,7 @@ impl Document {
                 if !html.tailwind && !html.play_ids {
                     for (k, v) in &e.attributes {
                         let k = k.as_str();
-                        if k == interactions::ID_ATTRIBUTE || k == crate::frames::DEVICE_ATTRIBUTE || crate::frames::status::attribute(k) || k == crate::export_presets::ATTRIBUTE {
+                        if k == interactions::ID_ATTRIBUTE || editor_attribute(k) {
                             continue;
                         }
                         out.push(' ');
@@ -184,7 +189,7 @@ impl Document {
                         }
                     }
                     for (k, v) in &attributes {
-                        if k == crate::frames::DEVICE_ATTRIBUTE || crate::frames::status::attribute(k) || k == crate::export_presets::ATTRIBUTE {
+                        if editor_attribute(k) {
                             continue;
                         }
                         out.push(' ');
