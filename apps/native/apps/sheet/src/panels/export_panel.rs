@@ -156,6 +156,7 @@ fn detail(f: Format) -> &'static str {
         Format::Svg => tr!("Vector"),
         Format::Pdf => tr!("Single page"),
         Format::Html => tr!("Web page"),
+        Format::Tsx => "TSX",
         Format::EffectUi => "TypeScript",
         Format::Three => tr!("3D scene"),
         Format::Json => tr!("All pages"),
@@ -269,6 +270,7 @@ fn actions(t: &Theme, f: Format, scope: &Scope) -> El {
     let copy = match f {
         Format::Expo => Some(action(t, "export/copy", "copy", tr!("Copy TSX")).on_press(App::copy_tsx)
             .help(tr!("The ZIP includes App.tsx and local artwork. Copy TSX embeds the images in the code."))),
+        Format::Tsx => Some(action(t, "export/copy", "copy", tr!("Copy TSX")).on_press(App::copy_tsx)),
         Format::Png => Some(action(t, "export/copy", "copy", tr!("Copy PNG")).on_press(App::copy_png)),
         Format::Svg => Some(action(t, "export/copy", "copy", tr!("Copy SVG"))
             .on_press(|s: &mut App, tx: &mut Tx| s.copy_svg(Source::Panel, tx))),
@@ -284,7 +286,8 @@ fn actions(t: &Theme, f: Format, scope: &Scope) -> El {
 fn notes(t: &Theme, ed: &Editor, f: Format, scope: &Scope) -> Option<El> {
     let mut notes = Vec::new();
     if let Ok(root) = scope.single() {
-        if matches!(f, Format::Html | Format::EffectUi) {
+        let web = matches!(f, Format::Html | Format::Tsx | Format::EffectUi);
+        if web {
             if let Scope::Selection { first, .. } = scope
                 && ed.doc.nodes.get(first).and_then(sheet_model::Node::parent_id).is_some()
             {
@@ -295,7 +298,7 @@ fn notes(t: &Theme, ed: &Editor, f: Format, scope: &Scope) -> Option<El> {
                 Scope::Page(page) => tr!("Only {{0}}.", ed.lists().pages.iter().find(|p| p.id == *page).map_or("", |p| p.name.as_str())),
             })));
         }
-        if (f.is_image() || matches!(f, Format::Html | Format::EffectUi)) && let Some(check) = export_check(t, ed, root, !f.is_image()) {
+        if (f.is_image() || web) && let Some(check) = export_check(t, ed, root, web) {
             notes.push(check);
         }
     } else if f == Format::Svg && let Scope::Selection { rest, .. } = scope {

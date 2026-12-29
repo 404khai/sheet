@@ -1896,6 +1896,10 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
             }
         }
         "display" => s.display = p.display,
+        "row-gap" => s.row_gap.clone_from(&p.row_gap),
+        "column-gap" => s.column_gap.clone_from(&p.column_gap),
+        "align-items" => s.align_items = p.align_items,
+        "justify-content" => s.justify_content = p.justify_content,
         "opacity" => s.opacity = p.opacity,
         "unicode-bidi" => s.unicode_bidi = p.unicode_bidi,
         _ => {

@@ -88,9 +88,16 @@ impl Editor {
     }
 
     fn editable_target(&self, id: &str) -> bool {
-        self.doc.locked_by(id).is_none() && self.doc.hidden_by(id).is_none()
-            && self.doc.element(id).is_some_and(|e| e.namespace == sheet_model::Namespace::Html)
-            && bound_instance(&self.doc, id).is_none_or(|inst| inst.root_id == id && !self.nested_instance(id))
+        if self.doc.locked_by(id).is_some() || self.doc.hidden_by(id).is_some()
+            || !self.doc.element(id).is_some_and(|e| e.namespace == sheet_model::Namespace::Html)
+        {
+            return false;
+        }
+        if self.additional_selection.is_empty() && let Some(iid) = &self.shared_style_instance {
+            // A slot's contents and nested components have separate owners.
+            return self.doc.instances.get(iid).and_then(|i| i.bindings.get(id)).is_some_and(|target| !self.doc.is_bound(target));
+        }
+        bound_instance(&self.doc, id).is_none_or(|inst| inst.root_id == id && !self.nested_instance(id))
     }
 
     fn text_paint(&self, id: &str, style: &Inspection) -> Option<&'static str> {
@@ -213,9 +220,14 @@ impl Editor {
         if patches.is_empty() { return Err("These layers already have that value.".into()); }
         let examples = patches.keys().take(3).map(|id| self.doc.layer_name(id)).collect();
         let affected = patches.len();
-        let operations = patches.into_iter().map(|(id, styles)| {
-            style_operation(&self.doc, id, styles).ok_or("Choose layers without incompatible overrides.")
-        }).collect::<Result<Vec<_>, _>>()?;
+        let mut operations = Vec::new();
+        for (id, styles) in patches {
+            if let Some(shared) = self.shared_style_operations(&self.doc, id, &styles)? {
+                operations.extend(shared);
+            } else {
+                operations.push(style_operation(&self.doc, id, styles).ok_or("Choose layers without incompatible overrides.")?);
+            }
+        }
         let transaction = Transaction::new(format!("{} · {affected} layers", group.title), operations);
         let next = self.doc.apply(&transaction).map_err(|e| e.to_string())?.document;
         if input.contains("var(") {

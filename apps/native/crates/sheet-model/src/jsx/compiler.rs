@@ -395,7 +395,7 @@ pub(crate) fn compile(doc: &Document, input: &Import, id: &str) -> Result<Bluepr
     let mut sheet = existing.and_then(|_| doc.stylesheets.get(&sheet_id)).cloned().unwrap_or_else(|| StyleSheet {
         id: sheet_id.clone(), name: format!("component:{}", input.symbol), order: 1024., rules: Default::default(), rule_order: Vec::new(),
     });
-    if let Some(css) = &input.css {
+    if let Some(css) = input.css.as_ref().or(def.css.as_ref()) && (existing.is_none() || *css != doc.component_css(id)) {
         if css.len() > 512_000 { return Err("Supply only this component's CSS (at most 512 KB).".into()) }
         let mut warnings = Vec::new();
         let rules = crate::html::parse_css(css, &mut warnings);

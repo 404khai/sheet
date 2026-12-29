@@ -737,6 +737,38 @@ fn a_standalone_card_fills_the_page_without_resizing_the_component_definition() 
 }
 
 #[test]
+fn a_resized_component_keeps_its_size_and_responsive_css_on_export() {
+    let db = Db::in_memory().expect("db");
+    let (design, call) = mcp(&db);
+    call("importComponent", json!({"symbol":"Card","expectedRevision":0,
+        "code":r#"export function Card({title = "Welcome"}) { return <article style={{width:320, height:180}}><span className="detail">{title}</span></article> }"#}));
+    let written = call("writeHtml", json!({"html":r#"<style>@container (max-height:120px){.detail{display:none}}@container (min-width:500px){.detail{font-size:24px}}</style>
+        <Card title="Morning" style="position:absolute;left:87px;top:93px;width:347px;height:91px;container-type:size;overflow:hidden"/>"#}));
+    let root = written["rootIds"][0].as_str().expect("instance");
+    let (_, doc) = db.current_design(&design).expect("design");
+    let before = doc.to_json();
+    for target in [Target::Html, Target::React(Lang::Jsx), Target::React(Lang::Tsx), Target::EffectUi] {
+        for styling in [Styling::Inline, Styling::Tailwind] {
+            for selection in [None, Some(root)] {
+                let file = code(&db, &doc, selection, styling, target).expect("export");
+                for needle in ["347px", "91px", "Morning", "@container (max-height:120px)", "@container (min-width:500px)"] {
+                    assert!(file.contains(needle), "missing {needle} in {file}");
+                }
+                for needle in ["87px", "93px", "100dvh"] {
+                    assert!(!file.contains(needle), "unexpected {needle} in {file}");
+                }
+                if matches!(target, Target::React(_)) {
+                    let (definition, usage) = file.split_once("export default").expect("module");
+                    assert!(definition.contains("function Card(") && !definition.contains("347px"), "{file}");
+                    assert!(usage.contains("<Card") && usage.contains("347px") && usage.contains("91px"), "{file}");
+                }
+            }
+        }
+    }
+    assert_eq!(doc.to_json(), before);
+}
+
+#[test]
 fn template_attribute_expressions_keep_the_custom_properties_they_name() {
     let db = Db::in_memory().expect("db");
     let (_, call) = mcp(&db);
@@ -921,4 +953,22 @@ export const Badge = <M>(h: Html.H<M>, { label = "New" }: { readonly label?: str
     let crate::export::Rendered::Bytes(bytes) = req.run(&db, &doc, &Default::default()).expect("native export effect-ui") else { panic!("expected code") };
     let text = String::from_utf8(bytes).expect("utf8");
     assert!(text.contains("Html.component("), "{text}");
+}
+
+#[test]
+fn exporting_one_component_omits_other_scoped_size_rules_but_keeps_its_inactive_rules() {
+    let db = Db::in_memory().expect("db");
+    let (doc, first) = sample(r#"<style>
+        @container a (min-width:1200px){[data-scope_first]{display:flex}}
+        @container b (max-height:160px){[data-scope_other]{display:none}}
+        </style>
+        <section style="container:a / inline-size;width:280px"><div data-scope_first>First</div></section>
+        <section style="container:b / size;width:220px;height:280px"><div data-scope_other>Other</div></section>"#);
+    for target in [Target::Html, Target::React(Lang::Tsx), Target::EffectUi] {
+        let file = code(&db, &doc, Some(&first), Styling::Inline, target).expect("selection");
+        assert!(file.contains("@container a (min-width:1200px)"), "{file}");
+        assert!(!file.contains("data-scope_other"), "{file}");
+        let all = export(&db, &doc, Some(&first), Styling::Inline, target, Options { full_css: true, ..Default::default() }).expect("full CSS");
+        assert!(all.code.contains("@container b (max-height:160px)"));
+    }
 }

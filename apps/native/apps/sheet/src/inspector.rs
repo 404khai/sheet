@@ -27,6 +27,7 @@ use crate::widgets::{Seg, Slide, field, field_input, ghost, icon_button, kbd, la
 
 mod auto_layout;
 mod motion_rows;
+mod responsive;
 mod source;
 mod selection_styles;
 mod text_range;
@@ -1055,7 +1056,10 @@ fn component(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
     if ed.can_move(&inst.root_id) {
         actions = actions.child(icon_button(t, "instance/detach", "instance-detach", tr!("Detach this instance, keeping nested instances linked")).on_press(|s: &mut App| s.with_editor(|e, db| e.detach_instance(db))));
     }
-    let note = if ed.editing_shared_props {
+    let shared = ed.shared_style_instance.as_deref() == Some(&inst.id);
+    let note = if shared {
+        tr!("Styles update every instance. Each keeps its size and position.")
+    } else if ed.editing_shared_props {
         tr!("Adding or removing props changes every instance.")
     } else if ed.slots.contains(id) {
         tr!("Paste or drop layers here. This slot belongs to this instance.")
@@ -1070,6 +1074,19 @@ fn component(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
             .child(label(name.to_string(), ty::MEDIUM, t.ink).truncate().grow(1.0).min_w(0.0))
             .child(actions))
         .child(label(note, ty::XS, t.muted_fg).wrap().w_full());
+    if !ed.is_svg() {
+        let choices = [("local", tr!("This instance")), ("shared", tr!("All instances"))].map(|(key, name)| {
+            Seg { id: key.into(), icon: None, label: name.into(), help: None }
+        });
+        let scope = segmented(t, "instance/style-scope", choices.into(), if shared { "shared" } else { "local" }, |app, choice, _| {
+            if let Some(ed) = app.editor_mut() {
+                ed.shared_style_instance = ed.selected_instance().filter(|_| choice == "shared").map(|(i, _)| i.id.clone());
+                ed.selection_colors = None;
+                ed.property_editor = None;
+            }
+        }).w_full().label(tr!("Where to apply style edits"));
+        body = body.child(scope);
+    }
     let source = ed.doc.components.get(&inst.component_id).and_then(|c| c.source());
     let linked = source.is_some();
     let has_usage = inst.source.is_some();
@@ -1138,7 +1155,7 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
     let (inst, c) = (&b.instance, &b.component);
     let at_root = ed.selected.as_deref() == Some(inst.root_id.as_str());
     let overrides: Vec<_> = ed.doc.text_bindings(inst).filter(|b| b.overridden).collect();
-    let mut list = col().w_full().gap(8.0).pt(4.0);
+    let mut list = col().w_full().gap(8.0).pt(4.0).children(responsive::controls(t, ed, &b));
     for p in &c.props {
         let (iid, name) = (inst.id.clone(), p.name.clone());
         let title = row().w_full().h(20.0).items_center().gap(6.0)

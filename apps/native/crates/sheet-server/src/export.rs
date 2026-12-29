@@ -20,6 +20,7 @@ pub enum Format {
     Svg,
     Pdf,
     Html,
+    Tsx,
     #[serde(rename = "effect-ui")]
     EffectUi,
     Three,
@@ -31,9 +32,9 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 10] = [
+    pub const ALL: [Format; 11] = [
         Format::Png, Format::Jpg, Format::Webp, Format::Svg, Format::Pdf,
-        Format::Html, Format::Expo, Format::EffectUi, Format::Three, Format::Json,
+        Format::Html, Format::Tsx, Format::Expo, Format::EffectUi, Format::Three, Format::Json,
     ];
 
     /// Keep the panel keys distinct even when two formats share an extension.
@@ -51,7 +52,7 @@ impl Format {
             Format::Html => "html",
             Format::EffectUi | Format::Three => "ts",
             Format::Expo => "zip",
-            Format::ExpoTsx => "tsx",
+            Format::Tsx | Format::ExpoTsx => "tsx",
             Format::Json => "json",
         }
     }
@@ -64,6 +65,7 @@ impl Format {
             Format::Svg => "SVG",
             Format::Pdf => "PDF",
             Format::Html => "HTML",
+            Format::Tsx => "React",
             Format::EffectUi => "Effect UI",
             Format::Three => "Three.js",
             Format::Expo => "Expo",
@@ -118,10 +120,13 @@ pub enum Rendered {
 impl Request {
     pub fn run(&self, db: &Db, doc: &Arc<Document>, images: &Images) -> Result<Rendered, String> {
         let bytes = match self.format {
-            Format::Html | Format::EffectUi => {
-                let html = self.format == Format::Html;
-                let target = if html { web_export::Target::Html } else { web_export::Target::EffectUi };
-                let options = web_export::Options { embed_fonts: html && self.embed_fonts, full_css: false };
+            Format::Html | Format::Tsx | Format::EffectUi => {
+                let target = match self.format {
+                    Format::Tsx => web_export::Target::React(sheet_model::code::Lang::Tsx),
+                    Format::EffectUi => web_export::Target::EffectUi,
+                    _ => web_export::Target::Html,
+                };
+                let options = web_export::Options { embed_fonts: self.format == Format::Html && self.embed_fonts, full_css: false };
                 let cache = cfg!(target_arch = "wasm32").then_some(images);
                 web_export::export_with_images(db, doc, self.root.as_deref(), sheet_model::code::Styling::Inline, target, options, cache)?.code.into_bytes()
             }

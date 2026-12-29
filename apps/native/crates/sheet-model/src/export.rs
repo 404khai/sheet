@@ -61,6 +61,8 @@ fn write_escaped_declarations(map: &Props, out: &mut String) {
 #[derive(Clone, Copy)]
 pub(crate) enum Placement {
     Viewport,
+    /// A sized instance keeps its layout and clipping, but leaves the canvas behind.
+    Instance,
     Offset(f64, f64),
 }
 
@@ -74,12 +76,17 @@ impl Placement {
                 ("width", "100%"), ("max-width", "none"), ("height", "100dvh"), ("max-height", "none"),
                 ("min-height", "min-content"), ("overflow", "visible"),
             ].into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+            Self::Instance => [("position", "relative"), ("inset", "auto")].into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
             Self::Offset(x, y) => [("left", frames::px(x)), ("top", frames::px(y))].into_iter().map(|(k, v)| (k.into(), v)).collect(),
         }
     }
 
     fn keep(self, key: &str) -> bool {
-        matches!(self, Self::Offset(..)) || !(crate::is_placement(key) || key.starts_with("margin-"))
+        match self {
+            Self::Viewport => !crate::is_placement(key) && !key.starts_with("margin-"),
+            Self::Instance => !crate::is_placement(key),
+            Self::Offset(..) => true,
+        }
     }
 
     pub(crate) fn apply(self, styles: &mut Props) {
@@ -102,6 +109,40 @@ struct Html {
 }
 
 impl Document {
+    /// Only the component's own stylesheet belongs in a standalone copy.
+    /// Page exports collect the entire reachable cascade instead.
+    pub fn component_css(&self, id: &str) -> String {
+        let Some(sheet) = self.component_sheet(id) else { return String::new() };
+        sheets_css(&[sheet.ordered_rules()])
+    }
+
+    fn component_sheet(&self, id: &str) -> Option<&StyleSheet> {
+        self.stylesheets.get(self.components.get(id)?.stylesheet_id.as_ref()?)
+    }
+
+    pub fn responsive_component(&self, id: &str) -> bool {
+        self.component_sheet(id).is_some_and(|sheet| {
+            sheet.rules.values().any(|rule| rule.conditions.iter().any(|c| matches!(c, Condition::Container { .. })))
+        })
+    }
+
+    /// An instance with its own dimensions or container breakpoints is a
+    /// resizable widget even when it is the only layer in the exported file.
+    fn sized_instance(&self, id: &str) -> bool {
+        let Some(instance) = self.instance_rooted_at(id) else { return false };
+        if instance.overrides.get(id).and_then(crate::Override::styles).is_some_and(|styles| {
+            ["width", "height"].iter().any(|key| styles.get(*key).is_some_and(Option::is_some))
+        }) {
+            return true;
+        }
+        if let Some(e) = self.element(id) {
+            let kind = e.styles.get("container-type").map(String::as_str)
+                .or_else(|| e.styles.get("container")?.split_once('/').map(|(_, kind)| kind.trim()));
+            if matches!(kind, Some("size" | "inline-size")) { return true; }
+        }
+        self.responsive_component(&instance.component_id)
+    }
+
     pub(crate) fn web_layout(&self, roots: &[NodeId]) -> HashMap<NodeId, Placement> {
         let mut layout = HashMap::new();
         let index = self.index();
@@ -119,7 +160,9 @@ impl Document {
             }
         }
         if let [only] = visible.as_slice() {
-            layout.insert((*only).clone(), Placement::Viewport);
+            // Stretching a resized instance would discard the edited dimensions and
+            // could select a completely different set of container rules in a browser.
+            layout.insert((*only).clone(), if self.sized_instance(only) { Placement::Instance } else { Placement::Viewport });
         } else {
             // Keep a multi-frame composition together, including overlaps.
             let placed: Option<Vec<_>> = visible.iter().map(|id| {
@@ -261,6 +304,45 @@ impl Document {
         out
     }
 
+    /// Copy an instance or a template with the size rules its parts depend on.
+    /// Keep the plain DOM writer unchanged for slot comparisons and serialization.
+    pub fn clipboard_html(&self, ids: &[NodeId]) -> String {
+        let index = self.index();
+        let roots: HashMap<_, _> = self.instances.values().map(|i| (i.root_id.as_str(), i.component_id.as_str()))
+            .chain(self.components.values().flat_map(|c| c.template_root_ids.iter().map(|r| (r.as_str(), c.id.as_str()))))
+            .collect();
+        let mut sheets = HashSet::new();
+        let mut body = String::new();
+        let html = Html { play_ids: self.has_interactions(), ..Default::default() };
+        for id in ids {
+            if self.hidden_by(id).is_some() { continue; }
+            self.write_node(&index, id, &mut body, &html);
+            if roots.is_empty() { continue; }
+            let mut stack = vec![id];
+            while let Some(node) = stack.pop() {
+                if self.layer_state(node).hidden { continue; }
+                let Some(element) = self.element(node) else { continue };
+                if let Some(component) = roots.get(node.as_str())
+                    && let Some(sheet) = self.component_sheet(component)
+                    && !sheets.contains(sheet.id.as_str()) && self.responsive_component(component)
+                {
+                    sheets.insert(sheet.id.as_str());
+                }
+                if element.namespace != Namespace::Html || !VOID.contains(&element.tag.as_str()) {
+                    stack.extend(index.children(node));
+                }
+            }
+        }
+        if sheets.is_empty() { return body; }
+        let css = sheets_css(&self.ordered_stylesheets().into_iter()
+            .filter(|s| sheets.contains(s.id.as_str())).map(StyleSheet::ordered_rules).collect::<Vec<_>>());
+        let mut html = String::from("<style>");
+        write_style_text(&css, &mut html);
+        html.push_str("</style>");
+        html.push_str(&body);
+        html
+    }
+
     /// Every stylesheet in cascade order; rules sharing conditions share one at-rule block.
     /// A declaration that a later rule repeats exactly is written once, where it takes effect.
     pub fn to_css(&self) -> String {
@@ -340,14 +422,7 @@ impl Document {
         } else {
             let css = self.browser_css(false);
             if nonce.is_some() {
-                // A stylesheet is raw text in HTML. Keep an authored closing tag inside it.
-                let mut last = 0;
-                for (at, _) in css.to_ascii_lowercase().match_indices("</style") {
-                    page.push_str(&css[last..at]);
-                    page.push_str("\\3c ");
-                    last = at + 1;
-                }
-                page.push_str(&css[last..]);
+                write_style_text(&css, &mut page);
             } else {
                 page.push_str(&css);
             }
@@ -377,6 +452,17 @@ impl Document {
         page.push_str("</body></html>");
         page
     }
+}
+
+// A stylesheet is raw text in HTML. Keep an authored closing tag inside it.
+fn write_style_text(css: &str, out: &mut String) {
+    let mut last = 0;
+    for (at, _) in css.to_ascii_lowercase().match_indices("</style") {
+        out.push_str(&css[last..at]);
+        out.push_str("\\3c ");
+        last = at + 1;
+    }
+    out.push_str(&css[last..]);
 }
 
 fn prelude(c: &Condition) -> String {

@@ -104,8 +104,9 @@ impl Editor {
         let current = self.effective("align-items").unwrap_or("stretch");
         let cross = styles.get("align-items").cloned().flatten().filter(|value| value != current)
             .map(|value| (current.replace('-', " "), value.replace('-', " ")));
-        let op = self.local_style_operation(&self.doc, &target, styles)?.ok_or("The spacing is already fixed.")?;
-        let transaction = Transaction::new("Use fixed spacing", vec![op]);
+        let ops = self.inspector_style_operations(&self.doc, &target, styles)?;
+        if ops.is_empty() { return Err("The spacing is already fixed.".into()); }
+        let transaction = Transaction::new("Use fixed spacing", ops);
         let next = self.doc.apply(&transaction).map_err(|e| e.to_string())?.document;
         let (_, layout) = sheet_render::lay_out(&next, &self.page, &self.images);
         let before = Diagram::measure(&self.layout, &target)?;

@@ -88,6 +88,14 @@ Open **Components** in the left panel. **This design** lists your local componen
 - Expand an instance in Layers to override text, styles, or slot content.
 - **Duplicate** preserves the component definition link (never copying a source call-site link). **Detach** removes the outer link only. **Reset** restores a single slot or the whole instance without moving it.
 
+### Responsive components
+
+Select a group or frame and choose **Create component**. In the Design inspector, choose **Responsive layout → +**. Pick a layer, a width or height condition and an action. **Row** and **Column** change the direction of a layout. **Hide** leaves the layer in the component and hides it while the condition matches.
+
+For example, start with a vertical card. Set **Component layout** to **Row** when the width reaches 420 px. Add a second rule to hide the description at 419 px or less. Drag an instance’s edge to try both layouts. The inspector highlights matching rules based on the content box, which excludes padding and borders. Click a rule to edit it or **−** to remove it.
+
+[See the same card at three sizes](images/responsive-components.png). Each instance keeps its own dimensions. Choose **All instances** before changing a shared style such as the corner radius. Selecting another layer returns to **This instance**. Size rules belong to the component and apply to all its instances.
+
 ### Pasting JSX or TSX
 
 Copy a single named JSX or TSX function and choose **Components → + → Paste JSX or TSX**:
@@ -207,7 +215,7 @@ Agents can do the same over MCP: `design` with `op:"shareDesign"` makes a design
 
 All exports are **one-way** (they do not create a two-way synced file).
 
-Export a frame or card on its own to make it fill the browser viewport in HTML, JSX, or TSX. The same applies to an open page with one visible frame. Nested components keep their own layout. Add responsive rules to the design for changes such as stacking columns on phones.
+An ordinary frame exported on its own fills the browser viewport in HTML, JSX, or TSX. The same applies to an open page with one visible frame. A resized component instance keeps its own dimensions and drops the canvas offsets. Its CSS container queries travel with it, so changing the size again in the browser still switches layouts.
 
 The [page inspector](images/inspector-page.png) shows **Design**, **Comments** and **History**. Select a layer or frame to reveal **Export**. For a [web design](images/inspector-web.png), choose **Image** or **Code**. The file starts with the selected layer’s name. Choose **Page** to export the current page.
 
@@ -220,7 +228,7 @@ Image and PDF exports use the artwork’s bounds on open pages. A bounded page k
 | **PDF** | Export panel, layer presets or `exportDesign` with `pdf` for one page | One flattened raster per page at the selected scale. For a [PDF deck over MCP](./mcp-and-agents.md#export-svg-or-pdf), use `format: "pdf-deck"` with ordered `rootIds` and a `.pdf` filename. |
 | **HTML** | Export panel, right-click → **Copy as HTML**, or MCP (`exportDesign`) | Embeds local images. **Embed licensed fonts** packages supported Inter, IBM Plex Mono and Space Mono faces with notices. Agents can ask for Tailwind classes, whose browser script needs network access. |
 | **Three.js (.ts)** | Export panel or MCP (`format: "three"`) | One scene with orbit, zoom, optional spin and cleanup. PNG, JPG, WebP, SVG and PDF capture the authored still. |
-| **React (TSX / JSX)** | MCP (`exportCode`, `exportDesign`) | CSS or Tailwind styling; keeps component props; embeds local images. |
+| **React (TSX / JSX)** | [**Export → Code → React**](images/responsive-react.png) for TSX, or MCP (`exportCode`, `exportDesign`) | Preview, copy or save TSX with component props, size rules and embedded images. MCP also offers JSX and Tailwind. |
 | **Expo / React Native** | **Export → Code → Expo** or [MCP](./mcp-and-agents.md#export-an-expo-project) | Mobile screens only. Save an Expo project ZIP or copy a standalone TSX module with embedded artwork. |
 | **JSON** | Export panel or MCP (`exportDesign`) | Exports the entire document (all pages); local assets stay references. |
 

@@ -275,3 +275,31 @@ fn a_child_resize_snaps_to_its_parent_frame_edge() {
         ed.end_resize(db, true);
     });
 }
+
+#[test]
+fn resizing_one_side_keeps_a_components_other_axis_and_box_sizing() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<article style='position:absolute;left:40px;top:50px;width:220px;height:120px;box-sizing:content-box;padding:12px;border:2px solid #222'><div>Summary</div></article>"));
+        ed.define_component(db);
+        let before = ed.doc.clone();
+        let original = selected(ed);
+        assert_eq!(original, [40., 50., 248., 148.]);
+        for (handle, delta, expected) in [
+            ([1, 0], [60., 0.], [40., 50., 308., 148.]),
+            ([0, -1], [0., 20.], [40., 70., 248., 128.]),
+        ] {
+            ed.begin_resize(handle);
+            ed.preview_resize_with(delta, false, true);
+            assert_eq!(selected(ed), expected);
+            ed.end_resize(db, false);
+            assert_eq!(selected(ed), expected);
+            assert_eq!(ed.style("box-sizing"), Some("content-box"));
+            assert!(!ed.has_local(if handle[0] == 0 { "width" } else { "height" }));
+            ed.undo(db);
+            assert_eq!(ed.doc.nodes, before.nodes);
+            assert_eq!(ed.doc.instances, before.instances);
+        }
+    });
+}

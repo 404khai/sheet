@@ -31,13 +31,14 @@ pub fn parse(source: &str, symbol: &str) -> Result<Definition, String> {
         inputs,
         defaults,
         constants: BTreeMap::new(),
+        stylesheet: None,
         remaining: 8 * 1024 * 1024,
     };
     for fallback in lower.inputs.fallbacks.values().copied().collect::<Vec<_>>() {
         lower.render(fallback, 0)?;
     }
     let body = field(node, "body")?;
-    let body = if body.kind() == "statement_block" {
+    let mut body = if body.kind() == "statement_block" {
         let statements: Vec<_> = children(body).collect();
         let mut rest = statements.as_slice();
         while let Some((statement, tail)) = rest.split_first() {
@@ -51,9 +52,16 @@ pub fn parse(source: &str, symbol: &str) -> Result<Definition, String> {
     } else {
         lower.render(body, 0)?
     };
+    if lower.stylesheet.is_some() {
+        if !matches!(body.first(), Some(Child::Element(e)) if e.tag == "style") || body.len() < 2 {
+            return Err(error(node, "Keep component CSS before the root, outside the layer tree"));
+        }
+        body.remove(0);
+    }
     Ok(Definition {
         props: lower.inputs.props,
         body,
+        css: lower.stylesheet,
     })
 }
 
@@ -62,10 +70,28 @@ struct Lower<'t> {
     inputs: Inputs<'t>,
     defaults: BTreeMap<String, Value>,
     constants: BTreeMap<&'t str, Node<'t>>,
+    stylesheet: Option<String>,
     remaining: usize,
 }
 
 impl<'t> Lower<'t> {
+    /// Standalone copies have a single marked, static stylesheet next to
+    /// the root. Reject other style tags, computed CSS and extra attributes.
+    fn element(&mut self, node: Node<'t>, element: Element) -> Result<Child, String> {
+        if element.tag.eq_ignore_ascii_case("style") {
+            if element.tag == "style" && element.styles.is_empty() && element.attrs.len() == 1
+                && matches!(element.attrs.get("data-component-css"), Some(Expr::Literal(Value::Text(s))) if s.is_empty())
+                && let [Child::Text(Expr::Literal(Value::Text(css)))] = element.children.as_slice()
+                && self.stylesheet.is_none()
+            {
+                self.stylesheet = Some(css.clone());
+            } else {
+                return Err(error(node, "Supply the component's CSS separately as a static stylesheet"));
+            }
+        }
+        Ok(Child::Element(element))
+    }
+
     fn charge(&mut self, node: Node<'_>, depth: usize) -> Result<(), String> {
         if depth > MAX_DEPTH {
             return Err(error(
@@ -269,7 +295,6 @@ impl<'t> Lower<'t> {
                             | "base"
                             | "meta"
                             | "link"
-                            | "style"
                     )
                 {
                     return Err(error(
@@ -291,7 +316,7 @@ impl<'t> Lower<'t> {
                 if node.kind() == "jsx_element" {
                     element.children = self.content(node, next)?;
                 }
-                Child::Element(element)
+                self.element(node, element)?
             }
             "ternary_expression" => Child::If {
                 condition: self.expr(field(node, "condition")?, 0)?,
@@ -717,7 +742,7 @@ impl<'t> Lower<'t> {
         if !jsx_name(&tag)
             || matches!(
                 tag.to_ascii_lowercase().as_str(),
-                "script" | "iframe" | "embed" | "object" | "base" | "meta" | "link" | "style"
+                "script" | "iframe" | "embed" | "object" | "base" | "meta" | "link"
             )
         {
             return Err(error(
@@ -865,7 +890,7 @@ impl<'t> Lower<'t> {
             }
         }
 
-        Ok(Some(vec![Child::Element(element)]))
+        Ok(Some(vec![self.element(root_node, element)?]))
     }
 
     fn merge_class_attr(&self, element: &mut Element, next: Expr) {

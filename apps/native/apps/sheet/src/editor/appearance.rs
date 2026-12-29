@@ -1,10 +1,11 @@
 use super::{Editor, StyleGroup, bound_instance, style_operation};
 use rune::TextEdit;
 use sheet_css::cascade::{Declaration, Origin, split_important};
+use sheet_css::style::{Direction, physical_property};
 use sheet_css::{ComputedStyle, StyledTree};
 use sheet_db::Db;
 use sheet_model::{Document, Operation, Override, Transaction, ops::RulePatch};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 pub(crate) struct PropertyEditor {
     pub anchor: String,
@@ -35,7 +36,69 @@ pub(super) fn local_value(inspection: &sheet_css::cascade::Inspection, id: &str,
     Ok(())
 }
 
+/// Compare declarations in the same physical coordinates as the cascade.
+/// Only comparison keys change. Authored logical properties stay logical.
+fn longhands(name: &str, direction: Direction) -> impl Iterator<Item = String> {
+    let sample = match name {
+        "font" => "16px sans-serif",
+        "flex-flow" => "row nowrap",
+        "border-radius" => "0",
+        _ => "initial",
+    };
+    sheet_css::shorthand::expand(name, sample).into_iter().map(move |(key, _)| {
+        physical_property(&key, direction).map_or(key, |side| side.into_owned())
+    })
+}
+
+/// Split a partly masked shorthand instead of clearing its unrelated sides.
+/// Preserve explicit longhands, priorities and unrelated attribute overrides.
+fn unmask_styles(properties: &mut BTreeMap<String, Option<String>>, edited: &HashSet<String>, direction: Direction) -> Result<bool, String> {
+    let mut changed = false;
+    let mut keep: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut put = |name: String, value: Option<String>| {
+        let important = |v: &Option<String>| v.as_ref().is_some_and(|s| split_important(s).1);
+        // A null suppresses the template's declaration. It cannot cancel a
+        // concrete value supplied by another local declaration.
+        if value.is_none() {
+            keep.entry(name).or_default();
+        } else if !keep.get(&name).is_some_and(important) || important(&value) {
+            keep.insert(name, value);
+        }
+    };
+    for (name, value) in properties.iter() {
+        let parts: Vec<_> = longhands(name, direction).collect();
+        if !parts.iter().any(|k| edited.contains(k)) {
+            put(name.clone(), value.clone());
+            continue;
+        }
+        if parts.iter().all(|k| edited.contains(k)) {
+            changed = true;
+            continue;
+        }
+        // A null override just suppresses the template shorthand. It cannot
+        // mask a newly authored longhand, so retain that suppression.
+        let Some(value) = value else { put(name.clone(), None); continue };
+        let (raw, important) = split_important(value);
+        let expanded = sheet_css::shorthand::expand(name, &raw);
+        if raw.contains("var(") || expanded.is_empty() {
+            return Err(tr!("This local shorthand cannot be split safely. Edit it in CSS before sharing the style.").into());
+        }
+        changed = true;
+        for (key, mut part) in expanded {
+            if edited.contains(physical_property(&key, direction).as_deref().unwrap_or(&key)) { continue; }
+            if important { part.push_str(" !important"); }
+            put(key, Some(part));
+        }
+    }
+    if changed { *properties = keep; }
+    Ok(changed)
+}
+
 impl Editor {
+    fn style_direction(&self, id: &str) -> Direction {
+        self.styled.by_id.get(id).map(|&i| self.styled.nodes[i].style.direction).unwrap_or_default()
+    }
+
     pub fn target_style(&self) -> Option<&ComputedStyle> {
         let id = self.style_target()?;
         Some(&self.styled.nodes[*self.styled.by_id.get(&id)?].style)
@@ -101,7 +164,7 @@ impl Editor {
         }
     }
 
-    pub(super) fn local_style_operation(&self, doc: &Document, id: &str, mut styles: BTreeMap<String, Option<String>>) -> Result<Option<Operation>, String> {
+    pub(super) fn inspector_style_operations(&self, doc: &Document, id: &str, mut styles: BTreeMap<String, Option<String>>) -> Result<Vec<Operation>, String> {
         let element = doc.element(id).ok_or("Select an element to style.")?;
         if styles.len() == 1 && let Some(value) = styles.remove("gap") {
             styles.insert(self.main_gap().into(), value);
@@ -113,11 +176,27 @@ impl Editor {
             let Some(value) = value else { continue };
             local_value(&self.inspection, id, key, value)?;
         }
-        styles.retain(|key, v| element.styles.get(key.as_str()) != v.as_ref());
-        if styles.is_empty() { return Ok(None); }
+        let overrides = self.shared_style_instance.as_ref().and_then(|iid| doc.instances.get(iid))
+            .and_then(|inst| inst.overrides.get(id)).and_then(Override::styles);
+        styles.retain(|key, v| element.styles.get(key.as_str()) != v.as_ref() || overrides.is_some_and(|local| {
+            // Reapplying the current template value can still unmask a side
+            // covered by a local shorthand (or the other way round).
+            let direction = self.style_direction(id);
+            let changed: HashSet<_> = longhands(key, direction).collect();
+            local.keys().any(|name| longhands(name, direction).any(|part| changed.contains(&part)))
+        }));
+        if styles.is_empty() { return Ok(Vec::new()); }
         if let Some(instance) = bound_instance(doc, id) {
+            if styles.contains_key("display") && self.target_style().is_some_and(|s| s.display == sheet_css::style::Display::None)
+                && element.styles.get("display").is_some_and(|v| v == "none") && !self.has_local("display")
+            {
+                return Err("The component hides this layer. Change its visibility prop before changing layout.".into());
+            }
+            if let Some(ops) = self.shared_style_operations(doc, id, &styles)? {
+                return Ok(ops);
+            }
             if styles.len() == 1 && styles.values().next() == Some(&None) {
-                let Some(mut value) = instance.overrides.get(id).cloned() else { return Ok(None) };
+                let Some(mut value) = instance.overrides.get(id).cloned() else { return Ok(Vec::new()) };
                 let (properties, has_attributes) = match &mut value {
                     Override::Attributes { attributes, properties } => (properties, !attributes.is_empty()),
                     Override::CustomProperties { properties } => (properties, false),
@@ -125,20 +204,62 @@ impl Editor {
                 };
                 let old = properties.len();
                 properties.retain(|k, _| !styles.contains_key(k));
-                if properties.len() == old { return Ok(None); }
-                return Ok(Some(if properties.is_empty() && !has_attributes {
+                if properties.len() == old { return Ok(Vec::new()); }
+                return Ok(vec![if properties.is_empty() && !has_attributes {
                     Operation::InstanceClearOverride { instance_id: instance.id.clone(), id: id.to_owned() }
                 } else {
                     Operation::InstanceSetOverride { instance_id: instance.id.clone(), id: id.to_owned(), value }
-                }));
-            }
-            if styles.contains_key("display") && self.target_style().is_some_and(|s| s.display == sheet_css::style::Display::None)
-                && element.styles.get("display").is_some_and(|v| v == "none") && !self.has_local("display")
-            {
-                return Err("The component hides this layer. Change its visibility prop before changing layout.".into());
+                }]);
             }
         }
-        style_operation(doc, id, styles).map(Some).ok_or_else(|| "This layer has an incompatible override. Edit the component prop instead.".into())
+        style_operation(doc, id, styles).map(|op| vec![op]).ok_or_else(|| "This layer has an incompatible override. Edit the component prop instead.".into())
+    }
+
+    pub(super) fn patch_inspector_css(&mut self, db: &Db, id: &str, styles: BTreeMap<String, Option<String>>, label: &str) {
+        match self.shared_style_operations(&self.doc, id, &styles) {
+            Ok(Some(ops)) => self.transact_reviewed(db, &Transaction::new(label, ops)),
+            Ok(None) => self.patch_styles(db, id, styles, label),
+            Err(message) => self.status = Some(message),
+        }
+    }
+
+    /// Apply visual edits to the template. Discard only the matching masks on
+    /// the selected copy. Other copies' explicit overrides still take priority.
+    pub(super) fn shared_style_operations(&self, doc: &Document, id: &str, styles: &BTreeMap<String, Option<String>>) -> Result<Option<Vec<Operation>>, String> {
+        let Some(instance) = self.shared_style_instance.as_ref().and_then(|iid| doc.instances.get(iid)) else { return Ok(None) };
+        let Some(template) = instance.bindings.get(id) else { return Ok(None) };
+        if !self.additional_selection.is_empty() || (instance.root_id == id && styles.keys().any(|key| {
+            sheet_model::is_placement(key) || matches!(key.as_str(), "width" | "height" | "min-width" | "max-width" | "min-height" | "max-height" | "box-sizing")
+        })) {
+            return Ok(None);
+        }
+        let dynamic = doc.components.get(&instance.component_id).and_then(|c| c.program.as_ref()).and_then(|p| p.parts.get(template));
+        let direction = self.style_direction(id);
+        let edited: HashSet<_> = styles.keys().flat_map(|key| longhands(key, direction)).collect();
+        if dynamic.is_some_and(|part| part.styles.keys().any(|key| longhands(key, direction).any(|k| edited.contains(&k)))) {
+            return Err(tr!("A component prop controls this style. Edit the prop instead.").into());
+        }
+        if doc.is_bound(template) { return Err(tr!("Select the nested component to edit its styles.").into()); }
+        let mut ops = vec![Operation::NodePatch {
+            id: template.clone(),
+            patch: sheet_model::ops::NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles: styles.clone().into() },
+        }];
+        if let Some(mut value) = instance.overrides.get(id).cloned() {
+            let (properties, attributes) = match &mut value {
+                Override::Attributes { attributes, properties } => (properties, !attributes.is_empty()),
+                Override::CustomProperties { properties } => (properties, false),
+                Override::Text { .. } => return Ok(None),
+            };
+            if unmask_styles(properties, &edited, direction)? {
+                let instance_id = instance.id.clone();
+                ops.push(if properties.is_empty() && !attributes {
+                    Operation::InstanceClearOverride { instance_id, id: id.into() }
+                } else {
+                    Operation::InstanceSetOverride { instance_id, id: id.into(), value }
+                });
+            }
+        }
+        Ok(Some(ops))
     }
 
     pub fn inspect_property(&mut self, property: &str, anchor: &str) {
@@ -163,7 +284,10 @@ impl Editor {
     pub fn reset_local(&mut self, db: &Db, key: &str) {
         self.property_editor = None;
         if self.has_local(key) {
+            // This action explicitly resets an override, even in shared mode.
+            let shared = self.shared_style_instance.take();
             self.set_styles(db, [(key.to_owned(), None)].into(), "Reset local style");
+            self.shared_style_instance = shared;
         }
     }
 

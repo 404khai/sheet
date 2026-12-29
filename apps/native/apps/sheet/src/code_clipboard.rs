@@ -136,7 +136,7 @@ impl Editor {
     /// The selection as portable HTML, for the system clipboard.
     pub fn selection_html(&self) -> Option<String> {
         let ids = self.copy_roots();
-        (!ids.is_empty()).then(|| ids.iter().map(|id| self.doc.portable_node_html(id)).collect())
+        (!ids.is_empty()).then(|| self.doc.clipboard_html(&ids))
     }
 }
 

@@ -730,6 +730,10 @@ impl<'d> Writer<'d> {
             .cloned()
             .and_then(|root| self.template(&c, &root, 1))
             .unwrap_or_else(|| "null".into());
+        let body = if self.standalone && self.doc.responsive_component(id) {
+            let css = js_string(&self.doc.component_css(id));
+            format!("[h.el(\"style\").attr(\"data-component-css\", \"\").children({css}), {body}]")
+        } else { body };
         if self.patched.iter().any(|pid| self.doc.template_owner(pid).as_deref() == Some(&c.id)) {
             uses_view_input = true;
             fields.push(

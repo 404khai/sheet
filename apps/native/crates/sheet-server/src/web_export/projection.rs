@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use sheet_model::{Condition, Document, Node, Override, PropKind, StyleRule, code::Styling, interactions::Action};
+use sheet_model::html::SCOPE_MARKER;
 
 /// Only rule out impossible subjects. Ancestors, states, attributes, and query conditions
 /// can all change on the receiving page, so a match against today's layout isn't enough.
@@ -10,6 +11,7 @@ struct Subjects {
     tags: HashSet<String>,
     classes: HashSet<String>,
     ids: HashSet<String>,
+    scopes: HashSet<String>,
     dynamic_class: bool,
     dynamic_id: bool,
     dynamic_values: bool,
@@ -20,6 +22,7 @@ impl Subjects {
         let mut subjects = Self::default();
         for element in doc.nodes.values().filter_map(Node::as_element) {
             subjects.tags.insert(element.tag.to_ascii_lowercase());
+            subjects.scopes.extend(element.attributes.keys().filter(|k| k.starts_with(SCOPE_MARKER)).map(ToString::to_string));
             if let Some(id) = element.attributes.get("id") { subjects.ids.insert(id.clone()); }
             if let Some(class) = element.attributes.get("class") {
                 subjects.classes.extend(class.split_ascii_whitespace().map(str::to_owned));
@@ -29,18 +32,21 @@ impl Subjects {
             }
             for interaction in doc.interactions(&element.id) {
                 if let Action::ToggleClass { class, .. } = interaction.action { subjects.classes.insert(class); }
+                else if let Action::SetAttribute { name, .. } = interaction.action && name.starts_with(SCOPE_MARKER) { subjects.scopes.insert(name); }
             }
         }
         if react {
             for component in doc.components.values().filter(|c| c.template_root_ids.iter().any(|id| doc.nodes.contains_key(id))) {
                 for prop in &component.props {
                     if let PropKind::Attribute { attribute, .. } = &prop.kind {
+                        if attribute.starts_with(SCOPE_MARKER) { subjects.scopes.insert(attribute.clone()); }
                         subjects.dynamic_class |= attribute == "class";
                         subjects.dynamic_id |= attribute == "id";
                     }
                 }
                 if let Some(program) = &component.program {
                     for part in program.parts.values() {
+                        subjects.scopes.extend(part.attrs.keys().filter(|k| k.starts_with(SCOPE_MARKER)).cloned());
                         subjects.dynamic_class |= part.attrs.contains_key("class");
                         subjects.dynamic_id |= part.attrs.contains_key("id");
                         subjects.dynamic_values |= !part.styles.is_empty() || !part.forward.is_empty() || !part.attrs.is_empty();
@@ -61,6 +67,7 @@ impl Subjects {
             subject.tag.as_deref().is_none_or(|tag| matches!(tag, "*" | "div") || self.tags.contains(tag))
                 && (self.dynamic_id || subject.id.as_ref().is_none_or(|id| self.ids.contains(id)))
                 && (self.dynamic_class || subject.classes.iter().all(|name| self.classes.contains(name)))
+                && subject.attrs.iter().all(|(name, ..)| !name.starts_with(SCOPE_MARKER) || self.scopes.contains(name))
         })
     }
 }
