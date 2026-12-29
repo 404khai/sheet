@@ -111,7 +111,9 @@ Sheet runs no JavaScript runtime and never writes to your source files automatic
 
 ### Motion inspector
 
-Select a frame to see [the transitions and animations inside it](images/inspector-motion.png). Click a child layer’s row to [see its controls](images/inspector-motion-layer.png). Motion that runs only on hover, press or focus shows its trigger. The inspector also lists prototype transitions, animation actions and automatic rotation in Three.js scenes.
+Select a frame to see [the transitions and animations inside it](images/inspector-motion.png). Click a child layer’s row to [see its controls](images/inspector-motion-layer.png). The inspector also lists prototype transitions, animation actions and automatic rotation in Three.js scenes.
+
+Motion that runs only on hover, press or focus shows its trigger. A rule like `button:hover:active` appears under [**Hover + press**](images/inspector-motion-combined.png). Effects that already run on hover stay in the hover row.
 
 The selected layer’s first CSS transition and animation have editable controls.
 
