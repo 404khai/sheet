@@ -282,6 +282,32 @@ fn named((doc, l): &(Document, Layout), name: &str) -> [f32; 4] {
 }
 
 #[test]
+fn positioned_edges_keep_fractional_sizes_and_ancestor_offsets() {
+    let page = lay_html(
+        r#"<main style="position:absolute;left:0;top:0;width:200px;height:100px">
+        <div style="position:absolute;left:10.5px;top:3.25px;width:100px;height:60px">
+            <div id="rule" style="position:absolute;left:0;top:1.25px;width:0.5px;height:20.5px"></div>
+            <div id="bar" style="position:absolute;left:0.25px;right:0.5px;bottom:1px;height:0.5px"></div>
+            <div id="label" style="position:absolute;left:1.25px;top:4.5px;width:50px;line-height:16.5px">Label</div>
+        </div></main>"#,
+    );
+    assert_eq!(named(&page, "rule"), [10.5, 4.5, 0.5, 20.5]);
+    assert_eq!(named(&page, "bar"), [10.75, 61.75, 99.25, 0.5]);
+    let text = page.1.boxes.iter().find(|b| matches!(b.content, Content::Text(_))).expect("text leaf");
+    assert_eq!(&text.rect[..2], &[11.75, 7.75]);
+}
+
+#[test]
+fn fixed_box_keeps_subpixel_content_and_bounds() {
+    let (_, layout) = lay_html(r#"<div style="position:fixed;left:8.5px;top:12.25px;width:10.5px;height:8.5px;padding:0.25px;box-sizing:border-box"></div>"#);
+    let b = &layout.boxes[layout.boxes[0].children[0]];
+    assert_eq!(b.rect, [8.5, 12.25, 10.5, 8.5]);
+    assert_eq!(b.content_size, (10.0, 8.0));
+    assert_eq!(b.hit_bounds, [8.5, 12.25, 19.0, 20.75]);
+    assert_eq!(b.paint_bounds, b.hit_bounds);
+}
+
+#[test]
 fn math_functions_resolve_against_the_containing_block() {
     for (container, value, want) in [
         (400, "clamp(120px, 10%, 300px)", 120.0),

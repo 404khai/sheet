@@ -845,26 +845,41 @@ fn collect(
     boxes: &mut Vec<LaidBox>,
 ) -> Option<usize> {
     let m = meta.get_mut(usize::from(id))?;
-    // Rounding both edges of a flex item can lose almost a pixel. Reflowing at that
-    // width would wrap a label whose measured max-content width fitted on one line.
-    let l = if matches!(m.content, Content::Text(_)) { tree.unrounded(id) } else { tree.rounded(id) };
-    let (dx, dy) = if m.anonymous { (0.0, 0.0) } else { relative_offset(&st.nodes[m.styled].style) };
-    let x = origin.0 + l.location.x + dx;
-    let y = origin.1 + l.location.y + dy;
+    let style = &st.nodes[m.styled].style;
+    let positioned = !m.anonymous && matches!(style.position, Position::Absolute | Position::Fixed);
+    let exact = tree.unrounded(id);
+    let rounded = tree.rounded(id);
+    let (dx, dy) = if m.anonymous { (0.0, 0.0) } else { relative_offset(style) };
+    // A whole-point snap can erase a hairline or make measured text wrap. Keep
+    // direct pixel geometry while preserving the grid for boards and margin pins.
+    let text = matches!(m.content, Content::Text(_));
+    let board = style.position == Position::Absolute && st.nodes[m.styled].parent == Some(0);
+    let inset = &style.inset;
+    let axis = |size: &Length, start: &Length, end: &Length, before: f32, after: f32| {
+        let direct = positioned && before == 0.0 && after == 0.0;
+        let anchor = if start.is_auto() { end } else { start };
+        let fixed = size.fixed().is_some() || (size.is_auto() && start.fixed().is_some() && end.fixed().is_some());
+        let offset = if text || (direct && !board && anchor.fixed().is_some()) { exact } else { rounded };
+        let extent = if text || (direct && fixed) { exact } else { rounded };
+        (offset, extent)
+    };
+    let (left, horizontal) = axis(&style.width, &inset.left, &inset.right, exact.margin.left, exact.margin.right);
+    let (top, vertical) = axis(&style.height, &inset.top, &inset.bottom, exact.margin.top, exact.margin.bottom);
+    let x = origin.0 + left.location.x + dx;
+    let y = origin.1 + top.location.y + dy;
+    let (w, h) = (horizontal.size.width, vertical.size.height);
     let index = boxes.len();
     let content_size = (
-        (l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right - l.scrollbar_size.width).max(0.0),
-        (l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom - l.scrollbar_size.height).max(0.0),
+        (w - horizontal.padding.left - horizontal.padding.right - horizontal.border.left - horizontal.border.right - horizontal.scrollbar_size.width).max(0.0),
+        (h - vertical.padding.top - vertical.padding.bottom - vertical.border.top - vertical.border.bottom - vertical.scrollbar_size.height).max(0.0),
     );
-    // Borders are drawn at the width they are authored with, and so is the padding inside them.
-    let exact = tree.unrounded(id);
     let [padding, margin] = [exact.padding, exact.margin].map(|sides| [sides.top, sides.right, sides.bottom, sides.left]);
     let gap = tree.gap(id);
     let ex = exact_origin.0 + exact.location.x + dx;
     let ey = exact_origin.1 + exact.location.y + dy;
     let unrounded = [ex, ey, exact.size.width, exact.size.height];
-    let rect = [x, y, l.size.width, l.size.height];
-    let own = [x, y, x + l.size.width.max(0.0), y + l.size.height.max(0.0)];
+    let rect = [x, y, w, h];
+    let own = [x, y, x + w.max(0.0), y + h.max(0.0)];
     let content = std::mem::replace(&mut m.content, Content::Box);
     boxes.push(LaidBox { unrounded, padding, margin, gap, content_size, styled: m.styled, anonymous: m.anonymous, unclipped_svg: false, content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() });
     let kids = tree.children(id);

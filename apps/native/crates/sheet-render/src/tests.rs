@@ -881,6 +881,20 @@ fn thumbnail_or_skip(sample: Document, size: (f32, f32)) -> Option<Vec<u8>> {
 }
 
 #[test]
+fn half_point_rule_occupies_one_device_pixel_at_double_scale() {
+    let base = Document::empty("d", "D", 0.);
+    let html = "<main style='position:absolute;width:24px;height:16px;background:white'>\
+        <div style='position:absolute;left:10.5px;top:2px;width:0.5px;height:12px;background:black'></div></main>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let page = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let Some(c) = capture_or_skip(page, &opts(Some(&plan.roots[0]), 2.)) else { return };
+    let image = decode(&c);
+    assert!(near(image.get_pixel(20, 12), [255; 3]));
+    assert!(near(image.get_pixel(21, 12), [0; 3]));
+    assert!(near(image.get_pixel(22, 12), [255; 3]));
+}
+
+#[test]
 fn thumbnails_focus_a_separate_frame_but_keep_overlapping_layers_together() {
     let size = (100.0, 60.0);
     let mut page = doc();
@@ -1217,6 +1231,18 @@ fn selected_static_faces_report_real_weights_including_substitutions() {
         let fonts = fonts::for_element(&doc, id, &inspected[id]);
         assert_eq!(fonts, [fonts::ResolvedFont { family: family.into(), weight: rendered as f32, substituted: request != rendered }]);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn system_ui_uses_the_macos_ui_face_even_after_a_missing_family() {
+    let native = fonts::sample("System Font", 400, false, "Window");
+    assert!(!native.is_empty());
+    for name in ["system-ui", "-apple-system", "BlinkMacSystemFont", "ui-sans-serif", "Missing Face, system-ui"] {
+        let fonts = fonts::sample(name, 400, false, "Window");
+        assert_eq!(fonts[0].family, native[0].family, "{name}");
+    }
+    assert_eq!(crate::text_host::family("sans-serif"), rune::Family::Sans);
 }
 
 #[test]
