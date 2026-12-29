@@ -20,6 +20,7 @@ pub struct PreviewOptions {
     preserve_alpha: bool,
     preview_devices: bool,
     check_nested_svg: bool,
+    limit_image_decode: bool,
     pdf_pixel_budget: Option<u64>,
 }
 
@@ -214,7 +215,7 @@ fn needed_image_side(scene: &Scene, scale: f32) -> Option<u32> {
         return None;
     }
     let [rx, ry, rw, rh] = scene.region;
-    let mut max_side = 0.0_f32;
+    let mut max_side = 0.0_f64;
     let mut has_image = false;
     for b in &scene.layout.boxes {
         if b.anonymous {
@@ -243,17 +244,37 @@ fn needed_image_side(scene: &Scene, scale: f32) -> Option<u32> {
         if has_bg_url || is_shader || transformed {
             return None;
         }
-        if !matches!(s.object_fit, ObjectFit::Fill | ObjectFit::Contain | ObjectFit::ScaleDown) {
+        let required = match (&b.content, s.object_fit) {
+            (Content::Image { src }, ObjectFit::Fill) => {
+                let Some((nw, nh)) = scene.images.natural_size(src) else {
+                    if scene.images.skipped(src).is_some_and(|reason| reason != "pending") {
+                        continue;
+                    }
+                    return None;
+                };
+                if !nw.is_finite() || !nh.is_finite() || nw <= 0.0 || nh <= 0.0 {
+                    return None;
+                }
+                let (nw, nh) = (f64::from(nw), f64::from(nh));
+                let (req_w, req_h) = (f64::from(b.rect[2]) * f64::from(scale), f64::from(b.rect[3]) * f64::from(scale));
+                req_w.max(req_h).max(req_w * nh / nw).max(req_h * nw / nh)
+            }
+            (Content::Image { .. }, ObjectFit::Contain | ObjectFit::ScaleDown) => {
+                f64::from(b.rect[2].max(b.rect[3]) * scale)
+            }
+            _ => return None,
+        };
+        if !required.is_finite() || required >= 4096.0 {
             return None;
         }
         has_image = true;
-        max_side = max_side.max(b.rect[2].max(b.rect[3]) * scale);
+        max_side = max_side.max(required);
     }
     if !has_image || max_side <= 0.0 || !max_side.is_finite() {
         return None;
     }
-    let side = max_side.ceil() as u32;
-    (side < 4096).then_some(side.max(1))
+    let side = max_side.ceil();
+    (side < 4096.0).then_some((side as u32).max(1))
 }
 
 /// Apply the root-local crop and output scale after layout, just before rasterization.
@@ -264,7 +285,7 @@ pub fn preview(doc: Arc<Document>, opts: &CaptureOptions<'_>, request: PreviewOp
     let (region, scale) = request.fit(w, h, opts.pixel_ratio)?;
     scene.region = [left + region[0], top + region[1], region[2], region[3]];
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(side) = needed_image_side(&scene, scale) {
+    if request.limit_image_decode && let Some(side) = needed_image_side(&scene, scale) {
         scene.images = scene.images.at_most(side);
     }
     let transparent = request.preserve_alpha && opts.format != ImageFormat::Jpeg && opts.root.is_some_and(|id| {
@@ -286,7 +307,7 @@ impl PreviewOptions {
     /// Full-size capture with the same layer transparency as `capture`, plus
     /// diagnostics from the frame that produced the exported bytes.
     pub fn for_export() -> Self {
-        Self { scale: 1., max_pixels: None, region: None, preserve_alpha: true, preview_devices: false, check_nested_svg: false, pdf_pixel_budget: None }
+        Self { scale: 1., max_pixels: None, region: None, preserve_alpha: true, preview_devices: false, check_nested_svg: false, limit_image_decode: false, pdf_pixel_budget: None }
     }
 
     /// Report nested SVG images whose presence in a flattened PDF cannot be verified.
@@ -309,7 +330,7 @@ impl PreviewOptions {
         if region.is_some_and(|r| r.iter().any(|n| !n.is_finite()) || r[2] <= 0. || r[3] <= 0.) {
             return Err(CaptureError::InvalidPreview("Use finite region coordinates and positive width and height in CSS pixels."));
         }
-        Ok(Self { scale, max_pixels, region, preserve_alpha: false, preview_devices: false, check_nested_svg: false, pdf_pixel_budget: None })
+        Ok(Self { scale, max_pixels, region, preserve_alpha: false, preview_devices: false, check_nested_svg: false, limit_image_decode: true, pdf_pixel_budget: None })
     }
 
     fn fit(self, width: f32, height: f32, ratio: f32) -> Result<([f32; 4], f32), CaptureError> {
@@ -495,4 +516,38 @@ mod tests {
 fn pdf_page_budget_checks_rounded_pixels_without_downscaling() {
     assert_eq!(PreviewOptions::for_pdf_page(110).fit(5.1, 5., 2.).unwrap().1, 2.);
     assert!(PreviewOptions::for_pdf_page(109).fit(5.1, 5., 2.).is_err());
+    assert!(PreviewOptions::new(0.5, None, None).unwrap().limit_image_decode);
+    assert!(!PreviewOptions::for_export().limit_image_decode);
+    assert!(!PreviewOptions::for_pdf().limit_image_decode);
+    assert!(!PreviewOptions::for_pdf_page(110).limit_image_decode);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn needed_image_side_respects_source_aspect_for_object_fit_fill() {
+    let make_scene = |nat_w: u32, nat_h: u32, box_w: u32, box_h: u32| {
+        let html = format!(
+            "<div style='position:absolute;left:0;top:0;width:{box_w}px;height:{box_h}px'>\
+             <img src='asset:img' style='display:block;width:{box_w}px;height:{box_h}px'></div>"
+        );
+        let doc = Document::empty("fill", "Fill", 0.0);
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("frame");
+        let doc = Arc::new(doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("insert").document);
+        let frame = doc.visible_roots(&None)[0].clone();
+        let images = crate::Images::new(Arc::new(move |id| {
+            if id != "img" { return None; }
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(nat_w, nat_h, image::Rgba([10, 20, 30, 255]))
+                .write_to(&mut png, image::ImageFormat::Png).ok()?;
+            Some(png.into_inner())
+        }), false);
+        let opts = CaptureOptions { root: Some(&frame), width: 1200.0, pixel_ratio: 1.0, format: ImageFormat::Png, images: &images };
+        scene(doc, &opts, false).expect("scene")
+    };
+    let extreme = make_scene(4000, 40, 200, 200);
+    assert_eq!(needed_image_side(&extreme, 0.5), None);
+    let stretched = make_scene(400, 40, 200, 200);
+    assert_eq!(needed_image_side(&stretched, 0.5), Some(1000));
+    let matched = make_scene(3560, 2220, 1780, 1110);
+    assert_eq!(needed_image_side(&matched, 0.5), Some(890));
 }

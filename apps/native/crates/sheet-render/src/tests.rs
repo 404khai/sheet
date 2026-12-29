@@ -2353,6 +2353,35 @@ fn a_clipped_offscreen_frame_is_skipped_by_single_frame_capture() {
 }
 
 #[test]
+fn clipped_frame_rect_rejects_unbounded_styles_and_default_box_tags() {
+    let parse = |html: &str| {
+        let doc = Document::empty("clip", "Clip", 0.0);
+        let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("html");
+        let doc = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("insert").document;
+        let id = doc.visible_roots(&None)[0].clone();
+        doc.element(&id).cloned().expect("element")
+    };
+    let rect = |html: &str| crate::capture::clipped_frame_rect(&parse(html));
+    let frame = |tag: &str, extra: &str| {
+        format!("<{tag} style='position:absolute;overflow:hidden;left:500px;top:0;width:40px;height:40px;{extra}'></{tag}>")
+    };
+    assert_eq!(rect(&frame("div", "")), Some([500.0, 0.0, 40.0, 40.0]));
+    assert_eq!(rect(&frame("div", "overflow-x:visible;overflow-y:visible")), None);
+    assert_eq!(rect(&frame("div", "overflow-x:visible")), None);
+    assert_eq!(rect("<div style='position:absolute;overflow:hidden !important;overflow-x:visible;left:500px;top:0;width:40px;height:40px'></div>"), Some([500.0, 0.0, 40.0, 40.0]));
+    assert_eq!(rect(&frame("div", "margin-inline-start:-600px")), None);
+    assert_eq!(rect(&frame("div", "padding-block:10px")), None);
+    assert_eq!(rect(&frame("div", "border-inline:2px solid red")), None);
+    assert_eq!(rect(&frame("div", "inline-size:600px")), None);
+    assert_eq!(rect(&frame("div", "inset-inline:0")), None);
+    assert_eq!(rect(&frame("div", "writing-mode:vertical-rl")), None);
+    assert_eq!(rect(&frame("div", "direction:rtl")), None);
+    assert_eq!(rect(&frame("div", "clip-path:inset(0)")), None);
+    assert_eq!(rect(&frame("p", "")), None);
+    assert_eq!(rect(&frame("h1", "")), None);
+}
+
+#[test]
 fn a_scaled_preview_decodes_images_at_output_size() {
     let doc = Document::empty("scale", "Scale", 0.0);
     let html = "<div style='position:absolute;left:0;top:0;width:200px;height:100px'>\
@@ -2362,8 +2391,11 @@ fn a_scaled_preview_decodes_images_at_output_size() {
     let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("frame");
     let doc = Arc::new(doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("insert").document);
     let frame = doc.visible_roots(&None)[0].clone();
-    let images = Images::new(Arc::new(|id| {
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = reads.clone();
+    let images = Images::new(Arc::new(move |id| {
         if id != "big" { return None; }
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut png = std::io::Cursor::new(Vec::new());
         image::RgbaImage::from_pixel(400, 200, image::Rgba([20, 120, 220, 255]))
             .write_to(&mut png, image::ImageFormat::Png).ok()?;
@@ -2371,16 +2403,46 @@ fn a_scaled_preview_decodes_images_at_output_size() {
     }), false);
     let options = CaptureOptions { images: &images, ..opts(Some(&frame), 1.0) };
     let request = crate::capture::PreviewOptions::new(0.5, None, None).expect("options");
-    let shot = match crate::capture::preview(doc, &options, request) {
+    let shot = match crate::capture::preview(doc.clone(), &options, request) {
         Ok(shot) => shot,
-        Err(CaptureError::Gpu(_) | CaptureError::Cpu(_)) => return,
+        Err(CaptureError::Gpu(e)) if std::env::var("RUNE_ALLOW_NO_GPU").is_ok() => {
+            eprintln!("skipping: no GPU ({e})");
+            return;
+        }
         Err(e) => panic!("preview failed: {e}"),
     };
     assert_eq!((shot.image.width, shot.image.height), (100, 50));
     assert_eq!(shot.skipped_images.len(), 1);
     assert_eq!(shot.skipped_images[0].reason, "missing");
+    let reads_after_preview = reads.load(std::sync::atomic::Ordering::Relaxed);
     let decoded = images.thumb("asset:big", 100).expect("decoded at preview side");
     assert_eq!(decoded.size(), (100, 50));
+    assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), reads_after_preview, "preview already cached the 100px decode");
+
+    // Export previews must not apply the preview decode limit.
+    let export_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let export_count = export_reads.clone();
+    let export_images = Images::new(Arc::new(move |id| {
+        if id != "big" { return None; }
+        export_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(400, 200, image::Rgba([20, 120, 220, 255]))
+            .write_to(&mut png, image::ImageFormat::Png).ok()?;
+        Some(png.into_inner())
+    }), false);
+    let export_opts = CaptureOptions { images: &export_images, ..opts(Some(&frame), 1.0) };
+    match crate::capture::preview(doc, &export_opts, crate::capture::PreviewOptions::for_export()) {
+        Ok(_) => {}
+        Err(CaptureError::Gpu(e)) if std::env::var("RUNE_ALLOW_NO_GPU").is_ok() => {
+            eprintln!("skipping: no GPU ({e})");
+            return;
+        }
+        Err(e) => panic!("export preview failed: {e}"),
+    }
+    let reads_after_export = export_reads.load(std::sync::atomic::Ordering::Relaxed);
+    let full = export_images.get("asset:big").expect("decoded at full size");
+    assert_eq!(full.0.size(), (400, 200));
+    assert_eq!(export_reads.load(std::sync::atomic::Ordering::Relaxed), reads_after_export, "export already cached the full-size decode");
 }
 
 #[test]

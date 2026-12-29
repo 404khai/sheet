@@ -530,12 +530,90 @@ impl Selection {
 
 /// Conservative border-box rect of a top-level frame whose inline styles clip all descendants
 /// and cannot paint outside its own box. Returns `None` when layout is needed to know its bounds.
-fn clipped_frame_rect(e: &sheet_model::ElementNode) -> Option<[f32; 4]> {
-    if e.styles.get("display").is_some_and(|d| d.trim().eq_ignore_ascii_case("none")) {
+pub(crate) fn clipped_frame_rect(e: &sheet_model::ElementNode) -> Option<[f32; 4]> {
+    if !matches!(
+        e.tag.to_ascii_lowercase().as_str(),
+        "div" | "section" | "article" | "main" | "header" | "footer" | "nav" | "aside" | "form" | "figcaption"
+    ) {
+        return None;
+    }
+    if e.styles.get("display").is_some_and(|d| {
+        let (val, _) = sheet_css::cascade::split_important(d);
+        val.trim().eq_ignore_ascii_case("none")
+    }) {
         return Some([0.0, 0.0, 0.0, 0.0]);
     }
-    let clips = |k: &str| e.styles.get(k).is_some_and(|v| matches!(v.trim(), "hidden" | "clip"));
-    if !(clips("overflow") || (clips("overflow-x") && clips("overflow-y"))) {
+    // Allowlist only properties that cannot change border-box geometry or paint outside it.
+    let safe_prop = |k: &str| -> bool {
+        k.starts_with("--")
+            || matches!(
+                k,
+                "position" | "display" | "left" | "top" | "width" | "height"
+                    | "overflow" | "overflow-x" | "overflow-y"
+                    | "box-sizing" | "color" | "opacity" | "visibility" | "z-index"
+                    | "cursor" | "pointer-events" | "user-select"
+                    | "border-radius" | "border-top-left-radius" | "border-top-right-radius"
+                    | "border-bottom-right-radius" | "border-bottom-left-radius"
+                    | "mix-blend-mode" | "isolation" | "backdrop-filter"
+                    | "background" | "background-color" | "background-image" | "background-size"
+                    | "background-position" | "background-position-x" | "background-position-y"
+                    | "background-repeat" | "background-clip" | "background-origin"
+                    | "background-attachment" | "background-blend-mode"
+                    | "font" | "font-family" | "font-size" | "font-weight" | "font-style"
+                    | "font-variant" | "font-variant-numeric" | "font-feature-settings"
+                    | "font-stretch" | "font-optical-sizing"
+                    | "line-height" | "letter-spacing" | "word-spacing" | "word-break"
+                    | "white-space" | "overflow-wrap" | "word-wrap"
+                    | "text-align" | "text-decoration" | "text-decoration-line"
+                    | "text-decoration-color" | "text-decoration-style" | "text-transform"
+                    | "text-overflow" | "text-shadow" | "text-indent" | "text-wrap"
+                    | "flex" | "flex-direction" | "flex-wrap" | "flex-flow"
+                    | "gap" | "row-gap" | "column-gap"
+                    | "grid-template-columns" | "grid-template-rows" | "grid-auto-flow"
+                    | "grid-auto-rows" | "grid-auto-columns" | "grid-gap"
+                    | "grid-row-gap" | "grid-column-gap"
+                    | "align-items" | "align-content" | "justify-content" | "justify-items"
+                    | "place-items" | "place-content" | "order"
+            )
+    };
+    let mut overflow_x: Option<(bool, String)> = None;
+    let mut overflow_y: Option<(bool, String)> = None;
+    for (key, raw) in &e.styles {
+        let k = key.as_str();
+        if !safe_prop(k) {
+            return None;
+        }
+        match k {
+            "overflow" => {
+                let (val, imp) = sheet_css::cascade::split_important(raw);
+                let mut count = 0usize;
+                sheet_css::shorthand::expand_into("overflow", &val, |lk, lv| {
+                    count += 1;
+                    let slot = match lk {
+                        "overflow-x" => &mut overflow_x,
+                        "overflow-y" => &mut overflow_y,
+                        _ => return,
+                    };
+                    if slot.as_ref().is_none_or(|(prev_imp, _)| imp >= *prev_imp) {
+                        *slot = Some((imp, lv.trim().to_ascii_lowercase()));
+                    }
+                });
+                if count != 2 {
+                    return None;
+                }
+            }
+            "overflow-x" | "overflow-y" => {
+                let (val, imp) = sheet_css::cascade::split_important(raw);
+                let slot = if k == "overflow-x" { &mut overflow_x } else { &mut overflow_y };
+                if slot.as_ref().is_none_or(|(prev_imp, _)| imp >= *prev_imp) {
+                    *slot = Some((imp, val.trim().to_ascii_lowercase()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let clips = |o: Option<(bool, String)>| o.is_some_and(|(_, v)| matches!(v.as_str(), "hidden" | "clip"));
+    if !(clips(overflow_x) && clips(overflow_y)) {
         return None;
     }
     let px = |k: &str| -> Option<f32> {
@@ -543,22 +621,6 @@ fn clipped_frame_rect(e: &sheet_model::ElementNode) -> Option<[f32; 4]> {
         let n = if v == "0" { 0.0 } else { v.strip_suffix("px")?.parse::<f32>().ok()? };
         n.is_finite().then_some(n)
     };
-    for key in e.styles.keys() {
-        let k = key.as_str();
-        if matches!(
-            k,
-            "transform" | "filter" | "box-shadow" | "outline" | "outline-width" | "outline-style"
-                | "outline-offset" | "right" | "bottom" | "inset" | "margin" | "margin-left"
-                | "margin-top" | "margin-right" | "margin-bottom" | "min-width" | "max-width"
-                | "min-height" | "max-height" | "padding" | "padding-left" | "padding-top"
-                | "padding-right" | "padding-bottom" | "border" | "border-width" | "border-left"
-                | "border-top" | "border-right" | "border-bottom" | "border-left-width"
-                | "border-top-width" | "border-right-width" | "border-bottom-width"
-                | "zoom" | "scale" | "translate" | "rotate"
-        ) {
-            return None;
-        }
-    }
     let (x, y, w, h) = (px("left")?, px("top")?, px("width")?, px("height")?);
     (w >= 0.0 && h >= 0.0).then_some([x, y, w, h])
 }
