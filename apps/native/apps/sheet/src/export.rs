@@ -7,7 +7,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use rune::Tx;
-use sheet_model::{NodeId, PageId};
+use sheet_model::{Document, Node, NodeId, PageId};
 use sheet_server::export::SvgSettings;
 
 use crate::App;
@@ -93,21 +93,22 @@ struct PreviewTarget {
 
 impl PreviewTarget {
     fn of(ed: &Editor) -> Self {
+        let format = ed.panel_format();
         Self {
             doc: Arc::downgrade(&ed.doc),
             scope: ed.export_scope(Source::Panel),
-            format: ed.export_format,
-            svg: (ed.export_format == ExportFormat::Svg).then_some((ed.export_scale, ed.export_outline_text)),
-            embed_fonts: ed.export_format == ExportFormat::Html && ed.export_embed_fonts,
+            format,
+            svg: (format == ExportFormat::Svg).then_some((ed.export_scale, ed.export_outline_text)),
+            embed_fonts: format == ExportFormat::Html && ed.export_embed_fonts,
         }
     }
 
     fn current(&self, ed: &Editor) -> bool {
         self.doc.ptr_eq(&Arc::downgrade(&ed.doc))
             && self.scope == ed.export_scope(Source::Panel)
-            && self.format == ed.export_format
-            && self.svg == (ed.export_format == ExportFormat::Svg).then_some((ed.export_scale, ed.export_outline_text))
-            && self.embed_fonts == (ed.export_format == ExportFormat::Html && ed.export_embed_fonts)
+            && self.format == ed.panel_format()
+            && self.svg == (self.format == ExportFormat::Svg).then_some((ed.export_scale, ed.export_outline_text))
+            && self.embed_fonts == (self.format == ExportFormat::Html && ed.export_embed_fonts)
     }
 }
 
@@ -127,9 +128,54 @@ pub struct Jobs {
     pub last_svg_notes: Vec<Message>,
     /// A page with many desktop frames only needs one scan per layout.
     mobile_page: std::cell::Cell<Option<(u64, bool)>>,
+    /// Keep scene validation out of the per-frame inspector paint.
+    scene: std::cell::RefCell<Option<(std::sync::Weak<Document>, NodeId, bool)>>,
+}
+
+/// Follow wrappers around a scene, but never silently discard the rest of a
+/// web or mobile design just because one of its illustrations is a 3D layer.
+fn scene_only(doc: &Document, root: &str) -> bool {
+    let index = doc.index();
+    let mut id = root;
+    while let Some(element) = doc.element(id) {
+        if element.attributes.contains_key(sheet_model::three::ATTRIBUTE) {
+            return doc.three_scene(Some(id)).is_ok();
+        }
+        let mut children = index.children(id).iter().filter(|child| {
+            !doc.layer_state(child).hidden && !matches!(doc.nodes.get(child), Some(Node::Text(t)) if t.text.trim().is_empty())
+        });
+        let Some(only) = children.next() else { return false };
+        if children.next().is_some() { return false; }
+        id = only;
+    }
+    false
 }
 
 impl Editor {
+    pub(crate) fn can_export_selection(&self) -> bool {
+        self.selected.as_ref().is_some_and(|id| self.doc.nodes.contains_key(id) && !self.doc.is_page_node(id))
+    }
+
+    /// Only the selected layer can opt into Three.js. A scene elsewhere on the
+    /// page must never take over a web export, even with Page selected.
+    pub(crate) fn scene_selection(&self) -> bool {
+        let Some(id) = self.selected.as_ref() else { return false };
+        if !self.additional_selection.is_empty() { return false; }
+        let mut cache = self.exports.scene.borrow_mut();
+        if let Some((doc, layer, scene)) = &*cache && layer == id && doc.as_ptr() == Arc::as_ptr(&self.doc) {
+            return *scene;
+        }
+        let scene = scene_only(&self.doc, id);
+        *cache = Some((Arc::downgrade(&self.doc), id.clone(), scene));
+        scene
+    }
+
+    pub(crate) fn panel_format(&self) -> ExportFormat {
+        if self.scene_selection() { return ExportFormat::Three; }
+        if self.export_format == ExportFormat::Three { return ExportFormat::Html; }
+        self.export_format
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_pending_export(&self) -> bool {
         !self.exports.pending.is_empty()
@@ -324,7 +370,18 @@ impl App {
 
     pub fn save_export(&mut self, tx: &mut Tx) {
         let (Some(ed), Ok(db)) = (self.editor(), &self.db) else { return };
-        match ed.export_request(db) {
+        if !ed.can_export_selection() { return; }
+        self.save_request(tx, ed.export_request(db));
+    }
+
+    /// The explicit PNG shortcut always captures pixels, independent of the inspector.
+    pub fn export_png(&mut self, tx: &mut Tx) {
+        let (Some(ed), Ok(db)) = (self.editor(), &self.db) else { return };
+        self.save_request(tx, ed.export_request_for(db, ExportFormat::Png, Source::Layers));
+    }
+
+    fn save_request(&mut self, tx: &mut Tx, file: Result<(String, Request), String>) {
+        match file {
             Ok(file) => self.prepare_one(Kind::Save, tx, file, |name, bytes, notes| Ok(Output::File(name, bytes, notes))),
             Err(err) => self.show_error(notice!("The export could not be made ({{0}}). The design is unchanged.", err).english()),
         }
@@ -340,7 +397,7 @@ impl App {
 
     pub fn copy_png(&mut self, tx: &mut Tx) {
         let (Some(ed), Ok(db)) = (self.editor(), &self.db) else { return };
-        if ed.export_format != ExportFormat::Png { return; }
+        if !ed.can_export_selection() || ed.panel_format() != ExportFormat::Png { return; }
         let file = match ed.export_request(db) {
             Ok(file) => file,
             Err(err) => return self.show_error(err),
@@ -354,6 +411,7 @@ impl App {
 
     pub fn preview_code(&mut self, tx: &mut Tx) {
         let (Some(ed), Ok(db)) = (self.editor(), &self.db) else { return };
+        if !ed.can_export_selection() || ed.panel_format().is_image() { return; }
         let preview = CodePreview::blank(ed);
         match ed.export_request(db) {
             Ok((name, mut request)) => {
@@ -366,7 +424,7 @@ impl App {
     }
 
     pub fn copy_tsx(&mut self, tx: &mut Tx) {
-        let Some(ed) = self.editor().filter(|ed| ed.export_format == ExportFormat::Expo) else { return };
+        let Some(ed) = self.editor().filter(|ed| ed.panel_format() == ExportFormat::Expo) else { return };
         let scope = ed.export_scope(Source::Panel);
         if !ed.expo_available(&scope) { return; }
         let request = scope.request(ExportFormat::ExpoTsx, 1., false, false);

@@ -303,6 +303,7 @@ pub struct Editor {
     pub comment_ui: crate::comments::ReviewUi,
     pub comment_draft: TextEdit,
     pub show_resolved: bool,
+    /// Last choice in the format picker. A scene has its own fixed format.
     pub export_format: ExportFormat,
     pub export_scale: f32,
     pub export_preview: Option<crate::panels::ExportPreview>,
@@ -439,6 +440,7 @@ pub struct Editor {
     pub(crate) motion_root: Option<NodeId>,
     pub(crate) motion_gen: u64,
     pub inspection: sheet_css::cascade::Inspection,
+    pub(crate) related_motion: crate::motion::Related,
     pub rendered_fonts: Vec<sheet_render::fonts::ResolvedFont>,
     pub(crate) property_editor: Option<appearance::PropertyEditor>,
     pub(crate) common_styles: Vec<StyleGroup>,
@@ -979,6 +981,7 @@ impl Editor {
             motion_root: None,
             motion_gen: 0,
             inspection: Default::default(),
+            related_motion: Default::default(),
             rendered_fonts: Vec::new(),
             property_editor: None,
             common_styles: Vec::new(),
@@ -1096,6 +1099,7 @@ impl Editor {
     }
 
     pub fn set_right(&mut self, db: &Db, tab: RightTab) {
+        if tab == RightTab::Export && !self.can_export_selection() { return; }
         self.right = tab;
         self.right_open = true;
         self.page_inspector = tab == RightTab::Design && self.selected.is_none();
@@ -1240,7 +1244,7 @@ impl Editor {
     /// Layer commands and presets target the layers regardless of the panel setting.
     pub fn export_scope(&self, source: crate::export::Source) -> crate::export::Scope {
         use crate::export::{Scope, Source};
-        if source == Source::Panel && !self.export_selection {
+        if source == Source::Panel && !self.export_selection && !self.scene_selection() {
             return Scope::Page(self.page.clone());
         }
         let mut selected = HashSet::new();
@@ -1264,18 +1268,22 @@ impl Editor {
 
     /// The file the Export tab makes, and its name. JSON always contains the entire document.
     pub fn export_request(&self, db: &Db) -> Result<(String, Request), String> {
-        use crate::export::{Scope, Source};
-        let scope = if self.export_format == ExportFormat::Json { Scope::Page(None) } else { self.export_scope(Source::Panel) };
-        if self.export_format.is_mobile() && !self.expo_available(&scope) {
+        self.export_request_for(db, self.panel_format(), crate::export::Source::Panel)
+    }
+
+    pub(crate) fn export_request_for(&self, db: &Db, format: ExportFormat, source: crate::export::Source) -> Result<(String, Request), String> {
+        use crate::export::Scope;
+        let scope = if format == ExportFormat::Json { Scope::Page(None) } else { self.export_scope(source) };
+        if format.is_mobile() && !self.expo_available(&scope) {
             return Err(tr!("Select a phone or tablet frame, or choose a page with mobile frames.").into());
         }
-        if self.export_format != ExportFormat::Svg { scope.single()?; }
+        if format != ExportFormat::Svg { scope.single()?; }
         let base = match &scope {
             Scope::Selection { first, rest } if rest.is_empty() => self.layer_file_base(first),
             _ => slug(&db.design_name(&self.design.id).map_err(|e| say(&e))?),
         };
-        let request = scope.request(self.export_format, self.export_scale, self.export_embed_fonts, self.export_outline_text);
-        Ok((format!("{base}.{}", self.export_format.ext()), request))
+        let request = scope.request(format, self.export_scale, self.export_embed_fonts, self.export_outline_text);
+        Ok((format!("{base}.{}", format.ext()), request))
     }
 
     /// Reuse a fully measured, committed page. Pointer previews and stale
@@ -2041,6 +2049,7 @@ impl Editor {
         }
         self.page = page;
         self.selected = None;
+        self.additional_selection.clear();
         self.sync_stage_fields();
         self.fitted = false;
     }
@@ -2677,12 +2686,17 @@ impl Editor {
 
     /// The inspector's editable rows for the selection.
     pub fn sync_fields(&mut self) {
+        if !self.can_export_selection() {
+            if self.right == RightTab::Export { self.right = RightTab::Design; }
+            self.close_export_preview();
+        }
         self.refresh_common_styles();
         self.fields.clear();
         self.quick.clear();
         self.text_edit = None;
         self.property_editor = None;
         self.inspection = Default::default();
+        self.related_motion = Default::default();
         self.rendered_fonts.clear();
         let Some(id) = self.selected.clone() else {
             self.sync_stage_fields();
@@ -2833,21 +2847,13 @@ impl Editor {
             .filter(|(doc, layout)| Arc::ptr_eq(doc, &self.doc) && Arc::ptr_eq(layout, &self.layout))
             .filter(|_| self.page.is_none() && !self.styled.sibling_selectors && self.styled.by_id.contains_key(target))
             .and_then(|_| self.doc.top_of(target));
-        let (mut rules, mut matched) = if let Some(root) = root {
-            let roots = [root.to_owned()];
-            (
-                sheet_css::rules::rules_for_roots(&self.doc, viewport, target, &roots),
-                StyledTree::inspect_roots(&self.doc, &roots, env, &targets, &sizes, Default::default(), None),
-            )
-        } else {
-            (
-                sheet_css::rules::rules_for(&self.doc, viewport, target),
-                StyledTree::inspect(&self.doc, &self.page, env, &targets, &sizes, Default::default()),
-            )
-        };
+        let roots = root.map_or_else(|| self.doc.visible_root_ids(&self.page), |id| std::borrow::Cow::Owned(vec![id.to_owned()]));
+        let mut rules = sheet_css::rules::rules_for_roots(&self.doc, viewport, target, &roots);
+        let mut matched = StyledTree::inspect_roots(&self.doc, &roots, env, &targets, &sizes, Default::default(), None);
         // Tailwind's preflight resets every element it covers; listing it would bury the rest.
         rules.retain(|r| r.sheet != sheet_model::tailwind::BASE_STYLESHEET);
         self.inspection = matched.remove(target).unwrap_or_default();
+        self.related_motion = crate::motion::Related::inspect(self, target, &roots, env, &sizes);
         self.rendered_fonts = sheet_render::fonts::for_element(&self.doc, target, &self.inspection);
         // The keyframes the animation plays sit with the rules, so the CSS list shows them.
         if let Some(name) = Motion::Animation.effective(&self.inspection.declared).map(|l| l.parts[0].clone()) {

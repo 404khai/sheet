@@ -206,7 +206,7 @@ impl Command {
             Comments => editor_view::open_right(s, RightTab::Comments),
             History => editor_view::open_right(s, RightTab::History),
             Export => editor_view::open_right(s, RightTab::Export),
-            ExportPng => crate::panels::export_png(s, tx),
+            ExportPng => s.export_png(tx),
             NewPage => s.with_editor(|e, db| e.add_page(db)),
             NextPage | PreviousPage => {
                 if let Some(e) = s.editor_mut() {

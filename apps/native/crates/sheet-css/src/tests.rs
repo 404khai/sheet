@@ -6,6 +6,21 @@ use crate::length::Length;
 use crate::style::{ComputedStyle, Display, FlexDirection};
 
 #[test]
+fn motion_candidates_include_repeated_inline_styles_and_input_only_rules() {
+    use crate::cascade::MotionHint;
+    let doc = Document::empty("d", "Motion", 0.);
+    let html = "<style>main:hover .badge {animation: flash 2s} .fade {transition-duration: .2s}</style>
+        <main><i class='badge'></i><i class='fade'></i><i style='transition:all .2s'></i><i style='transition:all .2s'></i><b></b></main>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let doc = doc.apply(&sheet_model::Transaction::new("Motion", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&doc, &doc.roots, Env { viewport: (800., 600.) });
+    let ids = doc.index();
+    let children = ids.children(&doc.roots[0]);
+    let flags: Vec<_> = children.iter().map(|id| tree.nodes[tree.by_id[id]].motion).collect();
+    assert_eq!(flags, [MotionHint::Interactive, MotionHint::Declared, MotionHint::Declared, MotionHint::Declared, MotionHint::None]);
+}
+
+#[test]
 fn resetting_a_custom_property_reveals_the_fallback_instead_of_the_inherited_value() {
     let style = style_of("<style>:root{--surface:red}</style><nav style='--surface:INITIAL;background-color:var(--surface,#ee4411)'></nav>");
     assert_eq!(style.background_color.to_hex(), "#ee4411");
@@ -382,6 +397,57 @@ fn live_selectors_track_the_input_node_separately_from_the_styled_subject() {
     let live = StyledTree::live_styles(&d, &d.roots, env, &Default::default(), hover, &HashSet::from(["btn".into()]));
     assert_eq!(live.tree.nodes[live.tree.by_id["btn"]].style.color, Rgba::rgb8(0, 0, 255));
     assert_eq!(live.declarations["btn"]["color"], "blue !important");
+}
+
+#[test]
+fn input_probes_preserve_compounds_and_match_the_full_sibling_cascade() {
+    use crate::cascade::{DynamicState, LiveInput, StyleProbes};
+    use std::collections::{HashMap, HashSet};
+    let html = "<style>
+        main {container-type:inline-size; --speed:120ms}
+        main:hover {--speed:190ms}
+        button:nth-child(even):hover:active {animation:flash var(--speed)}
+        button:hover:active + button {transition:opacity 100ms}
+        button:active:hover ~ button:last-of-type {animation-name:sweep}
+        button:focus-visible:hover {animation-name:glow}
+        @container (min-width:400px) {button:nth-child(2):hover {transition:color var(--speed)}}
+        </style><main><button>A</button><button>B</button><button>C</button><button>D</button></main>";
+    let base = Document::empty("d", "Probes", 0.);
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("buttons");
+    let doc = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let env = Env { viewport: (900., 600.) };
+    let sizes = HashMap::from([(doc.roots[0].clone(), (500., 200.))]);
+    let index = doc.index();
+    let buttons = index.children(&doc.roots[0]);
+    let second = &buttons[1];
+    let ids = buttons.iter().cloned().collect::<HashSet<_>>();
+    let mut probes = StyleProbes::new(&doc, &doc.roots, env, &sizes, &ids);
+    let inputs = &probes.inputs[second];
+    let pressed = *inputs.keys().find(|state| state.contains(LiveInput::Active)).expect("hover and press");
+    assert_eq!(pressed.iter().collect::<Vec<_>>(), [LiveInput::Hover, LiveInput::Active]);
+    assert!(buttons[1..].iter().all(|id| inputs[&pressed].contains(id)));
+    let focus = *inputs.keys().find(|state| state.contains(LiveInput::FocusVisible)).expect("hover and keyboard focus");
+    assert!(focus.contains(LiveInput::Hover));
+    let live = StyledTree::live_styles(&doc, &doc.roots, env, &sizes, Default::default(), &ids);
+    for input in [LiveInput::Hover, LiveInput::Active] {
+        assert!(live.inputs[second][&input].contains(second));
+    }
+    let over = DynamicState { hovered: Some(second), ..Default::default() };
+    let down = DynamicState { active: Some(second), ..over };
+    let focused = DynamicState { focus: Some(second), focus_visible: true, ..over };
+    for (group, state) in [(pressed, down), (focus, focused), (LiveInput::Hover.into(), over), (pressed, down)] {
+        let expected = StyledTree::live_declarations(&doc, &doc.roots, env, &sizes, state, &ids);
+        for id in buttons {
+            let value = probes.probe(second, group, &HashSet::from([id.clone()]));
+            assert_eq!(value[id], expected[id], "state {group:?} on {id}");
+        }
+    }
+    let down = probes.probe(second, pressed, &ids);
+    assert_eq!(down[second]["animation"], "flash 190ms");
+    assert_eq!(down[second]["transition"], "color 190ms");
+    assert_eq!(down[&buttons[2]]["transition"], "opacity 100ms");
+    assert_eq!(down[&buttons[3]]["animation-name"], "sweep");
+    assert!(!probes.probe(&buttons[0], pressed, &ids)[second].contains_key("animation"));
 }
 
 #[test]

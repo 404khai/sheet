@@ -212,6 +212,7 @@ impl Tab {
                 next.editing_shared_props = ed.editing_shared_props;
                 next.kit_placed = ed.kit_placed;
                 next.inspection = ed.inspection;
+                next.related_motion = ed.related_motion;
                 next.rules = ed.rules;
                 next.rendered_fonts = ed.rendered_fonts;
                 next.common_styles = ed.common_styles;

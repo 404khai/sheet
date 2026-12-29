@@ -3109,6 +3109,370 @@ fn canvas_secondary_press_keeps_both_layers_for_copy_as_svg() {
 }
 
 #[test]
+fn motion_lists_the_owners_in_a_frame_and_navigates_to_their_editable_fields() {
+    use crate::motion::Motion;
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<style>
+            :root { --speed: 180ms }
+            .submit { transition: transform var(--speed) ease-out; animation: rise 420ms ease-in 50ms }
+            .submit:hover { transform: translateY(-4px) }
+            .muted { transition: color .1s; animation: rise 400ms }
+            @keyframes rise { from { opacity: 0 } to { opacity: 1 } }
+            @keyframes unused { from { opacity: 1 } to { opacity: 0 } }
+            </style>
+            <main data-name='Sign in' style='width:960px;height:640px'>
+                <section><button class='submit' data-name='Continue'>Continue</button></section>
+                <p class='muted' style='transition:none;animation:none'>No motion</p>
+            </main>"));
+        ed.add_rect(db, [980., 0., 40., 40.]);
+        ed.set_style(db, "transition", Some("opacity 1s".into()));
+        ed.select(Some(ed.doc.roots[0].clone()));
+    });
+    let (mut rt, _) = export_runtime(app);
+    let ed = rt.state.editor().expect("editor");
+    let revision = ed.revision();
+    let root = ed.selected.clone().expect("frame");
+    let button = ed.index.children(&ed.index.children(&root)[0])[0].clone();
+    assert!(ed.motion_layer(Motion::Transition).is_none());
+    assert!(ed.motion_layer(Motion::Animation).is_none());
+    for kind in [Motion::Transition, Motion::Animation] {
+        let tracks = ed.related_motion.tracks(kind);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].owner, button);
+    }
+    let row = "motion/transition/related/0";
+    rt.update(|_, tx| tx.scroll_into_view_in("inspector", "selection/motion"));
+    rt.settle_all();
+    let shown = rt.elements();
+    for (key, value) in [(row, "180ms"), ("motion/animation/related/0", "420ms")] {
+        let label = shown.iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label.as_deref()).expect("motion row");
+        assert!(label.contains("Continue") && label.contains(value), "{label}");
+    }
+    rt.click(row);
+    rt.frame(0.016);
+    rt.settle_all();
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.selected.as_ref(), Some(&button));
+    assert_eq!(ed.revision(), revision);
+    assert!(ed.related_motion.transitions.is_empty() && ed.related_motion.animations.is_empty());
+    for (field, value) in [("transition/duration", "180"), ("animation/duration", "420"), ("animation/delay", "50")] {
+        assert_eq!(ed.quick.iter().find(|f| f.name == field).expect("field").edit.text, value);
+    }
+    assert!(rt.find("motion/transition/property").is_some() && rt.find("motion/animation/name").is_some());
+    rt.update(|app, _| app.with_editor(|ed, db| {
+        ed.clear_motion(db, Motion::Animation);
+        ed.select(Some(root.clone()));
+        assert!(ed.related_motion.animations.is_empty());
+        ed.undo(db);
+        assert_eq!(ed.related_motion.animations.len(), 1);
+        ed.toggle_layer_state(db, &button, false);
+        assert!(ed.related_motion.transitions.is_empty() && ed.related_motion.animations.is_empty());
+    }));
+}
+
+#[test]
+fn long_motion_lists_scroll_to_later_owners() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        let rows = (0..60).map(|i| format!("<button data-name='Row {i}'>Go</button>")).collect::<String>();
+        assert!(ed.paste_html(db, &format!("<style>button {{transition:color 150ms}}</style><main>{rows}</main>")));
+    });
+    let (mut rt, _) = export_runtime(app);
+    let ed = rt.state.editor().expect("editor");
+    let last = ed.index.children(ed.selected.as_deref().expect("frame"))[59].clone();
+    assert_eq!(ed.related_motion.transitions.len(), 60);
+    let list = "motion/transition/related";
+    let key = "motion/transition/related/59";
+    rt.update(|_, tx| tx.scroll_into_view_in("inspector", list));
+    rt.settle_all();
+    rt.frame(0.016);
+    assert!(rt.find("motion/transition/related/0").is_some());
+    assert!(rt.find(key).is_none());
+    rt.update(|_, tx| tx.scroll_to_bottom_instant(list));
+    rt.frame(0.016);
+    rt.settle_all();
+    rt.click(key);
+    assert_eq!(rt.state.editor().expect("editor").selected, Some(last));
+}
+
+#[test]
+fn motion_keeps_state_only_rules_out_of_the_resting_style() {
+    use crate::motion::{Effect, Motion};
+    use sheet_css::cascade::LiveInput;
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<style>
+            main:hover button { transition-property: opacity; transition-duration: .15s; opacity: .8 }
+            button:focus-visible { animation-name: pulse; animation-duration: 1.5s }
+            button:active { transition: transform 110ms linear; transform: scale(.9) }
+            @media (max-width: 10px) { button { animation: missing .3s } }
+            @keyframes pulse { 50% { opacity: .4 } }
+            </style><main><button>Go</button></main>"));
+        let frame = ed.selected.clone().expect("frame");
+        let button = ed.index.children(&frame)[0].clone();
+        for id in [&frame, &button] {
+            ed.select(Some(id.clone()));
+            let track = |kind, state: LiveInput| ed.related_motion.tracks(kind).iter().find_map(|track| match &track.effect {
+                Effect::Css(layer, Some(inputs)) if *inputs == state.into() && track.owner == button => Some(layer.parts.clone()),
+                _ => None,
+            }).expect("state motion");
+            assert_eq!(track(Motion::Transition, LiveInput::Hover)[0], "opacity");
+            assert_eq!(track(Motion::Transition, LiveInput::Active)[1], "110ms");
+            assert_eq!(track(Motion::Animation, LiveInput::FocusVisible)[0], "pulse");
+            assert!(ed.motion_layer(Motion::Transition).is_none() && ed.motion_layer(Motion::Animation).is_none());
+            assert_eq!(ed.related_motion.animations.len(), 1);
+            assert_eq!(ed.related_motion.transitions.len(), 2);
+        }
+    });
+}
+
+#[test]
+fn motion_probes_hover_and_press_together_without_overwriting_local_controls() {
+    use crate::motion::{Effect, Motion};
+    use sheet_css::cascade::LiveInput;
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<style>
+            button:hover:active {animation:flash .2s}
+            button:active:hover {transition:transform 150ms}
+            @keyframes flash {50%{opacity:.5}}
+            </style><main><button>Go</button></main>"));
+        let frame = ed.selected.clone().expect("frame");
+        let button = ed.index.children(&frame)[0].clone();
+        let revision = ed.revision();
+        for id in [&frame, &button] {
+            ed.select(Some(id.clone()));
+            for (kind, name) in [(Motion::Animation, "flash"), (Motion::Transition, "transform")] {
+                assert!(ed.motion_layer(kind).is_none());
+                let [track] = ed.related_motion.tracks(kind) else { panic!("expected one combined track for {kind:?}") };
+                assert_eq!(track.owner, button);
+                let Effect::Css(layer, Some(inputs)) = &track.effect else { panic!("interactive CSS") };
+                assert_eq!(layer.parts[0], name);
+                assert_eq!(inputs.iter().collect::<Vec<_>>(), [LiveInput::Hover, LiveInput::Active]);
+            }
+        }
+        assert_eq!(ed.revision(), revision);
+    });
+}
+
+#[test]
+fn combined_motion_only_lists_tracks_added_by_the_combination() {
+    use crate::motion::Effect;
+    use sheet_css::cascade::LiveInput;
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<style>
+            button:hover {transition:color .2s}
+            button:active {animation:hold .5s}
+            button:hover:active {animation:hold .5s, flash .2s}
+            </style><main><button>Go</button></main>"));
+        let tracks = &ed.related_motion;
+        assert_eq!(tracks.transitions.len(), 1, "the hover transition is already shown");
+        assert_eq!(tracks.animations.len(), 2, "the press animation is already shown");
+        let Effect::Css(layer, Some(inputs)) = &tracks.animations[1].effect else { panic!("combined CSS") };
+        assert_eq!(layer.parts[0], "flash");
+        assert_eq!(inputs.iter().collect::<Vec<_>>(), [LiveInput::Hover, LiveInput::Active]);
+    });
+}
+
+#[test]
+fn motion_sees_a_hover_variable_inherited_by_the_animated_layer() {
+    use crate::motion::Effect;
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<style>main:hover{--effect:flash .2s ease-out}@keyframes flash{50%{opacity:.5}}</style>
+            <main><span style='animation:var(--effect, none)'>Status</span></main>"));
+        let tracks = &ed.related_motion.animations;
+        assert_eq!(tracks.len(), 1);
+        assert!(matches!(&tracks[0].effect, Effect::Css(layer, Some(inputs)) if inputs.contains(sheet_css::cascade::LiveInput::Hover) && layer.parts[0] == "flash"));
+    });
+}
+
+#[test]
+fn motion_includes_prototype_actions_and_extra_css_tracks_but_skips_instant_navigation() {
+    use sheet_model::interactions::{Action, Interaction, Transition, Trigger, ATTRIBUTE};
+    use sheet_model::{Operation, Transaction, ops::NodePatch};
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 500., 360., "Next");
+        let frame = ed.selected.clone().expect("frame");
+        ed.add_rect(db, [540., 0., 90., 40.]);
+        let id = ed.selected.clone().expect("button");
+        let actions = [
+            Action::Navigate { frame: frame.clone(), transition: Transition::Slide },
+            Action::Navigate { frame, transition: Transition::Instant },
+            Action::PlayAnimation { target: id.clone(), name: "shine".into() },
+        ];
+        let interactions: Vec<_> = actions.into_iter().enumerate().map(|(i, action)| Interaction {
+            id: format!("item-{i}"), trigger: Trigger::Click, action,
+        }).collect();
+        let attributes = [(ATTRIBUTE.into(), Some(serde_json::to_string(&interactions).expect("interactions")))].into();
+        let styles = [("transition".into(), Some("opacity 120ms, transform 300ms".into()))].into();
+        ed.transact(db, Transaction::new("Link", vec![Operation::NodePatch {
+            id, patch: NodePatch::Element { tag: None, attributes, styles },
+        }]));
+        assert_eq!(ed.related_motion.transitions.len(), 2);
+        assert_eq!(ed.related_motion.animations.len(), 1);
+    });
+}
+
+#[test]
+fn export_tab_needs_a_layer_even_after_a_page_switch_or_shortcut() {
+    use crate::editor::RightTab;
+    let mut app = svg_editor();
+    app.with_editor(|ed, db| {
+        ed.select(None);
+        ed.set_right(db, RightTab::Design);
+    });
+    let (mut rt, _) = export_runtime(app);
+    let check_page = |rt: &mut rune::Runtime<App>| {
+        rt.frame(0.016);
+        rt.settle_all();
+        let ed = rt.state.editor().expect("editor");
+        assert_eq!(ed.selected, None);
+        assert_eq!(ed.right, RightTab::Design);
+        for key in ["right-tabs/design", "right-tabs/comments", "right-tabs/history", "page-settings"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        for key in ["right-tabs/export", "panel/export", "export/save", "export/preview", "export/code-preview"] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
+    };
+    check_page(&mut rt);
+    rt.update(|app, _| crate::editor_view::open_right(app, RightTab::Export));
+    check_page(&mut rt);
+    rt.update(|app, _| app.with_editor(|ed, db| {
+        ed.select(Some(ed.doc.roots[0].clone()));
+        ed.set_right(db, RightTab::Design);
+    }));
+    rt.frame(0.016);
+    rt.settle_all();
+    rt.click("right-tabs/export");
+    rt.frame(0.016);
+    assert!(rt.find("export/save").is_some());
+    rt.click("export/group/code");
+    rt.frame(0.016);
+    rt.click("export/what/page");
+    rt.frame(0.016);
+    rt.click("export/code-preview");
+    settle_export(&mut rt, |rt| rt.find("export/code-preview-box").is_some());
+    rt.update(|app, _| app.with_editor(|ed, db| {
+        ed.select(None);
+        assert!(ed.export_code_preview.is_none());
+        ed.set_right(db, RightTab::Design);
+    }));
+    check_page(&mut rt);
+    rt.update(|app, _| app.with_editor(|ed, db| {
+        ed.select(Some(ed.doc.roots[0].clone()));
+        ed.set_right(db, RightTab::Export);
+        ed.add_page(db);
+        assert_ne!(ed.right, RightTab::Export);
+        ed.set_right(db, RightTab::Design);
+    }));
+    check_page(&mut rt);
+}
+
+#[test]
+fn export_follows_the_selected_scene_and_restores_web_choices_on_the_same_page() {
+    use crate::editor::{ExportFormat, RightTab};
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let data = include_str!("../../../crates/sheet-model/tests/fixtures/three.json");
+    let html = format!("<main data-name='Sign in' style='width:1200px;height:800px'>Website</main>
+        <section data-name='Orbit' style='width:640px;height:480px'><div data-sheet-three='{data}' style='width:100%;height:100%'></div></section>");
+    app.with_editor(|ed, db| {
+        let plan = ed.doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("designs");
+        ed.transact(db, sheet_model::Transaction::new("Designs", plan.operations));
+        ed.select(Some(ed.doc.roots[0].clone()));
+        ed.set_right(db, RightTab::Export);
+    });
+    let (mut rt, _) = export_runtime(app);
+    let roots = rt.state.editor().expect("editor").doc.roots.clone();
+    let select = |rt: &mut rune::Runtime<App>, id: &str| {
+        rt.update(|app, _| app.with_editor(|ed, db| {
+            ed.select(Some(id.to_owned()));
+            ed.set_right(db, RightTab::Export);
+        }));
+        rt.frame(0.016);
+        rt.settle_all();
+    };
+    rt.click("export/group/code");
+    rt.frame(0.016);
+    for key in ["html", "ts", "json"] {
+        assert!(rt.find(&format!("export/format/{key}")).is_some(), "{key}");
+    }
+    assert!(rt.find("export/format/three").is_none());
+    rt.click("export/format/ts");
+    rt.click("export/what/page");
+    rt.frame(0.016);
+    assert!(rt.find("export/format/three").is_none(), "a scene elsewhere on the page");
+    select(&mut rt, &roots[1]);
+    for key in ["export/format/three", "export/filename", "export/code-preview", "export/save"] {
+        assert!(rt.find(key).is_some(), "{key}");
+    }
+    for key in ["export/group", "export/format", "export/what", "export/scale", "export/check", "export/copy", "export/preview"] {
+        assert!(rt.find(key).is_none(), "{key}");
+    }
+    rt.click("export/code-preview");
+    settle_export(&mut rt, |rt| rt.find("export/code-preview-box").is_some());
+    let ed = rt.state.editor().expect("editor");
+    assert!(ed.export_code_preview.as_ref().expect("source").text.contains("new THREE.BoxGeometry"));
+    let expected = ed.doc.to_three(Some(&roots[1])).expect("scene");
+    let scene = ed.index.children(&roots[1])[0].clone();
+    rt.click("export/save");
+    settle_export(&mut rt, |rt| rt.file_dialog().is_some());
+    assert_eq!(rt.file_dialog().expect("dialog").1.file_name.as_deref(), Some("orbit.ts"));
+    let dir = tempfile::tempdir().expect("export folder");
+    let path = dir.path().join("orbit.ts");
+    rt.resolve_file_dialog(Some(path.clone())).expect("save");
+    rt.frame(0.016);
+    assert_eq!(std::fs::read_to_string(path).expect("TypeScript"), expected);
+    select(&mut rt, &scene);
+    assert!(rt.find("export/format/three").is_some());
+    assert!(rt.find("export/code-preview-box").is_none());
+    select(&mut rt, &roots[0]);
+    assert!(rt.find("export/format/three").is_none());
+    assert!(rt.find("export/format/ts").is_some());
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.panel_format(), ExportFormat::EffectUi);
+    assert!(!ed.export_selection);
+}
+
+#[test]
+fn a_scene_inside_a_web_page_does_not_replace_the_page_export() {
+    use crate::editor::ExportFormat;
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let data = include_str!("../../../crates/sheet-model/tests/fixtures/three.json");
+    app.with_editor(|ed, db| {
+        let html = format!("<main data-name='Three.js'><header>Shop</header>
+            <section><div data-sheet-three='{data}'></div></section></main>");
+        assert!(ed.paste_html(db, &html));
+        ed.export_format = ExportFormat::Html;
+        let root = ed.selected.clone().expect("frame");
+        let title = ed.index.children(&root)[0].clone();
+        let art = ed.index.children(&root)[1].clone();
+        assert_eq!(ed.panel_format(), ExportFormat::Html, "keep web content");
+        ed.toggle_layer_state(db, &title, false);
+        assert_eq!(ed.panel_format(), ExportFormat::Three, "a wrapped scene");
+        ed.undo(db);
+        assert_eq!(ed.panel_format(), ExportFormat::Html);
+        ed.select(Some(art));
+        assert_eq!(ed.panel_format(), ExportFormat::Three);
+        ed.select_pointer(title, true);
+        assert_eq!(ed.panel_format(), ExportFormat::Html, "mixed selection");
+    });
+}
+
+#[test]
 fn expo_panel_is_mobile_only_and_exports_source_and_project_without_rebuilding_the_canvas() {
     use crate::editor::{ExportFormat, RightTab};
     let mut app = App::init_at(":memory:".into(), true);
@@ -4429,6 +4793,7 @@ fn three_spin_respects_visibility_and_reduced_motion() {
         let data = include_str!("../../../crates/sheet-model/tests/fixtures/three.json")
             .replace("\"spin\":[0,0,0]", "\"spin\":[0,1,0]");
         assert!(ed.paste_html(db, &format!("<div data-sheet-three='{data}' style='width:640px;height:420px'></div>")));
+        assert!(ed.related_motion.animations.iter().any(|t| matches!(t.effect, crate::motion::Effect::Spin)));
     });
     let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
     rt.frame(0.);

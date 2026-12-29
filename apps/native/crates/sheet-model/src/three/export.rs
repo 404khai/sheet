@@ -23,7 +23,8 @@ const SPIN: &str = r#"  function spin(object: THREE.Object3D, x: number, y: numb
 "#;
 
 impl Document {
-    pub fn to_three(&self, root: Option<&str>) -> Result<String, String> {
+    /// Resolve exactly one visible, validated scene without generating its source.
+    pub fn three_scene(&self, root: Option<&str>) -> Result<Scene, String> {
         let index = self.index();
         let roots = match root {
             Some(id) if !self.nodes.contains_key(id) => return Err("Choose an existing scene or frame.".into()),
@@ -39,7 +40,11 @@ impl Document {
         if scenes.next().is_some() {
             return Err("Select one Three.js scene to export at a time.".into());
         }
-        Scene::parse(data)?.typescript().map_err(|e| e.to_string())
+        Scene::parse(data)
+    }
+
+    pub fn to_three(&self, root: Option<&str>) -> Result<String, String> {
+        self.three_scene(root)?.typescript().map_err(|e| e.to_string())
     }
 }
 

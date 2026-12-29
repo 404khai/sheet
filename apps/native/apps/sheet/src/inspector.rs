@@ -26,6 +26,7 @@ use crate::variables::Edit as VarEdit;
 use crate::widgets::{Seg, Slide, field, field_input, ghost, icon_button, kbd, label, primary, segmented, slider, solid_sheet};
 
 mod auto_layout;
+mod motion_rows;
 mod source;
 mod selection_styles;
 mod text_range;
@@ -183,7 +184,7 @@ fn add_remove(t: &Theme, key: &str, present: bool, add: BTreeMap<String, Option<
 /// writes every row's file into a folder.
 fn export_section(t: &Theme, ed: &Editor, id: &str) -> El {
     use sheet_model::export_presets::{ExportPreset, Scale};
-    if ed.doc.element(id).is_none() {
+    if ed.doc.element(id).is_none() || ed.scene_selection() {
         return el();
     }
     let presets = match ed.export_presets() {
@@ -1545,9 +1546,10 @@ fn motion_toggle(t: &Theme, key: &str, present: bool, m: Motion) -> El {
 fn motion(t: &Theme, ed: &Editor) -> El {
     let transition = ed.motion_layer(Motion::Transition).is_some();
     let animation = ed.motion_layer(Motion::Animation).is_some();
-    let present = transition || animation;
+    let local = transition || animation;
+    let present = local || !ed.related_motion.transitions.is_empty() || !ed.related_motion.animations.is_empty();
     let playing = ed.playing.is_some();
-    let play = present.then(|| {
+    let play = local.then(|| {
         glyph(t, "motion/play".into(), if playing { "stop" } else { "play" }, playing, if playing { tr!("Stop") } else { tr!("Play on canvas") })
             .on_press(|s: &mut App, tx: &mut Tx| {
                 let clock = tx.clock();
@@ -1578,6 +1580,7 @@ fn motion(t: &Theme, ed: &Editor) -> El {
             ))
             .child(pair(captioned(t, tr!("Duration"), time("transition/duration")), captioned(t, tr!("Delay"), time("transition/delay")), "motion/transition/timing"));
     }
+    body = body.children(motion_rows::view(t, ed, Motion::Transition));
     let name = ed.motion_layer(Motion::Animation).map(|l| l.parts[0].clone()).unwrap_or_default();
     let own = own_keyframes(ed);
     // Adding an animation starts from a preset, picked from the Keyframes menu.
@@ -1603,6 +1606,7 @@ fn motion(t: &Theme, ed: &Editor) -> El {
             .child(pair(captioned(t, tr!("Duration"), time("animation/duration")), captioned(t, tr!("Delay"), time("animation/delay")), "motion/animation/timing"))
             .child(pair(captioned(t, tr!("Easing"), motion_choice(t, ed, "motion/animation/easing", Motion::Animation, "easing", &crate::motion::EASINGS_MENU, tr!("Ease"))), el().grow(1.0), "motion/animation/easing-row"));
     }
+    body = body.children(motion_rows::view(t, ed, Motion::Animation));
     section(t, tr!("Motion"), present, play, Some(body))
 }
 

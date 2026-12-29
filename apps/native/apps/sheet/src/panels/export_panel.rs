@@ -55,8 +55,7 @@ fn close_preview(t: &Theme) -> El {
         })
 }
 
-fn preview(t: &Theme, ed: &Editor, compact: bool) -> El {
-    let f = ed.export_format;
+fn preview(t: &Theme, ed: &Editor, f: Format, compact: bool) -> El {
     let heading = |title| row().w_full().items_center().justify_between().pl(6.)
         .child(label(title, ty::LABEL, t.muted_fg).key("export/preview-label"))
         .child(close_preview(t));
@@ -87,8 +86,7 @@ fn preview(t: &Theme, ed: &Editor, compact: bool) -> El {
     artwork(t, f, compact)
 }
 
-fn file(t: &Theme, ed: &Editor, scope: &Scope, compact: bool) -> El {
-    let format = ed.export_format;
+fn file(t: &Theme, ed: &Editor, format: Format, scope: &Scope, compact: bool) -> El {
     let base = match scope {
         Scope::Selection { first, rest } if rest.is_empty() && format != Format::Json => ed.layer_file_base(first),
         _ => slug(&ed.design.name),
@@ -99,9 +97,9 @@ fn file(t: &Theme, ed: &Editor, scope: &Scope, compact: bool) -> El {
     let filename = row().key("export/filename").w_full().items_center().justify_center().label(name.clone())
         .child(label(base, title, t.ink).min_w(0.).shrink().truncate().help_when_truncated(&name))
         .child(label(extension, TextStyle { weight: 460., ..title }, t.muted_fg));
-    let full = format == Format::Json;
     let description = match scope {
-        _ if full => tr!("All pages").to_owned(),
+        _ if format == Format::Three => format!("{} · TypeScript", detail(format)),
+        _ if format == Format::Json => tr!("All pages").to_owned(),
         Scope::Selection { rest, .. } if !rest.is_empty() => tr!("{{0}} layers", rest.len() + 1),
         Scope::Selection { first, .. } if format.is_image() && format != Format::Svg => {
             ed.layout.by_node.get(first).map(|&i| {
@@ -114,10 +112,15 @@ fn file(t: &Theme, ed: &Editor, scope: &Scope, compact: bool) -> El {
         Scope::Page(_) => tr!("Current page").into(),
         _ => tr!("Selection").into(),
     };
+    let subtitle = label(description, ty::XS, t.muted_fg).truncate();
+    let subtitle = match format {
+        Format::Three => subtitle.key("export/format/three").help(tr!("Export one scene as TypeScript. Install three and call mount(canvas).")),
+        _ if format.is_mobile() => subtitle.key("export/expo-note"),
+        _ => subtitle.key("export/scope-label"),
+    };
     col().key("export/file").w_full().gap(10.).items_center()
-        .child(preview(t, ed, compact))
-        .child(col().w_full().gap(3.).items_center().child(filename)
-            .child(label(description, ty::XS, t.muted_fg).key(if format.is_mobile() { "export/expo-note" } else { "export/scope-label" }).truncate()))
+        .child(preview(t, ed, format, compact))
+        .child(col().w_full().gap(3.).items_center().child(filename).child(subtitle))
 }
 
 fn categories(t: &Theme, image: bool) -> El {
@@ -135,7 +138,7 @@ fn categories(t: &Theme, image: bool) -> El {
             content = content.child(el().w_full().h(2.).fill(t.edge));
         }
         content.on_press(move |s: &mut App| {
-            if let Some(e) = s.editor_mut() && (id == "image") != e.export_format.is_image() {
+            if let Some(e) = s.editor_mut() && (id == "image") != e.panel_format().is_image() {
                 e.export_format = if id == "image" { Format::Png } else { Format::Html };
             }
         })
@@ -161,14 +164,13 @@ fn detail(f: Format) -> &'static str {
 }
 
 fn formats(t: &Theme, selected: Format, mobile: bool, compact: bool) -> El {
-    let options = Format::ALL.into_iter().filter(|f| f.is_image() == selected.is_image() && (!f.is_mobile() || mobile));
+    let options = Format::ALL.into_iter().filter(|f| *f != Format::Three && f.is_image() == selected.is_image() && (!f.is_mobile() || mobile));
     col().key("export/format").w_full().gap(2.).role("radiogroup").label(tr!("Export format")).focus_group()
         .children(options.map(|f| {
             let on = selected == f;
             let name = if f == Format::Webp { "WebP" } else { f.label() };
             let help = match f {
                 Format::Expo => tr!("Expo / React Native"),
-                Format::Three => tr!("Export one scene as TypeScript. Install three and call mount(canvas)."),
                 Format::Json => tr!("The full document, including every page. Local assets remain references."),
                 Format::Webp => tr!("WebP keeps transparency, like PNG. JPG flattens alpha over white."),
                 Format::Svg => tr!("SVG 1.1 keeps text editable unless outlined. Shader stills and smooth conic gradients use the raster scale (2× minimum)."),
@@ -194,19 +196,14 @@ fn setting(t: &Theme, key: &str, title: &'static str, value: El) -> El {
         .child(value)
 }
 
-fn options(t: &Theme, ed: &Editor) -> El {
-    let f = ed.export_format;
+fn options(t: &Theme, ed: &Editor, f: Format) -> El {
     let mut list = col().key("export/options").w_full().gap(3.);
     if f == Format::Json { return list; }
-    let area = if ed.selected.is_some() {
-        let selected = if ed.export_selection { "selection" } else { "page" };
-        let choices = [("page", tr!("Page")), ("selection", tr!("Selection"))];
-        widgets::segmented(t, "export/what", segments(&choices), selected, |s, id, _| {
-            if let Some(e) = s.editor_mut() { e.export_selection = id == "selection"; }
-        }).w(149.)
-    } else {
-        label(tr!("Current page"), ty::SM, t.ink).key("export/current-page-label")
-    };
+    let selected = if ed.export_selection { "selection" } else { "page" };
+    let choices = [("page", tr!("Page")), ("selection", tr!("Selection"))];
+    let area = widgets::segmented(t, "export/what", segments(&choices), selected, |s, id, _| {
+        if let Some(e) = s.editor_mut() { e.export_selection = id == "selection"; }
+    }).w(149.);
     list = list.child(setting(t, "export/area-label", tr!("Export area"), area));
     if f.is_image() {
         let scales = widgets::segmented(t, "export/scale", segments(&[("1", "1×"), ("2", "2×"), ("3", "3×")]), &ed.export_scale.to_string(), |s, id, _| {
@@ -284,8 +281,7 @@ fn actions(t: &Theme, f: Format, scope: &Scope) -> El {
     col().key("export/actions").w_full().px(14.).pt(10.).pb(9.).gap(5.).child(save).child(secondary)
 }
 
-fn notes(t: &Theme, ed: &Editor, scope: &Scope) -> Option<El> {
-    let f = ed.export_format;
+fn notes(t: &Theme, ed: &Editor, f: Format, scope: &Scope) -> Option<El> {
     let mut notes = Vec::new();
     if let Ok(root) = scope.single() {
         if matches!(f, Format::Html | Format::EffectUi) {
@@ -316,19 +312,27 @@ fn notes(t: &Theme, ed: &Editor, scope: &Scope) -> Option<El> {
 }
 
 pub fn view(t: &Theme, ed: &Editor) -> El {
-    let f = ed.export_format;
+    let f = ed.panel_format();
     let scope = ed.export_scope(Source::Panel);
+    let compact = ed.viewport[3] > 0. && ed.viewport[3] < 710.;
+    if f == Format::Three {
+        // A single scene is always its own TypeScript module. Keep its two
+        // actions next to the file, without a format picker or page controls.
+        return col().key("export").w_full().min_h(0.)
+            .child(col().key("export/settings").w_full().min_h(0.).shrink().px(14.).pt(12.).pb(6.)
+                .scroll(ScrollSpec::default()).scroll_edge_fade(9.).child(file(t, ed, f, &scope, compact)))
+            .child(actions(t, f, &scope));
+    }
     let mobile = !f.is_image() && ed.expo_available(&scope);
     let unavailable = f.is_mobile() && !mobile;
     let multiple = scope.single().is_err() && !matches!(f, Format::Svg | Format::Json);
-    let compact = ed.viewport[3] > 0. && ed.viewport[3] < 710.;
     let mut body = col().key("export/body").w_full().gap(if compact { 8. } else { 12. }).px(14.).py(12.);
     if !unavailable && !multiple {
-        body = body.child(file(t, ed, &scope, compact));
+        body = body.child(file(t, ed, f, &scope, compact));
     }
     body = body.child(col().w_full().gap(8.).child(categories(t, f.is_image())).child(formats(t, f, mobile, compact)));
     if f != Format::Json {
-        body = body.child(rule(t)).child(options(t, ed));
+        body = body.child(rule(t)).child(options(t, ed, f));
     }
     if unavailable {
         // Scope changed. Never save a different scope or file type silently.
@@ -337,7 +341,7 @@ pub fn view(t: &Theme, ed: &Editor) -> El {
         body = body.child(hint(t, message).key("export/group-note"))
             .child(widgets::ghost(t, "export/group-layers", tr!("Group selection")).on_press(|a: &mut App| a.with_editor(|e, db| e.group(db))));
     } else {
-        body = body.children(notes(t, ed, &scope));
+        body = body.children(notes(t, ed, f, &scope));
     }
     if ed.figma_report.is_some() {
         body = body.child(rule(t)).child(crate::figma_import::controls(t, ed.figma_report.as_ref()).key("export/import-report"));

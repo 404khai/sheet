@@ -54,6 +54,34 @@ fn samples() -> usize {
 }
 
 #[test]
+#[ignore = "selection time with interactive siblings, run with --ignored --nocapture"]
+fn motion_selection() {
+    for count in [500, 1000] {
+        for siblings in [false, true] {
+            let mut app = App::init_at(":memory:".into(), true);
+            app.create();
+            app.with_editor(|ed, db| {
+                let items = "<button class='item' style='width:100px;height:20px'>Go</button>".repeat(count);
+                let nth = if siblings { ".item:nth-child(even){color:blue}" } else { "" };
+                let css = ".item:hover{animation:flash .2s}@keyframes flash{50%{opacity:.5}}";
+                assert!(ed.paste_html(db, &format!("<style>{css}{nth}</style><main style='width:900px;height:800px'>{items}</main>")));
+                let root = ed.selected.clone().expect("frame");
+                let mut times = Vec::new();
+                for _ in 0..samples() {
+                    ed.select(None);
+                    let start = Instant::now();
+                    ed.select(Some(root.clone()));
+                    times.push(start.elapsed().as_secs_f64() * 1000.);
+                    assert_eq!(ed.related_motion.animations.len(), count);
+                }
+                times.sort_by(f64::total_cmp);
+                eprintln!("motion rows={count} nth={siblings} median={:.3}ms", times[times.len() / 2]);
+            });
+        }
+    }
+}
+
+#[test]
 #[ignore = "native Play pointer benchmark, see LATENCY.md"]
 fn play_hover() {
     for (name, transition) in [("hover", ""), ("transition", "transition:background-color 120ms linear")] {

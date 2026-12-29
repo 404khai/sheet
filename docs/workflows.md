@@ -62,7 +62,9 @@ Let the background reach the screen edges and keep controls inside the dashed sa
 
 Ask a connected agent to [build a scene](mcp-and-agents.md#build-a-threejs-scene). Resize and arrange the resulting layer like an image. In **Live**, drag across the scene to orbit the camera. Click or drag the scene first to activate its frame, then scroll over it to zoom; until then, scrolling pans the canvas. Switch to **Design** to restore the authored view. Automatic rotation respects reduced motion.
 
-In **Export → Code → Three.js**, choose one scene or a frame containing one. Save the `.ts` file, install `three` and its TypeScript declarations in your project, and give your canvas a CSS width and height. With a file named `scene.ts`, use `import mount from './scene'` and call `const dispose = mount(canvas)`. Call `dispose()` on unmount. If your app owns the render loop, import `createScene(aspect)` and call its returned `update(elapsedSeconds)` before rendering.
+Select the scene or a frame that wraps just that scene. [**Export**](images/inspector-three.png) opens directly to **Export Three.js…**. Use **Preview** to check the TypeScript. For a web page that mixes a scene with other content, select the scene layer itself.
+
+Save the `.ts` file, install `three` and its TypeScript declarations in your project, and give your canvas a CSS width and height. With a file named `scene.ts`, use `import mount from './scene'` and call `const dispose = mount(canvas)`. Call `dispose()` on unmount. If your app owns the render loop, import `createScene(aspect)` and call its returned `update(elapsedSeconds)` before rendering.
 
 The canvas and image exports use a fast vertex-lit preview. The module uses the Three.js WebGL renderer, so lighting and specular highlights can differ.
 
@@ -109,7 +111,11 @@ Sheet runs no JavaScript runtime and never writes to your source files automatic
 
 ### Motion inspector
 
-The inspector's **Motion** section edits CSS `transition` and `animation` rules directly:
+Select a frame to see [the transitions and animations inside it](images/inspector-motion.png). Click a child layer’s row to [see its controls](images/inspector-motion-layer.png). The inspector also lists prototype transitions, animation actions and automatic rotation in Three.js scenes.
+
+Motion that runs only on hover, press or focus shows its trigger. A rule like `button:hover:active` appears under [**Hover + press**](images/inspector-motion-combined.png). Effects that already run on hover stay in the hover row.
+
+The selected layer’s first CSS transition and animation have editable controls.
 
 - Pick properties, easing curves, keyframes, and repeat counts from menus, or drag-to-scrub timing values.
 - Save animation presets as reusable `@keyframes` rules.
@@ -203,7 +209,9 @@ All exports are **one-way** (they do not create a two-way synced file).
 
 Export a frame or card on its own to make it fill the browser viewport in HTML, JSX, or TSX. The same applies to an open page with one visible frame. Nested components keep their own layout. Add responsive rules to the design for changes such as stacking columns on phones.
 
-Image and PDF exports use the artwork’s bounds on open pages. A bounded page keeps its own edges. Export starts with the selected frame or layer and names the file after it; choose **Page** for everything. Right-click a frame and pick **Export as PNG…** to skip the panel. Agents pass a `rootId`.
+The [page inspector](images/inspector-page.png) shows **Design**, **Comments** and **History**. Select a layer or frame to reveal **Export**. For a [web design](images/inspector-web.png), choose **Image** or **Code**. The file starts with the selected layer’s name. Choose **Page** to export the current page.
+
+Image and PDF exports use the artwork’s bounds on open pages. A bounded page keeps its own edges. Right-click a frame and pick **Export as PNG…** to skip the panel. Agents pass a `rootId`.
 
 | Format | Where to use it | Behavior |
 | --- | --- | --- |

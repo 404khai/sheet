@@ -216,6 +216,16 @@ The first four cases run eight warmups and 100 measured iterations. For a quick 
 cargo test --locked --release -p sheet benchmarks::editing -- --ignored --exact --nocapture
 ```
 
+### Motion inspector
+
+From `apps/native`, measure selection of a frame with 500 and 1,000 buttons that animate on hover.
+
+```sh
+SHEET_BENCH_SAMPLES=5 cargo test --locked -p sheet --lib benchmarks::motion_selection -- --ignored --exact --nocapture
+```
+
+Each size runs with and without a separate `:nth-child(even)` rule. The benchmark reports the median time in milliseconds to select the frame and populate its inspector. It excludes import, deselection and rendering. After each selection it checks that Motion lists every button’s animation.
+
 ### Large designs
 
 From `apps/native`, run the same 500 screens on Page 1, on an added page and in a single section on an added page. A fourth case, `material_page_500_frames`, uses 3,000 translucent panels with CSS backdrop filters and Liquid Glass and vibrancy presets. Expect 1,500 nonzero blurs on CSS-only builds and 2,500 on builds with native materials. The other 500 panels use clear glass with an explicit zero blur.

@@ -225,6 +225,9 @@ pub trait Element: Copy {
     }
     fn is_scope(&self) -> bool;
     fn has_children(&self) -> bool;
+    /// Called after the static part matches, before a false state can
+    /// short-circuit the other input requirements in the same compound.
+    fn observe_inputs(&self, _pseudos: &[Pseudo]) {}
     /// Whether the pointer is over this element (or a descendant). A still canvas has none.
     fn hovered(&self) -> bool { false }
     fn active(&self) -> bool { false }
@@ -700,6 +703,7 @@ fn compound_matches<E: Element>(c: &Compound, e: E, budget: &mut usize) -> bool 
         if !scope_ok || c.id.is_some() || !c.classes.is_empty() || !c.attrs.is_empty() {
             return false;
         }
+        e.observe_inputs(&c.pseudos);
         return c.pseudos.iter().all(|p| pseudo_matches(p, e, budget));
     }
     if let Some(tag) = &c.tag
@@ -722,6 +726,7 @@ fn compound_matches<E: Element>(c: &Compound, e: E, budget: &mut usize) -> bool 
             return false;
         }
     }
+    e.observe_inputs(&c.pseudos);
     c.pseudos.iter().all(|p| pseudo_matches(p, e, budget))
 }
 
