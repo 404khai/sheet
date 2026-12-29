@@ -3147,6 +3147,8 @@ fn expo_panel_is_mobile_only_and_exports_source_and_project_without_rebuilding_t
         ed.select(Some(ed.index.children(&phone)[0].clone()));
         assert!(ed.export_request(db).is_err(), "a nested layer is not a screen");
         ed.select(Some(phone));
+        // Selecting a layer returns the contextual Mac inspector to Design.
+        ed.set_right(db, RightTab::Export);
         assert_eq!(ed.export_request(db).expect("mobile request").0, "inbox.zip");
     });
     rt.frame(0.016);
