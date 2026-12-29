@@ -183,7 +183,7 @@ fn add_remove(t: &Theme, key: &str, present: bool, add: BTreeMap<String, Option<
 /// writes every row's file into a folder.
 fn export_section(t: &Theme, ed: &Editor, id: &str) -> El {
     use sheet_model::export_presets::{ExportPreset, Scale};
-    if ed.doc.element(id).is_none() {
+    if ed.doc.element(id).is_none() || ed.scene_selection() {
         return el();
     }
     let presets = match ed.export_presets() {

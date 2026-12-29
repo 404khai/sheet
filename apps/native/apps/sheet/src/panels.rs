@@ -129,9 +129,10 @@ impl ExportPreview {
     }
 
     pub fn current(&self, ed: &Editor) -> bool {
-        ed.export_format.is_image()
+        let format = ed.panel_format();
+        format.is_image()
             && self.doc.ptr_eq(&std::sync::Arc::downgrade(&ed.doc))
-            && self.svg == (ed.export_format == ExportFormat::Svg).then_some((ed.export_scale, ed.export_outline_text))
+            && self.svg == (format == ExportFormat::Svg).then_some((ed.export_scale, ed.export_outline_text))
             && self.scope == ed.export_scope(Source::Panel)
     }
 }
@@ -162,7 +163,7 @@ impl CodePreview {
     /// For the design and settings as they are now.
     pub(crate) fn blank(ed: &Editor) -> CodePreview {
         CodePreview {
-            doc: std::sync::Arc::downgrade(&ed.doc), scope: ed.export_scope(Source::Panel), format: ed.export_format,
+            doc: std::sync::Arc::downgrade(&ed.doc), scope: ed.export_scope(Source::Panel), format: ed.panel_format(),
             embed_fonts: ed.export_embed_fonts, text: String::new(), omitted: 0,
         }
     }
@@ -186,7 +187,7 @@ impl CodePreview {
     }
 
     pub(crate) fn current(&self, ed: &Editor) -> bool {
-        self.format == ed.export_format
+        self.format == ed.panel_format()
             && self.embed_fonts == ed.export_embed_fonts
             && self.scope == ed.export_scope(Source::Panel)
             && std::sync::Weak::ptr_eq(&self.doc, &std::sync::Arc::downgrade(&ed.doc))
@@ -204,7 +205,7 @@ pub struct ExportCheck {
 }
 
 pub(crate) fn export_check(t: &Theme, ed: &Editor, root: Option<&str>, web: bool) -> Option<El> {
-    let embed = web && ed.export_format == ExportFormat::Html && ed.export_embed_fonts;
+    let embed = web && ed.panel_format() == ExportFormat::Html && ed.export_embed_fonts;
     let doc = std::sync::Arc::downgrade(&ed.doc);
     let mut cache = ed.export_check.borrow_mut();
     if cache.as_ref().is_none_or(|c| !c.doc.ptr_eq(&doc) || c.root.as_deref() != root || c.embed != embed) {
@@ -336,19 +337,12 @@ fn image_preview(ed: &Editor, root: Option<&str>) -> Result<rune::Pixels, String
     Ok(rune::Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw()))
 }
 
-/// Exports the selection, or the page when nothing is selected, as a PNG.
-pub fn export_png(s: &mut App, tx: &mut rune::Tx) {
-    let Some(e) = s.editor_mut() else { return };
-    let before = (e.export_format, e.export_selection);
-    (e.export_format, e.export_selection) = (ExportFormat::Png, true);
-    s.save_export(tx);
-    if let Some(e) = s.editor_mut() { (e.export_format, e.export_selection) = before; }
-}
-
 fn preview_image(s: &mut App, tx: &mut rune::Tx) {
     let Some(ed) = s.editor_mut() else { return };
+    let format = ed.panel_format();
+    if !ed.can_export_selection() || !format.is_image() { return; }
     ed.images.retry_failed();
-    if ed.export_format == ExportFormat::Svg { s.preview_svg(tx); }
+    if format == ExportFormat::Svg { s.preview_svg(tx); }
     else if crate::LINKED { s.preview_canvas(tx); }
     else { draw_export_preview(ed); }
 }

@@ -3109,6 +3109,154 @@ fn canvas_secondary_press_keeps_both_layers_for_copy_as_svg() {
 }
 
 #[test]
+fn export_tab_needs_a_layer_even_after_a_page_switch_or_shortcut() {
+    use crate::editor::RightTab;
+    let mut app = svg_editor();
+    app.with_editor(|ed, db| {
+        ed.select(None);
+        ed.set_right(db, RightTab::Design);
+    });
+    let (mut rt, _) = export_runtime(app);
+    let check_page = |rt: &mut rune::Runtime<App>| {
+        rt.frame(0.016);
+        rt.settle_all();
+        let ed = rt.state.editor().expect("editor");
+        assert_eq!(ed.selected, None);
+        assert_eq!(ed.right, RightTab::Design);
+        for key in ["right-tabs/design", "right-tabs/comments", "right-tabs/history", "page-settings"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        for key in ["right-tabs/export", "panel/export", "export/save", "export/preview", "export/code-preview"] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
+    };
+    check_page(&mut rt);
+    rt.update(|app, _| crate::editor_view::open_right(app, RightTab::Export));
+    check_page(&mut rt);
+    rt.update(|app, _| app.with_editor(|ed, db| {
+        ed.select(Some(ed.doc.roots[0].clone()));
+        ed.set_right(db, RightTab::Design);
+    }));
+    rt.frame(0.016);
+    rt.settle_all();
+    rt.click("right-tabs/export");
+    rt.frame(0.016);
+    assert!(rt.find("export/save").is_some());
+    rt.click("export/group/code");
+    rt.frame(0.016);
+    rt.click("export/what/page");
+    rt.frame(0.016);
+    rt.click("export/code-preview");
+    settle_export(&mut rt, |rt| rt.find("export/code-preview-box").is_some());
+    rt.update(|app, _| app.with_editor(|ed, db| {
+        ed.select(None);
+        assert!(ed.export_code_preview.is_none());
+        ed.set_right(db, RightTab::Design);
+    }));
+    check_page(&mut rt);
+    rt.update(|app, _| app.with_editor(|ed, db| {
+        ed.select(Some(ed.doc.roots[0].clone()));
+        ed.set_right(db, RightTab::Export);
+        ed.add_page(db);
+        assert_ne!(ed.right, RightTab::Export);
+        ed.set_right(db, RightTab::Design);
+    }));
+    check_page(&mut rt);
+}
+
+#[test]
+fn export_follows_the_selected_scene_and_restores_web_choices_on_the_same_page() {
+    use crate::editor::{ExportFormat, RightTab};
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let data = include_str!("../../../crates/sheet-model/tests/fixtures/three.json");
+    let html = format!("<main data-name='Sign in' style='width:1200px;height:800px'>Website</main>
+        <section data-name='Orbit' style='width:640px;height:480px'><div data-sheet-three='{data}' style='width:100%;height:100%'></div></section>");
+    app.with_editor(|ed, db| {
+        let plan = ed.doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("designs");
+        ed.transact(db, sheet_model::Transaction::new("Designs", plan.operations));
+        ed.select(Some(ed.doc.roots[0].clone()));
+        ed.set_right(db, RightTab::Export);
+    });
+    let (mut rt, _) = export_runtime(app);
+    let roots = rt.state.editor().expect("editor").doc.roots.clone();
+    let select = |rt: &mut rune::Runtime<App>, id: &str| {
+        rt.update(|app, _| app.with_editor(|ed, db| {
+            ed.select(Some(id.to_owned()));
+            ed.set_right(db, RightTab::Export);
+        }));
+        rt.frame(0.016);
+        rt.settle_all();
+    };
+    rt.click("export/group/code");
+    rt.frame(0.016);
+    for key in ["html", "ts", "json"] {
+        assert!(rt.find(&format!("export/format/{key}")).is_some(), "{key}");
+    }
+    assert!(rt.find("export/format/three").is_none());
+    rt.click("export/format/ts");
+    rt.click("export/what/page");
+    rt.frame(0.016);
+    assert!(rt.find("export/format/three").is_none(), "a scene elsewhere on the page");
+    select(&mut rt, &roots[1]);
+    for key in ["export/format/three", "export/filename", "export/code-preview", "export/save"] {
+        assert!(rt.find(key).is_some(), "{key}");
+    }
+    for key in ["export/group", "export/format", "export/what", "export/scale", "export/check", "export/copy", "export/preview"] {
+        assert!(rt.find(key).is_none(), "{key}");
+    }
+    rt.click("export/code-preview");
+    settle_export(&mut rt, |rt| rt.find("export/code-preview-box").is_some());
+    let ed = rt.state.editor().expect("editor");
+    assert!(ed.export_code_preview.as_ref().expect("source").text.contains("new THREE.BoxGeometry"));
+    let expected = ed.doc.to_three(Some(&roots[1])).expect("scene");
+    let scene = ed.index.children(&roots[1])[0].clone();
+    rt.click("export/save");
+    settle_export(&mut rt, |rt| rt.file_dialog().is_some());
+    assert_eq!(rt.file_dialog().expect("dialog").1.file_name.as_deref(), Some("orbit.ts"));
+    let dir = tempfile::tempdir().expect("export folder");
+    let path = dir.path().join("orbit.ts");
+    rt.resolve_file_dialog(Some(path.clone())).expect("save");
+    rt.frame(0.016);
+    assert_eq!(std::fs::read_to_string(path).expect("TypeScript"), expected);
+    select(&mut rt, &scene);
+    assert!(rt.find("export/format/three").is_some());
+    assert!(rt.find("export/code-preview-box").is_none());
+    select(&mut rt, &roots[0]);
+    assert!(rt.find("export/format/three").is_none());
+    assert!(rt.find("export/format/ts").is_some());
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.panel_format(), ExportFormat::EffectUi);
+    assert!(!ed.export_selection);
+}
+
+#[test]
+fn a_scene_inside_a_web_page_does_not_replace_the_page_export() {
+    use crate::editor::ExportFormat;
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let data = include_str!("../../../crates/sheet-model/tests/fixtures/three.json");
+    app.with_editor(|ed, db| {
+        let html = format!("<main data-name='Three.js'><header>Shop</header>
+            <section><div data-sheet-three='{data}'></div></section></main>");
+        assert!(ed.paste_html(db, &html));
+        ed.export_format = ExportFormat::Html;
+        let root = ed.selected.clone().expect("frame");
+        let title = ed.index.children(&root)[0].clone();
+        let art = ed.index.children(&root)[1].clone();
+        assert_eq!(ed.panel_format(), ExportFormat::Html, "keep web content");
+        ed.toggle_layer_state(db, &title, false);
+        assert_eq!(ed.panel_format(), ExportFormat::Three, "a wrapped scene");
+        ed.undo(db);
+        assert_eq!(ed.panel_format(), ExportFormat::Html);
+        ed.select(Some(art));
+        assert_eq!(ed.panel_format(), ExportFormat::Three);
+        ed.select_pointer(title, true);
+        assert_eq!(ed.panel_format(), ExportFormat::Html, "mixed selection");
+    });
+}
+
+#[test]
 fn expo_panel_is_mobile_only_and_exports_source_and_project_without_rebuilding_the_canvas() {
     use crate::editor::{ExportFormat, RightTab};
     let mut app = App::init_at(":memory:".into(), true);

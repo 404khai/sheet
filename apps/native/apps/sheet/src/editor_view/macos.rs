@@ -159,6 +159,7 @@ fn inspector_tabs(t: &Theme, ed: &Editor) -> El {
         (RightTab::History, "right-tabs/history", tr!("History"), "history"),
         (RightTab::Export, "right-tabs/export", tr!("Export"), "arrow-up-right"),
     ] {
+        if tab == RightTab::Export && !ed.can_export_selection() { continue; }
         let on = ed.right == tab;
         let mut button = sidebars::tab(t, "right-tabs/pill", key, glyph, name, on);
         if tab == RightTab::Comments && !on {
@@ -838,7 +839,8 @@ mod tests {
                 rt.frame(0.016);
             }
             let (original, _) = rt.presented("right-tabs").expect("inspector tabs");
-            for tab in ["comments", "history", "export", "design"] {
+            assert!(rt.find("right-tabs/export").is_none());
+            for tab in ["comments", "history", "design"] {
                 let key = format!("right-tabs/{tab}");
                 rt.click(&key);
                 rt.frame(0.016);

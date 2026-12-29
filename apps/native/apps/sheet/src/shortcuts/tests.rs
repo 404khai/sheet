@@ -197,6 +197,9 @@ fn unbound_commands_and_shifted_symbols_dispatch_without_modifier_leaks() {
     press(&mut rt, Key::Function(6), Mods::NONE);
     rt.click("settings/close");
     press(&mut rt, Key::Function(6), Mods::NONE);
+    assert_eq!(rt.state.editor().expect("editor").right, RightTab::Design);
+    rt.state.with_editor(|ed, db| ed.add_rect(db, [10., 10., 40., 40.]));
+    press(&mut rt, Key::Function(6), Mods::NONE);
     assert_eq!(rt.state.editor().expect("editor").right, RightTab::Export);
     press(&mut rt, Key::Text("r".into()), Mods::ALT);
     assert_eq!(rt.state.editor().expect("editor").tool, Tool::Select);

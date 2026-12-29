@@ -7364,6 +7364,8 @@ fn three_export_is_scoped_and_only_emits_validated_constructors() {
     assert!(doc.to_three(None).is_err());
     let applied = doc.apply(&Transaction::new("Insert",vec![add("b")])).expect("insert");
     doc = applied.document;
+    assert!(doc.three_scene(Some("b")).is_ok());
+    assert!(doc.three_scene(Some("missing")).is_err());
     let code = doc.to_three(Some("a")).expect("frame");
     assert!(code.contains("new THREE.BoxGeometry(2, 1.5, 0.5, 1, 1, 1)"));
     assert!(code.contains("new THREE.WebGLRenderer") && code.contains("renderer.dispose()"));
@@ -7371,9 +7373,11 @@ fn three_export_is_scoped_and_only_emits_validated_constructors() {
     assert_eq!(doc.for_guests().to_three(Some("b")), Ok(code.clone()));
     assert!(doc.apply(&applied.inverse).expect("undo").document.to_three(None).is_err());
     let both = doc.apply(&Transaction::new("Second",vec![add("a")])).expect("second").document;
+    assert!(both.three_scene(Some("a")).is_err());
     assert!(both.to_three(None).is_err());
     assert_eq!(both.to_three(Some("b")),Ok(code));
     doc.metadata.layer_states.insert("a".into(), LayerState { hidden:true,locked:false });
+    assert!(doc.three_scene(Some("b")).is_err());
     assert!(doc.to_three(Some("b")).is_err());
     assert!(doc.to_three(None).is_err());
 }
@@ -7409,6 +7413,7 @@ fn three_transactions_validate_insert_and_patch_and_allow_removal() {
     if let Some(Node::Element(e)) = legacy.nodes.get_mut("a") {
         e.attributes.insert(three::ATTRIBUTE.into(), "broken".into());
     }
+    assert!(legacy.three_scene(Some("a")).is_err());
     for replacement in [None, Some(data)] {
         let cleaned = legacy.apply(&Transaction::new("Repair", vec![patch(replacement)])).expect("repair invalid data");
         assert_eq!(cleaned.document.element("a").expect("node").attributes.get(three::ATTRIBUTE).map(String::as_str), replacement);

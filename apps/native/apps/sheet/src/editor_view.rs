@@ -824,12 +824,14 @@ fn comments_label(ed: &Editor) -> (String, bool) {
 #[cfg(not(target_os = "macos"))]
 fn right_tabs(t: &Theme, ed: &Editor) -> El {
     let (comments_label, unanswered) = comments_label(ed);
-    let segs = vec![
+    let mut segs = vec![
         Seg { id: "design".into(), icon: None, label: tr!("Design").into(), help: None },
         Seg { id: "comments".into(), icon: None, label: comments_label, help: unanswered.then_some(tr!("Agent feedback is waiting for your reply.").into()) },
         Seg { id: "history".into(), icon: None, label: tr!("History").into(), help: None },
-        Seg { id: "export".into(), icon: None, label: tr!("Export").into(), help: None },
     ];
+    if ed.can_export_selection() {
+        segs.push(Seg { id: "export".into(), icon: None, label: tr!("Export").into(), help: None });
+    }
     let chosen = match ed.right {
         RightTab::Design => "design",
         RightTab::Comments => "comments",
@@ -850,6 +852,7 @@ fn right_tabs(t: &Theme, ed: &Editor) -> El {
 /// On Mac, the header browses threads. C or the toolbar explicitly activates the pin tool.
 pub(crate) fn open_right(s: &mut App, tab: RightTab) {
     s.with_editor(|e, db| match tab {
+        RightTab::Export if !e.can_export_selection() => {}
         RightTab::Comments if !cfg!(target_os = "macos") => e.begin_comment_mode(db),
         _ => {
             if e.tool == crate::editor::Tool::Comment {

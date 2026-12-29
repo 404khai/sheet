@@ -1090,7 +1090,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     if refresh_preview {
-        if s.editor().is_some_and(|e| e.export_format == editor::ExportFormat::Svg) {
+        if s.editor().is_some_and(|e| e.panel_format() == editor::ExportFormat::Svg) {
             s.preview_svg(tx);
         } else {
             s.preview_canvas(tx);

@@ -303,6 +303,7 @@ pub struct Editor {
     pub comment_ui: crate::comments::ReviewUi,
     pub comment_draft: TextEdit,
     pub show_resolved: bool,
+    /// Last choice in the format picker. A scene has its own fixed format.
     pub export_format: ExportFormat,
     pub export_scale: f32,
     pub export_preview: Option<crate::panels::ExportPreview>,
@@ -1096,6 +1097,7 @@ impl Editor {
     }
 
     pub fn set_right(&mut self, db: &Db, tab: RightTab) {
+        if tab == RightTab::Export && !self.can_export_selection() { return; }
         self.right = tab;
         self.right_open = true;
         self.page_inspector = tab == RightTab::Design && self.selected.is_none();
@@ -1240,7 +1242,7 @@ impl Editor {
     /// Layer commands and presets target the layers regardless of the panel setting.
     pub fn export_scope(&self, source: crate::export::Source) -> crate::export::Scope {
         use crate::export::{Scope, Source};
-        if source == Source::Panel && !self.export_selection {
+        if source == Source::Panel && !self.export_selection && !self.scene_selection() {
             return Scope::Page(self.page.clone());
         }
         let mut selected = HashSet::new();
@@ -1264,18 +1266,22 @@ impl Editor {
 
     /// The file the Export tab makes, and its name. JSON always contains the entire document.
     pub fn export_request(&self, db: &Db) -> Result<(String, Request), String> {
-        use crate::export::{Scope, Source};
-        let scope = if self.export_format == ExportFormat::Json { Scope::Page(None) } else { self.export_scope(Source::Panel) };
-        if self.export_format.is_mobile() && !self.expo_available(&scope) {
+        self.export_request_for(db, self.panel_format(), crate::export::Source::Panel)
+    }
+
+    pub(crate) fn export_request_for(&self, db: &Db, format: ExportFormat, source: crate::export::Source) -> Result<(String, Request), String> {
+        use crate::export::Scope;
+        let scope = if format == ExportFormat::Json { Scope::Page(None) } else { self.export_scope(source) };
+        if format.is_mobile() && !self.expo_available(&scope) {
             return Err(tr!("Select a phone or tablet frame, or choose a page with mobile frames.").into());
         }
-        if self.export_format != ExportFormat::Svg { scope.single()?; }
+        if format != ExportFormat::Svg { scope.single()?; }
         let base = match &scope {
             Scope::Selection { first, rest } if rest.is_empty() => self.layer_file_base(first),
             _ => slug(&db.design_name(&self.design.id).map_err(|e| say(&e))?),
         };
-        let request = scope.request(self.export_format, self.export_scale, self.export_embed_fonts, self.export_outline_text);
-        Ok((format!("{base}.{}", self.export_format.ext()), request))
+        let request = scope.request(format, self.export_scale, self.export_embed_fonts, self.export_outline_text);
+        Ok((format!("{base}.{}", format.ext()), request))
     }
 
     /// Reuse a fully measured, committed page. Pointer previews and stale
@@ -2041,6 +2047,7 @@ impl Editor {
         }
         self.page = page;
         self.selected = None;
+        self.additional_selection.clear();
         self.sync_stage_fields();
         self.fitted = false;
     }
@@ -2677,6 +2684,10 @@ impl Editor {
 
     /// The inspector's editable rows for the selection.
     pub fn sync_fields(&mut self) {
+        if !self.can_export_selection() {
+            if self.right == RightTab::Export { self.right = RightTab::Design; }
+            self.close_export_preview();
+        }
         self.refresh_common_styles();
         self.fields.clear();
         self.quick.clear();
