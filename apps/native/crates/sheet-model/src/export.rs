@@ -307,20 +307,35 @@ impl Document {
     /// Copy an instance or a template with the size rules its parts depend on.
     /// Keep the plain DOM writer unchanged for slot comparisons and serialization.
     pub fn clipboard_html(&self, ids: &[NodeId]) -> String {
+        let index = self.index();
+        let roots: HashMap<_, _> = self.instances.values().map(|i| (i.root_id.as_str(), i.component_id.as_str()))
+            .chain(self.components.values().flat_map(|c| c.template_root_ids.iter().map(|r| (r.as_str(), c.id.as_str()))))
+            .collect();
         let mut sheets = HashSet::new();
-        let mut css = String::new();
         let mut body = String::new();
+        let html = Html { play_ids: self.has_interactions(), ..Default::default() };
         for id in ids {
             if self.hidden_by(id).is_some() { continue; }
-            if let Some(component) = self.instance_rooted_at(id).map(|i| i.component_id.as_str())
-                .or_else(|| self.components.values().find(|c| c.template_root_ids.contains(id)).map(|c| c.id.as_str()))
-                && sheets.insert(component) && self.responsive_component(component)
-            {
-                css.push_str(&self.component_css(component));
+            self.write_node(&index, id, &mut body, &html);
+            if roots.is_empty() { continue; }
+            let mut stack = vec![id];
+            while let Some(node) = stack.pop() {
+                if self.layer_state(node).hidden { continue; }
+                let Some(element) = self.element(node) else { continue };
+                if let Some(component) = roots.get(node.as_str())
+                    && let Some(sheet) = self.component_sheet(component)
+                    && !sheets.contains(sheet.id.as_str()) && self.responsive_component(component)
+                {
+                    sheets.insert(sheet.id.as_str());
+                }
+                if element.namespace != Namespace::Html || !VOID.contains(&element.tag.as_str()) {
+                    stack.extend(index.children(node));
+                }
             }
-            body.push_str(&self.portable_node_html(id));
         }
-        if css.is_empty() { return body; }
+        if sheets.is_empty() { return body; }
+        let css = sheets_css(&self.ordered_stylesheets().into_iter()
+            .filter(|s| sheets.contains(s.id.as_str())).map(StyleSheet::ordered_rules).collect::<Vec<_>>());
         let mut html = String::from("<style>");
         write_style_text(&css, &mut html);
         html.push_str("</style>");

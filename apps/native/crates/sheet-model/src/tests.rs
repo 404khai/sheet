@@ -2,6 +2,41 @@ use super::*;
 use crate::ops::NodePatch;
 
 #[test]
+fn clipboard_html_collects_nested_responsive_sheets_once_in_cascade_order() {
+    let mut doc = Document::empty("nested", "Nested", 0.);
+    let mut outer = String::new();
+    for (symbol, markup, class) in [
+        ("Inner", "<article><b className='label'>Copy</b></article>", "label"),
+        ("Outer", "<section className='panel'><Inner /></section>", "panel"),
+        ("Private", "<div className='secret'>Hidden</div>", "secret"),
+    ] {
+        let plan = doc.import_component(&jsx::Import {
+            symbol: symbol.into(), code: format!("function {symbol}() {{return {markup}}}"),
+            css: Some(format!("@container (max-width: 250px){{.{class}{{display:none}}}}")), ..Default::default()
+        }).expect("import");
+        doc = doc.apply(&Transaction::new("Define", plan.operations)).expect("component").document;
+        if symbol == "Outer" { outer = plan.component_id; }
+    }
+    let plan = doc.import_html("<main><Outer/><Outer/><aside><Private/></aside></main>", html::Target::Append { parent: None }).unwrap();
+    doc = doc.apply(&Transaction::new("Place", plan.operations)).unwrap().document;
+    let group = &plan.roots[0];
+    let hidden = doc.index().children(group)[2].clone();
+    let doc = doc.apply(&Transaction::new("Hide", vec![Operation::LayerSetState {
+        id: hidden, state: LayerState { hidden: true, locked: false },
+    }])).unwrap().document;
+    for ids in [&plan.roots, &doc.components[&outer].template_root_ids] {
+        let copied = doc.clipboard_html(ids);
+        assert_eq!(copied.matches(".label{").count(), 1, "{copied}");
+        assert_eq!(copied.matches(".panel{").count(), 1, "{copied}");
+        assert_eq!(copied.matches("<style>").count(), 1, "{copied}");
+        assert!(!copied.contains("secret") && !copied.contains("Hidden"), "{copied}");
+        let subset = doc.ordered_stylesheets().into_iter().filter(|s| !s.name.contains("Private"))
+            .flat_map(|s| s.ordered_rules()).map(|r| r.selector.as_str()).collect::<Vec<_>>();
+        assert!(copied.find(subset[0]) < copied.find(subset[1]), "{copied}");
+    }
+}
+
+#[test]
 fn responsive_component_clipboards_keep_css_and_import_it_as_rules() {
     let doc = Document::empty("d", "Components", 0.);
     let source = r#"function Banner({title = "Now"}) { return <article style={{width:350, containerType:"inline-size"}}><b className="title">{title}</b></article>; }"#;

@@ -1846,5 +1846,7 @@
   "Styles update every instance. Each keeps its size and position.": "スタイルは全インスタンスに反映されます。各インスタンスのサイズと位置は維持されます。",
   "This instance": "このインスタンス",
   "All instances": "全インスタンス",
-  "Where to apply style edits": "スタイルの適用範囲"
+  "Where to apply style edits": "スタイルの適用範囲",
+  "This layout would change a CSS child selector. Choose an existing inner group or adjust the selector first.": "このレイアウトでは CSS の子セレクターの適用先が変わります。既存の内部グループを選択するか、先にセレクターを調整してください。",
+  "This local shorthand cannot be split safely. Edit it in CSS before sharing the style.": "このローカルの一括指定プロパティは安全に分割できません。スタイルを共有する前に CSS で編集してください。"
 }

@@ -840,7 +840,7 @@ impl App {
                 let guided = guided || e.snap_guides_showing();
                 if !changed && !guided {
                     tx.live_only();
-                } else if !e.rulers && !guided && let Some(token) = e.resize_region.mount_token() {
+                } else if !e.rulers && !guided && !e.resize_updates_inspector() && let Some(token) = e.resize_region.mount_token() {
                     tx.retained_only(token);
                 }
             }

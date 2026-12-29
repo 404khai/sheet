@@ -72,10 +72,10 @@ impl Action {
         if self == Self::Hide {
             return [("display".into(), "none !important".into())].into();
         }
-        // A layer's default direction is often inline. Only the matching query
-        // changes it. Leave an instance's visibility prop free to hide the layer.
+        // Both properties must beat inline defaults, including display:grid.
+        // The selector excludes layers hidden by a visibility prop.
         let mut styles: Props = [
-            ("display".into(), if layout { "flex !important" } else { "flex" }.into()),
+            ("display".into(), "flex !important".into()),
             ("flex-direction".into(), format!("{} !important", self.id())),
         ].into();
         if layout {
@@ -113,6 +113,7 @@ pub struct Rule {
 // Use Sheet's normal local CSS markers so the library can re-scope the rules
 // and their targets together when a component is copied to another project.
 const LAYOUT: &str = "data-size-layout";
+const VISIBLE: &str = ":not([hidden])";
 
 fn layout_node(id: &str, parent: &str) -> ElementNode {
     ElementNode {
@@ -123,7 +124,8 @@ fn layout_node(id: &str, parent: &str) -> ElementNode {
 }
 
 fn marker(rule: &StyleRule) -> Option<&str> {
-    let key = rule.selector.strip_prefix('[')?.strip_suffix(']')?;
+    let selector = if rule.conditions.is_empty() { &rule.selector } else { rule.selector.strip_suffix(VISIBLE)? };
+    let key = selector.strip_prefix('[')?.strip_suffix(']')?;
     let name = key.strip_prefix(SCOPE_MARKER)?;
     if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') { return None; }
     Some(key)
@@ -131,29 +133,41 @@ fn marker(rule: &StyleRule) -> Option<&str> {
 
 fn container_rule<'a>(sheet: &'a StyleSheet, root: &ElementNode) -> Option<(&'a StyleRule, &'a str)> {
     sheet.rules.values().find_map(|rule| {
-        if !rule.conditions.is_empty() || !root.attributes.contains_key(marker(rule)?) { return None }
+        if !rule.conditions.is_empty() { return None }
         let name = rule.declarations.get("container-name")?.split_whitespace().next()?;
-        (name.starts_with("cq_") && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).then_some((rule, name))
+        // Scope markers on imported CSS are not ours. Only the size editor
+        // stamps its own marker with the name of the container it created.
+        (name.starts_with("cq_") && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            && root.attributes.get(marker(rule)?).is_some_and(|owner| owner == name)).then_some((rule, name))
     })
 }
 
-fn mark(id: &str, key: &str, on: bool) -> Operation {
+fn mark(id: &str, key: &str, owner: Option<&str>) -> Operation {
     Operation::NodePatch {
         id: id.into(),
         patch: NodePatch::Element {
-            tag: None, attributes: [(key.into(), on.then(String::new))].into(), styles: Default::default(),
+            tag: None, attributes: [(key.into(), owner.map(str::to_owned))].into(), styles: Default::default(),
         },
     }
 }
 
 fn add(sheet: &StyleSheet, order: f64, key: &str, declarations: Props, conditions: Vec<Condition>) -> Operation {
+    let guard = if conditions.is_empty() { "" } else { VISIBLE };
     Operation::RuleInsert {
         stylesheet_id: sheet.id.clone(),
-        rule: StyleRule { id: new_id("rule"), selector: format!("[{key}]"), declarations, conditions, order },
+        rule: StyleRule { id: new_id("rule"), selector: format!("[{key}]{guard}"), declarations, conditions, order },
     }
 }
 
 impl Editor {
+    /// The collapsed header still shows the number of matching rules.
+    /// Keep the canvas-only drag path for other selections and hidden panels.
+    pub(crate) fn resize_updates_inspector(&self) -> bool {
+        self.inspector_open() && self.right == crate::editor::RightTab::Design
+            && self.selected.as_ref().is_some_and(|id| self.in_instance.contains(id))
+            && (self.size_rules_open || self.selected_instance().is_some_and(|(i, _)| self.doc.responsive_component(&i.component_id)))
+    }
+
     pub fn size_box(&self, b: &Bound) -> Option<(f32, f32)> {
         Some(self.layout.boxes.get(*self.layout.by_node.get(&b.instance.root_id)?)?.content_size)
     }
@@ -170,8 +184,10 @@ impl Editor {
         let mut targets = HashMap::new();
         for (live, template) in &b.instance.bindings {
             let Some(element) = self.doc.element(template) else { continue };
-            for key in element.attributes.keys().filter(|key| key.starts_with(SCOPE_MARKER)) {
-                targets.insert(key.as_str(), (live, element.attributes.contains_key(LAYOUT)));
+            for (key, owner) in &element.attributes {
+                if key.starts_with(SCOPE_MARKER) && owner == name {
+                    targets.insert(key.as_str(), (live, element.attributes.contains_key(LAYOUT)));
+                }
             }
         }
         sheet.ordered_rules().into_iter().filter_map(|rule| {
@@ -276,12 +292,12 @@ impl Editor {
             });
         } else {
             let target = if layout {
-                self.size_layout(root, &mut ops)
+                self.size_layout(&b.component.id, root, &mut ops)?
             } else {
                 b.instance.bindings.get(&edit.target).cloned().ok_or(changed)?
             };
             let key = new_scope_marker();
-            ops.push(mark(&target, &key, true));
+            ops.push(mark(&target, &key, Some(&name)));
             ops.push(add(sheet, order + 1., &key, declarations, conditions));
         }
         Ok(Transaction::new(format!("Set size rule for {}", b.component.name), ops))
@@ -327,23 +343,50 @@ impl Editor {
             }
         } else {
             let key = new_scope_marker();
-            ops.push(mark(&root.id, &key, true));
+            ops.push(mark(&root.id, &key, Some(&name)));
             ops.push(add(sheet, order, &key, decl, Vec::new()));
         }
         Ok(name)
     }
 
-    fn size_layout(&self, root: &ElementNode, ops: &mut Vec<Operation>) -> NodeId {
+    fn size_layout(&self, component: &str, root: &ElementNode, ops: &mut Vec<Operation>) -> Result<NodeId, String> {
         let children = self.index.children(&root.id);
         if let [only] = children && self.doc.element(only).is_some_and(|e| e.attributes.contains_key(LAYOUT)) {
-            return only.clone();
+            return Ok(only.clone());
         }
+        let start = ops.len();
         let id = new_id("element");
         ops.push(Operation::NodeInsert { node: Node::Element(layout_node(&id, &root.id)) });
         for child in children {
             ops.push(Operation::NodeMove { id: child.clone(), parent_id: Some(id.clone()), order: self.doc.nodes[child].order() });
         }
-        id
+        // display:contents is transparent to layout but not to child selectors.
+        // Test the structural change alone, including inactive rules and every
+        // placed copy, before writing any container settings.
+        let selectors: Vec<_> = self.doc.stylesheets.values().flat_map(|s| s.rules.values())
+            .filter(|rule| rule.selector.contains('>') && !rule.conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. })))
+            .filter_map(|rule| sheet_css::selector::parse_list(&rule.selector)).flatten().collect();
+        if !selectors.is_empty() {
+            let tx = Transaction::new("Check layout selectors", ops[start..].to_vec());
+            let after = self.doc.apply(&tx).map_err(|e| e.to_string())?.document;
+            let index = after.index();
+            let roots = std::iter::once(&root.id).chain(self.doc.instances.values()
+                .filter(|instance| instance.component_id == component).map(|instance| &instance.root_id));
+            for parent in roots {
+                for child in after.descendants(&index, parent) {
+                    if after.element(&child).is_none() { continue; }
+                    for selector in &selectors {
+                        let list = std::slice::from_ref(selector);
+                        let before = self.doc.element(&child).is_some()
+                            && sheet_css::rules::preview_matches_element(&self.doc, &self.index, list, &child);
+                        if before != sheet_css::rules::preview_matches_element(&after, &index, list, &child) {
+                            return Err(tr!("This layout would change a CSS child selector. Choose an existing inner group or adjust the selector first.").into());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(id)
     }
 
     /// Remove only an untouched, generated layout group. Its children keep
@@ -377,7 +420,7 @@ impl Editor {
         let Some(rule) = rules.iter().find(|r| r.id == id) else { return };
         let Some(key) = marker(&sheet.rules[id]) else { return };
         let Some(target) = b.instance.bindings.values().find(|tid| self.doc.element(tid).is_some_and(|e| e.attributes.contains_key(key))) else { return };
-        let mut ops = vec![Operation::RuleDelete { stylesheet_id: sheet.id.clone(), id: id.into() }, mark(target, key, false)];
+        let mut ops = vec![Operation::RuleDelete { stylesheet_id: sheet.id.clone(), id: id.into() }, mark(target, key, None)];
         if rule.target == b.instance.root_id && self.unused_layout(&b, &root.id, target, key) {
             for child in self.index.children(target) {
                 ops.push(Operation::NodeMove { id: child.clone(), parent_id: Some(root.id.clone()), order: self.doc.nodes[child].order() });
@@ -386,8 +429,20 @@ impl Editor {
         }
         if rules.len() == 1 {
             if let Some((base, _)) = container_rule(sheet, root) && let Some(key) = marker(base) {
-                ops.push(Operation::RuleDelete { stylesheet_id: sheet.id.clone(), id: base.id.clone() });
-                ops.push(mark(&root.id, key, false));
+                let owned: sheet_model::PropsPatch = base.declarations.keys().filter(|k| matches!(k.as_str(),
+                    "container-name" | "container-type" | "contain-intrinsic-width" | "contain-intrinsic-height"
+                )).map(|k| (k.clone(), None)).collect();
+                if owned.len() == base.declarations.len() {
+                    ops.push(Operation::RuleDelete { stylesheet_id: sheet.id.clone(), id: base.id.clone() });
+                    ops.push(mark(&root.id, key, None));
+                } else {
+                    // Someone added styles to our generated rule. Its selector
+                    // and scope must keep working after the last breakpoint.
+                    ops.push(Operation::RulePatch {
+                        stylesheet_id: sheet.id.clone(), id: base.id.clone(),
+                        patch: RulePatch { declarations: Some(owned), ..Default::default() },
+                    });
+                }
             }
         } else if rule.test.height() && !rules.iter().any(|r| r.id != id && r.test.height()) {
             if let Err(message) = self.size_container(&b, sheet, root, 0., false, &mut ops) {

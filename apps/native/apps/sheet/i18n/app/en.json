@@ -1846,5 +1846,7 @@
   "Styles update every instance. Each keeps its size and position.": "Styles update every instance. Each keeps its size and position.",
   "This instance": "This instance",
   "All instances": "All instances",
-  "Where to apply style edits": "Where to apply style edits"
+  "Where to apply style edits": "Where to apply style edits",
+  "This layout would change a CSS child selector. Choose an existing inner group or adjust the selector first.": "This layout would change a CSS child selector. Choose an existing inner group or adjust the selector first.",
+  "This local shorthand cannot be split safely. Edit it in CSS before sharing the style.": "This local shorthand cannot be split safely. Edit it in CSS before sharing the style."
 }

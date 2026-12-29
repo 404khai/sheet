@@ -1205,6 +1205,11 @@ pub(crate) fn live_from_template(template: &Node, live: &Node, effects: &[Effect
             }
             if effects.iter().any(|fx| matches!(fx, Effect::Hide)) {
                 e.styles.insert("display".into(), "none".into());
+                // Responsive display rules can outrank normal inline CSS.
+                // Also expose conditional visibility to their :not([hidden]) guard.
+                if e.namespace == crate::Namespace::Html {
+                    e.attributes.insert("hidden".into(), String::new());
+                }
             }
             Ok(Node::Element(e))
         }

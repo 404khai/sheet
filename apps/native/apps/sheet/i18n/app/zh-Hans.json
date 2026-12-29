@@ -1846,5 +1846,7 @@
   "Styles update every instance. Each keeps its size and position.": "样式会更新到所有实例，各自的大小和位置保持不变。",
   "This instance": "当前实例",
   "All instances": "所有实例",
-  "Where to apply style edits": "样式编辑的应用范围"
+  "Where to apply style edits": "样式编辑的应用范围",
+  "This layout would change a CSS child selector. Choose an existing inner group or adjust the selector first.": "此布局会改变 CSS 子选择器的匹配结果。请选择已有的内部组，或先调整选择器。",
+  "This local shorthand cannot be split safely. Edit it in CSS before sharing the style.": "无法安全拆分此局部简写属性。请先在 CSS 中编辑它，再共享样式。"
 }

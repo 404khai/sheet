@@ -306,3 +306,215 @@ fn size_rules_survive_duplicate_library_transfer_and_same_named_components() {
         assert!(ed.layout.by_node.contains_key(&size));
     });
 }
+
+#[test]
+fn part_layout_overrides_inline_display_but_respects_the_visibility_prop() {
+    let mut app = card();
+    app.with_editor(|ed, db| {
+        let inst = binding(ed).instance;
+        let part = layer(ed, &inst.root_id, "Details");
+        ed.select(Some(part.clone()));
+        ed.add_visibility(db);
+        let prop = binding(ed).component.props[0].name.clone();
+        let style = |ed: &Editor| ed.styled.nodes[ed.styled.by_id[&part]].style.clone();
+        for (display, action, direction) in [
+            ("grid", Action::Row, FlexDirection::Row),
+            ("block", Action::Column, FlexDirection::Column),
+        ] {
+            ed.set_style(db, "display", Some(display.into()));
+            add_rule(ed, db, &part, Test::MaxWidth, 260, action);
+            assert!(style(ed).display.is_flex(), "{display}");
+            assert_eq!(style(ed).flex_direction, direction);
+            ed.set_prop(db, &inst.id, &prop, Some(sheet_model::PropValue::Bool(false)));
+            assert_eq!(style(ed).display, Display::None);
+            assert!(!ed.layout.by_node.contains_key(&part));
+            let html = ed.selection_html().expect("copy parent");
+            assert!(html.contains("hidden="), "{html}");
+            ed.set_prop(db, &inst.id, &prop, None);
+            assert!(style(ed).display.is_flex());
+            let rule = &ed.size_rules(&binding(ed))[0];
+            ed.remove_size_rule(db, &rule.id);
+            assert_eq!(ed.style("display"), Some(display));
+        }
+    });
+}
+
+#[test]
+fn adding_a_layout_group_cannot_break_an_authored_child_selector() {
+    let mut app = card();
+    app.with_editor(|ed, db| {
+        let b = binding(ed);
+        let sheet = b.component.stylesheet_id.as_ref().expect("styles");
+        let selector = "article:hover > div > strong";
+        ed.transact(db, Transaction::new("Authored CSS", vec![Operation::RuleInsert {
+            stylesheet_id: sheet.clone(),
+            rule: StyleRule {
+                id: "original".into(), selector: selector.into(), declarations: [("color".into(), "red".into())].into(),
+                conditions: vec![Condition::Media {query: "(max-width: 20px)".into()}], order: 1.,
+            },
+        }]));
+        let before = ed.doc.clone();
+        let rev = ed.revision();
+        ed.start_size_rule(None);
+        ed.size_rule_edit.as_mut().expect("edit").threshold = TextEdit::new("500");
+        ed.save_size_rule(db);
+        assert!(ed.size_rule_edit.as_ref().and_then(|e| e.error.as_ref()).is_some_and(|s| s.contains("child selector")));
+        assert_eq!(ed.revision(), rev);
+        assert_eq!(ed.doc, before);
+        ed.size_rule_edit = None;
+        let size = layer(ed, &b.instance.root_id, "Size");
+        add_rule(ed, db, &size, Test::MaxWidth, 230, Action::Hide);
+        assert_eq!(ed.doc.stylesheets[sheet].rules["original"].selector, selector);
+    });
+}
+
+#[test]
+fn removing_the_last_rule_keeps_authored_container_names_markers_and_declarations() {
+    let mut app = card();
+    app.with_editor(|ed, db| {
+        let b = binding(ed);
+        let sheet = b.component.stylesheet_id.as_ref().expect("styles");
+        let root = b.component.template_root_ids.first().expect("root");
+        let key = new_scope_marker();
+        let original: Props = [
+            ("container-name".into(), "cq_custom gallery".into()),
+            ("container-type".into(), "size".into()),
+            ("background".into(), "#6755cd".into()),
+        ].into();
+        ed.transact(db, Transaction::new("Author CSS", vec![
+            mark(root, &key, Some("")),
+            add(&ed.doc.stylesheets[sheet], 1., &key, original, vec![]),
+        ]));
+        let before = ed.doc.clone();
+        let size = layer(ed, &b.instance.root_id, "Size");
+        add_rule(ed, db, &size, Test::MaxWidth, 220, Action::Hide);
+        let def = binding(ed);
+        let rules = ed.size_rules(&def);
+        assert_eq!(rules.len(), 1);
+        let container = ed.styled.nodes[ed.styled.by_id[&b.instance.root_id]].container.as_ref().unwrap();
+        assert!(container.answers(Some("gallery")) && container.answers(Some("cq_custom")));
+        assert_eq!(container.axes, Axes::Both);
+        ed.remove_size_rule(db, &rules[0].id);
+        assert_eq!(ed.doc.nodes, before.nodes);
+        assert_eq!(ed.doc.stylesheets, before.stylesheets);
+    });
+}
+
+#[test]
+fn shared_styles_cannot_mask_a_prop_through_a_shorthand_in_either_direction() {
+    for (controlled, edit, value) in [("background", "background-color", "blue"), ("backgroundColor", "background", "blue"),
+        ("padding", "padding-left", "10px"), ("paddingLeft", "padding", "10px")]
+    {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            let default = if controlled.starts_with("background") { "red" } else { "20px" };
+            let code = format!("function Chip({{tone = '{default}'}}) {{ return <div style={{{{ {controlled}: tone }}}}>Label</div> }}");
+            ed.paste_component(db, &code);
+            let inst = binding(ed).instance;
+            ed.shared_style_instance = Some(inst.id.clone());
+            let before = ed.doc.clone();
+            ed.set_style(db, edit, Some(value.into()));
+            assert!(ed.status.as_deref().is_some_and(|s| s.contains("prop controls")), "{controlled} {edit} {:?}", ed.status);
+            assert_eq!(ed.doc, before);
+            ed.set_prop(db, &inst.id, "tone", Some(sheet_model::PropValue::Text(value.into())));
+            assert_eq!(ed.style(if controlled == "backgroundColor" { "background-color" } else if controlled == "paddingLeft" { "padding-left" } else { controlled }), Some(value));
+        });
+    }
+}
+
+#[test]
+fn shared_padding_edits_keep_other_local_sides_and_other_copies_overrides() {
+    let mut app = card();
+    app.with_editor(|ed, db| {
+        let first = binding(ed).instance;
+        ed.select(None);
+        ed.insert_instance(db, &first.component_id);
+        let other = binding(ed).instance.root_id;
+        ed.set_style(db, "padding-right", Some("17px".into()));
+        ed.select(Some(first.root_id.clone()));
+        ed.set_style(db, "padding", Some("20px 21px 22px 23px".into()));
+        ed.set_style(db, "opacity", Some("0.6".into()));
+        let before = ed.doc.clone();
+        ed.shared_style_instance = Some(first.id.clone());
+        let sides = |ed: &Editor, id: &str| {
+            let p = &ed.styled.nodes[ed.styled.by_id[id]].style.padding;
+            [&p.top, &p.right, &p.bottom, &p.left].map(|s| s.fixed().expect("px"))
+        };
+        ed.set_style(db, "padding-left", Some("10px".into()));
+        assert_eq!(sides(ed, &first.root_id), [20., 21., 22., 10.]);
+        assert_eq!(sides(ed, &other), [8., 17., 8., 10.]);
+        assert_eq!(ed.style("opacity"), Some("0.6"));
+        ed.undo(db);
+        assert_eq!(ed.doc.instances, before.instances);
+        assert_eq!(ed.doc.nodes, before.nodes);
+        ed.redo(db);
+        ed.set_style(db, "padding", Some("6px".into()));
+        assert_eq!(sides(ed, &first.root_id), [6.; 4]);
+        assert_eq!(sides(ed, &other), [6., 17., 6., 6.]);
+        assert_eq!(ed.style("opacity"), Some("0.6"));
+    });
+}
+
+#[test]
+fn an_unguided_resize_refreshes_the_open_and_collapsed_inspector_before_release() {
+    for open in [true, false] {
+        let mut app = card();
+        app.with_editor(|ed, db| {
+            let root = binding(ed).instance.root_id;
+            let size = layer(ed, &root, "Size");
+            add_rule(ed, db, &size, Test::MaxWidth, 220, Action::Hide);
+            ed.size_rules_open = open;
+            ed.rulers = false;
+            ed.set_camera([180., 110.], 1.);
+            ed.fitted = true;
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1440., 960.), rune::Env::default());
+        rt.frame(0.);
+        rt.settle_all();
+        rt.frame(0.016);
+        let shows = |rt: &rune::Runtime<App>, label: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(label));
+        let rev = rt.state.editor().expect("editor").revision();
+        assert!(shows(&rt, "0 of 1 active"));
+        let (x, y) = rt.find("resize:10").expect("right edge");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        for dx in [12., 50., 70.] {
+            rt.pointer_move(x - dx, y);
+            rt.frame(0.016);
+        }
+        let ed = rt.state.editor().expect("editor");
+        assert!(!ed.snap_guides_showing());
+        assert_eq!(ed.revision(), rev);
+        assert!(shows(&rt, "1 of 1 active"));
+        assert_eq!(shows(&rt, "Content box · 178 × 346 px"), open);
+        rt.pointer_up(x - 70., y);
+        rt.frame(0.016);
+        assert_eq!(rt.state.editor().expect("editor").revision(), rev + 1);
+    }
+}
+
+#[test]
+fn removing_a_size_rule_preserves_styles_added_to_its_container_rule() {
+    let mut app = card();
+    app.with_editor(|ed, db| {
+        let b = binding(ed);
+        let size = layer(ed, &b.instance.root_id, "Size");
+        add_rule(ed, db, &size, Test::MaxWidth, 220, Action::Hide);
+        let (sheet, root) = ed.size_sheet(&b).expect("sheet");
+        let (base, _) = container_rule(sheet, root).expect("owned container");
+        let key = marker(base).expect("scope").to_owned();
+        let (sheet, base) = (sheet.id.clone(), base.id.clone());
+        ed.transact(db, Transaction::new("Custom CSS", vec![Operation::RulePatch {
+            stylesheet_id: sheet.clone(), id: base.clone(),
+            patch: RulePatch { declarations: Some([("background".into(), Some("#2450ff".into()))].into()), ..Default::default() },
+        }]));
+        let rule = &ed.size_rules(&binding(ed))[0];
+        ed.remove_size_rule(db, &rule.id);
+        let remaining = &ed.doc.stylesheets[&sheet].rules[&base].declarations;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining["background"], "#2450ff");
+        assert!(ed.doc.element(&b.instance.root_id).unwrap().attributes.contains_key(&key));
+    });
+}
