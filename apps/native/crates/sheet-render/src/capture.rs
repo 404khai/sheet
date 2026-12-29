@@ -871,7 +871,15 @@ pub(crate) fn draw_with<T>(gpu: Result<Arc<Gpu>, CaptureError>, mut scene: Scene
         let slot = painted.sources.entry(src).or_insert(reason);
         if reason.is_some() { *slot = reason; }
     }
-    let Drawn { mut rgba, approximate, .. } = drawn?;
+    let Drawn { mut rgba, approximate, .. } = match drawn {
+        Ok(drawn) => drawn,
+        Err(error) => {
+            drop(rt);
+            #[cfg(target_os = "macos")]
+            sheet_appkit::reclaim_memory();
+            return Err(error);
+        }
+    };
     let gpu_limited = approximate || shader_missing;
     if transparent && !opaque_bg { straight_alpha(&mut rgba); }
     let evidence = inspect(&rt.state, &painted);
