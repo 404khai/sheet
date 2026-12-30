@@ -186,6 +186,14 @@ pub(crate) fn clips(style: &ComputedStyle) -> bool {
     style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible
 }
 
+pub(crate) fn holds_live_shader(paint: &Paint<'_>, root: usize) -> bool {
+    let b = &paint.layout.boxes[root];
+    let node = &paint.styled.nodes[b.styled];
+    (!b.anonymous && sheet_shaders::read(&node.attributes)
+        .is_some_and(|(shader, params)| shader.animates(&params)))
+        || b.children.iter().any(|&child| holds_live_shader(paint, child))
+}
+
 /// Rune's layer cache isolates the subtree from previously painted siblings.
 /// A backdrop filter or a lens must keep sampling those siblings as they move.
 /// Check the actual paint once on a frame memo miss, including sharp lenses

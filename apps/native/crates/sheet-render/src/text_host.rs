@@ -623,6 +623,8 @@ fn with_scaled_layout<T>(
         mono_tab_columns: text::DEFAULT_MONO_TAB_COLUMNS, line_height_mode: if run.base.fixed_lines { text::LineHeightMode::Absolute } else { text::LineHeightMode::Relative },
         text_indent: run.detail.as_deref().map_or(0.0, |d| d.indent_in(width.filter(|w| *w < f32::MAX).unwrap_or(0.0))), hanging_indent: text::HangingIndent::None, shape_key: None, wrap_anywhere: run.wrap && run.breaks() != WordBreak::Normal,
         pretty: false, total_fit: false, redacted: false, masked_display: false, by_line: false, by_paragraph: false,
+        word_break: text::WordBreak::Normal, text_box_trim: text::TextBoxTrim::None, text_box_edge: text::TextBoxEdge::TEXT,
+        word_spacing: 0.0, font_width: text::FontWidth::NORMAL, font_synthesis: text::FontSynthesis::ALL, balance: false,
         dir: text_dir(run),
         language: None,
     };

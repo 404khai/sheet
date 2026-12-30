@@ -1822,6 +1822,8 @@ pub fn main() {
     prefs.language.apply();
     let app = with_window_input(rune::App::new(spec))
         .window_options(options)
+        // Lets a Retina window on Apple Silicon repaint only what changed instead of every pixel.
+        .retain_large_damage(true)
         .maximized(maximize)
         .unfocused_fps(30.0)
         .color_scheme(prefs.theme.scheme())
