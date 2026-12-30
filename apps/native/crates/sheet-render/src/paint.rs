@@ -2128,7 +2128,8 @@ impl Paint<'_> {
             || !b.anonymous && (node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE)
                 || node.attributes.contains_key(sheet_model::three::ATTRIBUTE)
                 || node.style.background_images().iter().any(|image| matches!(image, Image::Url(_)))
-                || node.style.effects.as_deref().is_some_and(blends))
+                || node.style.effects.as_deref().is_some_and(blends)
+                || node.node_id().is_some_and(|id| self.media.frame(id).is_some()))
             || b.children.iter().any(|&c| self.holds_pictures(c))
     }
 
