@@ -1998,3 +1998,27 @@ fn input_inside_a_list_reaches_the_page_only_when_the_page_could_match() {
         assert_eq!(list[0].input_reaches_page(page), reaches, "{selector}");
     }
 }
+
+#[test]
+fn nth_of_type_selectors_match_by_type_position() {
+    let html = r#"<style>
+        .grid > :nth-of-type(2) { color: #112233; }
+        .grid > :nth-last-of-type(2) { margin-right: 7px; }
+        .grid > :only-of-type { padding-left: 9px; }
+    </style>
+    <div class="grid"><p>a</p><span>b</span><p>c</p><span>d</span><i>e</i></div>"#;
+    let base = Document::empty("d", "NthOfType", 0.0);
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("plan");
+    let d = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let style = |id: &str| &tree.nodes[tree.by_id[id]].style;
+    let kids = d.index().children(&d.roots[0]).to_vec();
+    assert_eq!(kids.len(), 5);
+    // p a and span b are the first of their type from the end; p c is the second p; i e is the only i.
+    assert_eq!(style(&kids[0]).margin.right, Length::px(7.0));
+    assert_eq!(style(&kids[1]).margin.right, Length::px(7.0));
+    assert_eq!(style(&kids[2]).color.to_hex(), "#112233");
+    assert_eq!(style(&kids[2]).margin.right, Length::px(0.0));
+    assert_eq!(style(&kids[3]).color.to_hex(), "#112233");
+    assert_eq!(style(&kids[4]).padding.left, Length::px(9.0));
+}
