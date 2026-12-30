@@ -221,10 +221,11 @@ impl Editor {
                 if screen || style.overflow_x == Overflow::Scroll || style.overflow_y == Overflow::Scroll {
                     let [width, height] = content_extent(layout, i);
                     // Live keeps the authored height. Maximized, a tall screen scrolls in the phone.
-                    let limit = if screen && !live && self.screen_device(frame) == Some(Device::Phone) {
+                    let maximized_phone = screen && !live && self.screen_device(frame) == Some(Device::Phone);
+                    let limit = if maximized_phone {
                         h.min(phone_size(doc, frame, w, h).1)
                     } else { b.rect[3] };
-                    if (style.overflow_x == Overflow::Scroll && width > b.rect[2])
+                    if (!maximized_phone && style.overflow_x == Overflow::Scroll && width > b.rect[2])
                         || ((screen || style.overflow_y == Overflow::Scroll) && height > limit) {
                         return true;
                     }

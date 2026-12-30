@@ -220,7 +220,7 @@ function mountSheetPrototype(
       const role = get(node, "role"), stateful = !!pairOf(node) || !!ariaState(node);
       if (/^(checkbox|switch|menuitemcheckbox)$/.test(role) && stateful) turn(node, !isOn(node));
       else if (/^(radio|menuitemradio)$/.test(role) && stateful) {
-        const group = around(node, "[role=radiogroup],[role=group]");
+        const group = around(node, "[role=radiogroup],[role=group]") || (role === "menuitemradio" ? around(node, "[role=menu]") : null);
         for (const item of group ? within(group, "[role=" + role + "]") : [node]) turn(item, item === node);
       } else if (role === "tab" && isControl(node)) {
         const tabs = around(node, "[role=tablist]");
@@ -230,7 +230,10 @@ function mountSheetPrototype(
         }
       } else if (role === "option") {
         const options = around(node, "[role=listbox]"), popup = around(node, "[data-side]");
-        if (stateful && options) for (const item of within(options, "[role=option]")) turn(item, item === node);
+        if (stateful && options) {
+          if (get(options, "aria-multiselectable") === "true") turn(node, !isOn(node));
+          else for (const item of within(options, "[role=option]")) turn(item, item === node);
+        }
         if (popup) for (const trigger of triggersOf(popup)) pick(trigger, node);
       } else if (role === "menuitem") {
         const sub = targetOf(node);
@@ -341,6 +344,18 @@ function mountSheetPrototype(
       const eventName = events.get(kind);
       if (eventName) node.addEventListener(eventName, event => fire(node, kind, event), options);
       if (kind === "scrollInto") observer.observe(node);
+    }
+  }
+  for (const node of items) {
+    if (get(node, "role") === "switch" && isControl(node) && !node.matches("a[href],button,input,textarea,select,summary")
+        && !(actions.get(node) || []).some(entry => entry.trigger.kind === "click")) {
+      if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "0");
+      node.addEventListener("keydown", event => {
+        if (event.target === node && event instanceof KeyboardEvent && !event.repeat && event.key === " ") {
+          event.preventDefault();
+          press(node);
+        }
+      }, options);
     }
   }
   let delayed = new AbortController();

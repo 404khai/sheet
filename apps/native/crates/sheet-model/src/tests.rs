@@ -8110,4 +8110,20 @@ fn semantic_controls_work_without_kit_state_and_respect_disabled_ancestors() {
     let tabs = index.children(&ids[3]);
     assert_eq!(press(&tabs[1]), [set(&tabs[0], "aria-selected", "false"), set(&tabs[1], "aria-selected", "true")]);
     assert!(!is_control(doc.element(&ids[4]).unwrap()), "native switches use checked");
+
+    let menu_html = "<section>
+        <div role='menu'><div role='menuitemradio' aria-checked='true'>A</div><div role='menuitemradio' aria-checked='false'>B</div></div>
+        <div role='listbox' aria-multiselectable='true'><div role='option' aria-selected='true'>One</div><div role='option' aria-selected='false'>Two</div></div>
+    </section>";
+    let base = Document::empty("m", "Menu", 0.);
+    let plan = base.import_html(menu_html, html::Target::Append { parent: None }).unwrap();
+    let doc = base.apply(&Transaction::new("Menu", plan.operations)).unwrap().document;
+    let index = doc.index();
+    let root = &doc.roots[0];
+    let groups = index.children(root);
+    let radios = index.children(&groups[0]);
+    assert_eq!(Controls::new(&doc, root).press(Some(&radios[1])), [set(&radios[0], "aria-checked", "false"), set(&radios[1], "aria-checked", "true")]);
+    let options = index.children(&groups[1]);
+    assert_eq!(Controls::new(&doc, root).press(Some(&options[1])), [set(&options[1], "aria-selected", "true")]);
+    assert_eq!(Controls::new(&doc, root).press(Some(&options[0])), [set(&options[0], "aria-selected", "false")]);
 }

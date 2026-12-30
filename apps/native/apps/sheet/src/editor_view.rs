@@ -2229,7 +2229,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             Some(wrapper)
         };
         let wrap = |id: &str, rect: [f32; 4], clips, content| {
-            let content = crate::prototype::mobile::press_feedback(pressed, id, rect[2], content);
+            let content = crate::prototype::mobile::press_feedback(pressed, id, rect, content);
             let content = ed.frame_grids.paint(ed, id, rect, content);
             paint.with_device(id, rect, clips, content, (selected.as_deref() == Some(id)).then_some(t.selection))
         };
@@ -2307,7 +2307,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                     let paint = Paint { doc: live_doc, styled: live_styles, layout: live_layout, ..*paint };
                     // The status bar takes its contrast from the frame as it looks now.
                     let wrap = &|id: &str, rect: [f32; 4], clips, content| {
-                        let content = crate::prototype::mobile::press_feedback(pressed, id, rect[2], content);
+                        let content = crate::prototype::mobile::press_feedback(pressed, id, rect, content);
                         paint.with_device(id, rect, clips, ed.frame_grids.paint(ed, id, rect, content), None)
                     };
                     let (painted, awaits) = sheet_render::Images::awaiting(|| match lod {

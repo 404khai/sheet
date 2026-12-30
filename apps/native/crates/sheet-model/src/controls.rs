@@ -273,7 +273,9 @@ impl<'a> Controls<'a> {
             match role {
                 "checkbox" | "switch" | "menuitemcheckbox" if stateful => self.turn(e, !on(e)),
                 "radio" | "menuitemradio" if stateful => {
-                    let group = near(&|e| matches!(attr(e, "role"), "radiogroup" | "group")).map_or(e.id.clone(), |g| g.id.clone());
+                    let group = near(&|e| matches!(attr(e, "role"), "radiogroup" | "group"))
+                        .or_else(|| (role == "menuitemradio").then(|| near(&|e| attr(e, "role") == "menu")).flatten())
+                        .map_or(e.id.clone(), |g| g.id.clone());
                     for item in self.inside(&group).into_iter().filter(|x| attr(x, "role") == role) { self.turn(item, item.id == e.id); }
                 }
                 "tab" if is_control(e) => {
@@ -285,7 +287,11 @@ impl<'a> Controls<'a> {
                 }
                 "option" => {
                     if stateful && let Some(list) = near(&|e| attr(e, "role") == "listbox") {
-                        for item in self.inside(&list.id).into_iter().filter(|x| attr(x, "role") == "option") { self.turn(item, item.id == e.id); }
+                        if attr(list, "aria-multiselectable") == "true" {
+                            self.turn(e, !on(e));
+                        } else {
+                            for item in self.inside(&list.id).into_iter().filter(|x| attr(x, "role") == "option") { self.turn(item, item.id == e.id); }
+                        }
                     }
                     if let Some(popup) = near(&|e| e.attributes.contains_key("data-side")) {
                         for trigger in self.triggers(popup) { self.pick(trigger, &e.id); }

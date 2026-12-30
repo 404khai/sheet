@@ -64,8 +64,10 @@ impl Prototype {
 
 /// Keep the glass on the real backdrop. The compositor scales its lens,
 /// children and rim together, without changing the saved transform.
-pub(crate) fn press_feedback(pressed: Option<&str>, id: &str, width: f32, content: El) -> El {
+pub(crate) fn press_feedback(pressed: Option<&str>, id: &str, [x, y, width, height]: [f32; 4], content: El) -> El {
     if pressed != Some(id) { return content; }
     let scale = 1. - (6. / width.max(1.)).min(0.065);
-    content.scale(scale).scale_motion(Spring::new(0.13, 0.)).animated_changes()
+    rune::el().absolute(x, y).size(width.max(0.), height.max(0.)).child(
+        content.absolute(0., 0.).scale(scale).scale_motion(Spring::new(0.13, 0.)).animated_changes()
+    )
 }

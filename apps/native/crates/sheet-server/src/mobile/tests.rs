@@ -578,4 +578,10 @@ fn independent_aria_toggles_cannot_make_an_existing_mobile_project_unexportable(
     assert_eq!(out.report.states, 2, "the kit toggle still works");
     assert!(out.code.contains("<Switch ") && out.code.contains("setVariant(1)"));
     assert!(out.report.warnings.iter().any(|w| w.contains("ARIA toggles")));
+
+    let listbox = "<div role='listbox'><div role='option' aria-selected='true'>1</div>        <div role='option' aria-selected='false'>2</div><div role='option' aria-selected='false'>3</div>        <div role='option' aria-selected='false'>4</div><div role='option' aria-selected='false'>5</div></div>";
+    let lists_doc = imported(&format!("<main style='width:402px;height:874px'>{listbox}{listbox}</main>"));
+    let lists_out = source(&lists_doc, None, &Images::default()).expect("two 5-option listboxes fall back to static");
+    assert_eq!(lists_out.report.states, 1);
+    assert!(lists_out.report.warnings.iter().any(|w| w.contains("ARIA toggles")));
 }
