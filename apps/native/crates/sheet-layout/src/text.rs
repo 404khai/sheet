@@ -205,7 +205,9 @@ pub fn transform(text: &str, t: TextTransform) -> String {
                     start = false;
                 } else {
                     out.push(c);
-                    if c.is_whitespace() {
+                    if c.is_alphanumeric() {
+                        start = false;
+                    } else if c != '_' && c != '\'' {
                         start = true;
                     }
                 }
