@@ -1,5 +1,5 @@
 use std::io::{self, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use flate2::{Compression, write::GzEncoder};
@@ -27,7 +27,16 @@ pub fn device_id(db: &Db) -> Result<String, String> {
 }
 
 impl Web {
+    /// Production has no hosted relay. Only a debug build explicitly pointed
+    /// at a local Wrangler instance may start the connection loop.
+    pub fn relay_enabled() -> bool {
+        cfg!(debug_assertions) && option_env!("SHEET_LOCAL_RELAY") == Some("1")
+    }
+
     pub fn hosted(path: &Path) -> Result<Self, String> {
+        if !Self::relay_enabled() {
+            return Err("The hosted web relay is disabled. Use the desktop app.".into());
+        }
         let web = Self::start(path, HOST.into(), 0)?;
         let db = Db::open_worker(path).map_err(|e| e.to_string())?;
         let secret = db.web_secret(&random_key()?).map_err(|e| e.to_string())?;
@@ -60,13 +69,10 @@ impl Web {
 }
 
 fn connect(secret: &str) -> Result<Socket, Failure> {
-    let local = cfg!(debug_assertions) && option_env!("SHEET_LOCAL_RELAY") == Some("1");
-    let (protocol, host, port) = if local { ("ws", "127.0.0.1", 8790) } else { ("wss", HOST, 443) };
-    let mut request = format!("{protocol}://{host}:{port}/connect").into_client_request()?;
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 8790));
+    let mut request = format!("ws://{addr}/connect").into_client_request()?;
     request.headers_mut().insert("Authorization", format!("Bearer {secret}").parse()?);
-    // Give the next address a chance on networks with an unreachable IP family.
-    let stream = (host, port).to_socket_addrs()?.find_map(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(3)).ok())
-        .ok_or("Could not reach Sheet")?;
+    let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     stream.set_nodelay(true)?;

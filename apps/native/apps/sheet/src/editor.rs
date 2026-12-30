@@ -15,6 +15,8 @@ mod text_range;
 #[cfg(test)]
 mod duplicate_tests;
 #[cfg(test)]
+mod agent_undo_tests;
+#[cfg(test)]
 mod resize_tests;
 pub(crate) use external::ExternalEdits;
 pub(crate) use selection_styles::StyleGroup;
@@ -392,6 +394,8 @@ pub struct Editor {
     pub mode_edit: Option<TextEdit>,
     /// `icons_in_use`, rebuilt with `rows`.
     icons_used: std::cell::RefCell<Option<(u64, Rc<Vec<UsedIcon>>)>>,
+    pub effect_open: Option<usize>,
+    pub(crate) shader_draft: Option<crate::inspector::shader::Draft>,
     /// The "Create icon from SVG" dialog, while open.
     pub svg_draft: Option<SvgDraft>,
     pub frame_picker: Option<crate::frame_picker::Picker>,
@@ -419,6 +423,8 @@ pub struct Editor {
     pub tool: Tool,
     /// When the current status message appeared, so a notice can leave on its own.
     pub status_seen: Option<(String, f64)>,
+    /// True when a deep-linked node was selected before the canvas viewport was measured.
+    pending_zoom_selection: bool,
     /// The pen path being drawn, and where the pointer is (page points) for the segment it
     /// would add next.
     pub pen: Vec<crate::props::PenPoint>,
@@ -482,6 +488,30 @@ pub struct RestoreConfirmation {
 
 pub const RESTORE_STALE: &str = "The design changed after you pressed Restore, so the commit was not restored. Review the newer work, then press Restore again.";
 const SUPERSEDED: &str = "This edit was superseded by a change from another client. The newer work was kept.";
+
+/// The one page a replayed step changed, if its operations say so. Variables, shared rules and
+/// component templates belong to none.
+fn changed_page(tx: &Transaction, before: &Document, after: &Document) -> Option<PageId> {
+    let root = |id: &str| after.instances.get(id).or_else(|| before.instances.get(id)).map(|instance| instance.root_id.as_str());
+    let mut pages = tx.operations.iter().map(|op| {
+        let id = match op {
+            Operation::PageSetName { .. } => return Some(None),
+            Operation::PageSetStage { page_id, .. } => return Some(page_id.clone()),
+            Operation::NodeInsert { node } => node.id(),
+            Operation::SubtreeInsert { nodes, .. } => nodes.first()?.id(),
+            Operation::SubtreeRestore { id, .. } | Operation::NodePatch { id, .. } | Operation::NodeMove { id, .. }
+            | Operation::NodeDelete { id } | Operation::InteractionSet { id, .. } | Operation::InstanceSetOverride { id, .. } => id,
+            Operation::InstanceDelete { id } => root(id)?,
+            Operation::InstanceSetProps { instance_id, .. } | Operation::InstanceClearOverride { instance_id, .. } => root(instance_id)?,
+            Operation::InstanceRestore { instance } => &instance.root_id,
+            _ => return None,
+        };
+        let doc = if after.nodes.contains_key(id) { after } else { before };
+        (doc.nodes.contains_key(id) && doc.template_owner(id).is_none()).then(|| sheet_render::page_of(doc, id))
+    });
+    let first = pages.next()??;
+    pages.all(|page| page.as_ref() == Some(&first)).then_some(first)
+}
 
 /// A layer a drawing tool makes: where it goes (page points), whether it takes that size or
 /// sizes to its content (text), what it is, the styles beyond its place, and its children.
@@ -930,6 +960,7 @@ impl Editor {
             exports: Default::default(),
             canvas_text: None,
             parked: false,
+            pending_zoom_selection: false,
             shader_plan: None,
             canvas_gen: next_canvas_epoch(),
             frame_gens: HashMap::new(),
@@ -960,6 +991,8 @@ impl Editor {
             layout_preview: None,
             mode_edit: None,
             icons_used: std::cell::RefCell::new(None),
+            effect_open: None,
+            shader_draft: None,
             svg_draft: None,
             frame_picker: None,
             component_edit: None,
@@ -1016,6 +1049,15 @@ impl Editor {
         ed
     }
 
+    /// A draft only replaces a player job. Saving, exporting and undo continue
+    /// to see the last committed document until Apply.
+    pub fn refresh_shader_preview(&mut self) {
+        self.shader_boxes.0 = u64::MAX;
+        self.shader_plan = None;
+        self.canvas_gen += 1;
+        self.sync_shaders();
+    }
+
     /// Tells the player which shaders are on screen: every shader box on the page, and the
     /// gallery's tiles while the Shaders tab is open.
     ///
@@ -1035,9 +1077,12 @@ impl Editor {
             let mut boxes = Vec::new();
             for b in self.layout.boxes.iter().filter(|b| !b.anonymous) {
                 let node = &self.styled.nodes[b.styled];
-                if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) { continue; }
                 let Some(id) = node.node_id() else { continue };
-                if let Some((shader, params)) = sheet_shaders::info(self.doc.nodes.get(id)) {
+                if let Some(draft) = self.shader_draft.as_ref().filter(|d| d.id == id) {
+                    boxes.push((id.to_owned(), b.rect, draft.shader, draft.preview()));
+                } else if node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE)
+                    && !node.attributes.contains_key(sheet_shaders::HIDDEN_ATTRIBUTE)
+                    && let Some((shader, params)) = sheet_shaders::info(self.doc.nodes.get(id)) {
                     boxes.push((id.to_owned(), b.rect, shader, params));
                 }
             }
@@ -1047,7 +1092,8 @@ impl Editor {
             view.is_none_or(|[x0, y0, x1, y1]| x + w >= x0 && x <= x1 && y + h >= y0 && y <= y1)
         };
         let boxes = &self.shader_boxes.1;
-        let gallery = self.left == LeftTab::Shaders && (!cfg!(target_os = "macos") || self.left_open);
+        let sidebar = self.left == LeftTab::Shaders && (!cfg!(target_os = "macos") || self.left_open);
+        let gallery = sidebar || self.shader_draft.as_ref().is_some_and(|d| !d.code_open);
         let moving: f32 = boxes.iter().filter(|(_, rect, ..)| on_screen(*rect))
             .map(|(_, [_, _, w, h], ..)| w * h * zoom_scale * zoom_scale).sum();
         let active_scale = if moving > MOVING_BUDGET {
@@ -1081,7 +1127,7 @@ impl Editor {
         }
         if gallery {
             for shader in sheet_shaders::all() {
-                jobs.push(sheet_shaders::Job { key: sheet_shaders::JobKey::Gallery(&shader.name), shader, params: shader.defaults(), size: GALLERY_TILE, scale: 2.0, picture: None, still: false });
+                jobs.push(sheet_shaders::Job { key: sheet_shaders::JobKey::Gallery(&shader.name), shader, params: shader.defaults(), size: GALLERY_TILE, scale: if sidebar { 2.0 } else { 1.0 }, picture: None, still: !sidebar });
             }
         }
         self.shader_plan = Some((self.version, gallery, plan));
@@ -1453,7 +1499,12 @@ impl Editor {
         self.load_images(db, files, Some(landing.map_or(ImagePlacement::Automatic, |l| ImagePlacement::Drop(l.at))), landing);
     }
 
-    fn load_images(&mut self, db: &Db, files: &[FileHandle], placement: Option<ImagePlacement>, landing: Option<&Landing>) {
+    pub(crate) fn upload_shader_image(&mut self, db: &Db, file: &FileHandle) -> Option<String> {
+        self.load_images(db, std::slice::from_ref(file), None, None)
+    }
+
+    fn load_images(&mut self, db: &Db, files: &[FileHandle], placement: Option<ImagePlacement>, landing: Option<&Landing>) -> Option<String> {
+        let mut uploaded = None;
         let mut problems = Vec::new();
         let mut offset = 0.0;
         let mut batch = None;
@@ -1494,7 +1545,8 @@ impl Editor {
                     }
                     offset += 24.0;
                 } else {
-                    db.create_asset(Some(&self.design.id), &name, media, &bytes).map_err(|e| e.to_string())?;
+                    let id = db.create_asset(Some(&self.design.id), &name, media, &bytes).map_err(|e| e.to_string())?;
+                    uploaded = Some(format!("/api/asset/{id}"));
                 }
                 Ok(())
             })();
@@ -1509,6 +1561,7 @@ impl Editor {
             self.reveal_insert(rect);
         }
         self.refresh_assets(db);
+        uploaded
     }
 
     /// Asks before deleting an image for good, naming the designs that would lose it.
@@ -1886,6 +1939,13 @@ impl Editor {
 
     /// The first camera for the page on screen: the one saved for it, else zoom to fit.
     pub fn fit_or_restore(&mut self) {
+        if self.pending_zoom_selection && self.viewport[2] > 0.0 && self.viewport[3] > 0.0 {
+            self.pending_zoom_selection = false;
+            if self.selected.is_some() {
+                self.zoom_to_selection();
+                if self.fitted { return; }
+            }
+        }
         match self.page_cameras.get(&self.page).copied() {
             Some((pan, zoom)) => {
                 self.set_camera(pan, zoom);
@@ -2028,6 +2088,77 @@ impl Editor {
         self.agent_motion.pause_follow();
         self.set_page(page);
         if !self.fitted { self.fit_or_restore(); }
+    }
+
+    fn target_rect(&self, id: &str) -> Option<[f32; 4]> {
+        self.displayed_rect(id).or_else(|| {
+            if self.doc.hidden_by(id).is_some() { return None; }
+            let Node::Text(text) = self.doc.nodes.get(id)? else { return None };
+            self.displayed_rect(text.parent_id.as_deref()?)
+        })
+    }
+
+    /// Jumps to a deep-linked page and/or node (frame). When `node` exists and is drawn, it
+    /// determines the page so the target is always visible. Returns a status message if a target
+    /// was missing or not drawn.
+    pub fn focus_target(&mut self, page: Option<PageId>, node: Option<&str>) -> Option<String> {
+        let mut warning = None;
+        if let Some(node_id) = node {
+            if self.doc.is_page_node(node_id) {
+                self.pending_zoom_selection = false;
+                self.switch_page(Some(node_id.to_owned()));
+                self.select(None);
+                return None;
+            }
+            if self.doc.nodes.contains_key(node_id) && self.doc.template_owner(node_id).is_none() {
+                self.stop_prototype();
+                let target_page = sheet_render::page_of(&self.doc, node_id);
+                let previous_page = self.page.clone();
+                let switched = target_page != previous_page;
+                let (previous_selected, previous_additional) = if switched {
+                    let prev = (self.selected.clone(), self.additional_selection.clone());
+                    self.switch_page(target_page);
+                    prev
+                } else {
+                    (None, Vec::new())
+                };
+                if self.target_rect(node_id).is_some() {
+                    self.select(Some(node_id.to_owned()));
+                    if self.viewport[2] > 0.0 && self.viewport[3] > 0.0 {
+                        self.pending_zoom_selection = false;
+                        self.zoom_to_selection();
+                    } else {
+                        self.pending_zoom_selection = true;
+                        self.fitted = false;
+                    }
+                    return None;
+                }
+                // Undrawable (e.g. display: none): restore previous state unless an explicit valid page is given.
+                if switched {
+                    self.switch_page(previous_page);
+                    self.select(previous_selected);
+                    if !previous_additional.is_empty() {
+                        self.additional_selection = previous_additional;
+                        self.refresh_common_styles();
+                    }
+                }
+                warning = Some("That layer is not drawn on the canvas.".to_owned());
+            } else if self.doc.nodes.contains_key(node_id) {
+                warning = Some("That layer is not drawn on the canvas.".to_owned());
+            } else {
+                warning = Some("That layer could not be found in this design.".to_owned());
+            }
+        }
+        if let Some(target_page) = page {
+            let exists = target_page.is_none() || self.doc.pages().iter().any(|p| p.id == target_page);
+            if exists {
+                self.pending_zoom_selection = false;
+                self.switch_page(target_page);
+            } else if warning.is_none() {
+                warning = Some("That page could not be found in this design.".to_owned());
+            }
+        }
+        warning
     }
 
     pub fn set_page(&mut self, page: PageId) {
@@ -2599,6 +2730,8 @@ impl Editor {
         }
         self.additional_selection.clear();
         if self.selected != id {
+            self.effect_open = None;
+            if self.shader_draft.take().is_some() { self.refresh_shader_preview(); }
             self.reset_preview = None;
             self.size_rule_edit = None;
             self.size_rules_open = false;
@@ -2694,6 +2827,22 @@ impl Editor {
             None => self.status = Some("Clear the existing component override before editing this SVG colour.".into()),
             _ => {}
         }
+    }
+
+    pub(crate) fn scrub_shader_opacity(&mut self, dx: f32) {
+        let Some(id) = self.selected.clone() else { return };
+        let base = match &self.gesture {
+            Gesture::Styling { base, .. } => base.clone(),
+            Gesture::Idle => self.doc.clone(),
+            _ => return,
+        };
+        let Some(node) = base.element(&id) else { return };
+        let start = sheet_shaders::opacity(&node.attributes);
+        let value = ((start * 100. + dx).round() / 100.).clamp(0., 1.);
+        let ops = if (value - start).abs() < 0.0001 { vec![] } else {
+            self.attribute_operations(id.clone(), BTreeMap::from([(sheet_shaders::OPACITY_ATTRIBUTE.into(), (value < 1.).then(|| value.to_string()))]))
+        };
+        self.preview_operations(id, base, ops);
     }
 
     pub fn preview_svg_paint(&mut self, kind: sheet_render::SvgPaintKind, replace: Option<sheet_css::Rgba>, value: &str) {
@@ -3112,12 +3261,12 @@ impl Editor {
                     return Some(inverse);
                 }
                 Ok(sheet_db::Applied::Duplicate { .. }) => {
-                    self.reload(db);
+                    self.read_newer(db);
                     return None;
                 }
                 Ok(sheet_db::Applied::Stale { .. }) => {
                     let before = self.doc.clone();
-                    if !self.reload(db) {
+                    if !self.read_newer(db) {
                         return None;
                     }
                     if !allow_rebase {
@@ -3165,9 +3314,9 @@ impl Editor {
 
     /// Shows an import a worker saved. `base` is the revision and document it was applied to:
     /// the editor reads no outside edits while importing, so `base` can hold some it never saw.
-    pub(crate) fn accept_import(&mut self, db: &Db, base: (i64, &Document), revision: i64, document: Arc<Document>, display: ImportDisplay) {
+    pub(crate) fn accept_import(&mut self, db: &Db, base: (i64, &Arc<Document>), revision: i64, document: Arc<Document>, display: ImportDisplay) {
         if base.0 != self.revision() {
-            self.rebase_history(base.1);
+            self.catch_up(db, base);
         }
         self.design.revision = revision;
         self.status = None;
@@ -3203,10 +3352,13 @@ impl Editor {
 
     fn push_undo(&mut self, step: Step) {
         self.undo.push(step);
-        if self.undo.len() > 200 {
-            self.undo.remove(0);
-        }
+        self.trim_undo();
         self.redo.clear();
+    }
+
+    fn trim_undo(&mut self) {
+        let extra = self.undo.len().saturating_sub(200);
+        self.undo.drain(..extra);
     }
 
     fn commit_step(&mut self, db: &Db, tx: &Transaction, change: Option<crate::guides::PageChange>) -> Option<Step> {
@@ -3223,38 +3375,59 @@ impl Editor {
 
     fn replay(&mut self, db: &Db, undo: bool) {
         let stack = if undo { &mut self.undo } else { &mut self.redo };
-        let (mut tx, change) = match stack.last() {
+        let (mut tx, change, agent) = match stack.last() {
             None => return,
             Some(Step::Superseded) => {
                 stack.pop();
                 self.status = Some(SUPERSEDED.into());
                 return;
             }
-            Some(Step::Edit(tx, change)) => (tx.clone(), change.clone()),
+            Some(Step::Edit(tx, change)) => (tx.clone(), change.clone(), false),
+            Some(Step::Agent(tx)) => (tx.clone(), None, true),
         };
+        // Saving can find newer agent edits, which land above this step.
+        let at = stack.len() - 1;
+        let before = self.doc.clone();
         // A replayed inverse is a new write: it needs its own idempotency id.
         tx.id = sheet_model::new_id("tx");
-        let before = self.doc.clone();
-        match self.commit_step(db, &tx, change) {
+        let saved = self.commit_step(db, &tx, change);
+        let (stack, reverse) = if undo { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        match saved {
             Some(inverse) => {
-                let stack = if undo { &mut self.undo } else { &mut self.redo };
-                stack.pop();
-                let reverse = if undo { &mut self.redo } else { &mut self.undo };
-                reverse.push(inverse);
+                stack.remove(at);
+                reverse.push(match inverse {
+                    Step::Edit(tx, None) if agent => Step::Agent(tx),
+                    inverse => inverse,
+                });
                 self.refresh_text_after_replay();
+                if agent { self.say_agent_replayed(undo, &tx, &before); }
             }
-            None => {
-                let stack = if undo { &mut self.undo } else { &mut self.redo };
-                // The layer or parent this step needs left with a newer edit. Kept, the step
-                // would fail on every press and hide the older ones behind it.
-                if matches!(self.doc.apply(&tx), Err(ApplyError::MissingNode { .. } | ApplyError::BadParent { .. } | ApplyError::BoundToComponent { .. })) {
-                    stack.pop();
-                    self.status = Some(SUPERSEDED.into());
-                } else if !Arc::ptr_eq(&before, &self.doc) && !can_rebase(&tx, &before, &self.doc) {
-                    stack.pop();
-                }
+            // Another change replaced what this step would put back.
+            None if matches!(stack[at], Step::Superseded) => { stack.remove(at); }
+            // The layer or parent this step needs left with a newer edit. Kept, the step
+            // would fail on every press and hide the older ones behind it. Under an agent's
+            // edit it stays, since taking that back can return them.
+            None if at + 1 == stack.len()
+                && matches!(self.doc.apply(&tx), Err(ApplyError::MissingNode { .. } | ApplyError::BadParent { .. } | ApplyError::BoundToComponent { .. })) =>
+            {
+                stack.pop();
+                self.status = Some(SUPERSEDED.into());
             }
+            None => {}
         }
+        self.trim_undo();
+    }
+
+    /// Names the page only when the change is on one that isn't in view.
+    fn say_agent_replayed(&mut self, undo: bool, tx: &Transaction, before: &Document) {
+        let page = changed_page(tx, before, &self.doc).filter(|id| *id != self.page)
+            .and_then(|id| [&*self.doc, before].into_iter().flat_map(Document::pages).find(|page| page.id == id));
+        self.set_notice(match (undo, page) {
+            (true, Some(page)) => notice!("Agent edit undone · {{0}}", page.name),
+            (true, None) => notice!("Agent edit undone"),
+            (false, Some(page)) => notice!("Agent edit redone · {{0}}", page.name),
+            (false, None) => notice!("Agent edit redone"),
+        });
     }
 
     pub fn revision(&self) -> i64 {
@@ -3611,7 +3784,9 @@ impl Editor {
 
     /// Centres the selection without exceeding its frame's zoom limit.
     pub fn zoom_to_selection(&mut self) {
-        let Some(rect) = self.selection_area() else { return };
+        self.pending_zoom_selection = false;
+        let Some([x, y, w, h]) = self.selection_area() else { return };
+        let rect = [x, y, if w > 0.0 { w } else { 1.0 }, if h > 0.0 { h } else { 1.0 }];
         let limit = self.zoom_limit_at([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5]).min(4.);
         let Some((pan, zoom)) = camera_fitting_rect(self.viewport, rect, limit, [96.0, 152.0]) else { return };
         self.agent_motion.pause_follow();
@@ -3621,6 +3796,7 @@ impl Editor {
 
     /// Fits a page-space rectangle into the viewport (Z + drag marquee). Camera only — no document write.
     pub fn zoom_to_rect(&mut self, rect: [f32; 4]) {
+        self.pending_zoom_selection = false;
         let limit = self.zoom_limit_at([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5]);
         let Some((pan, zoom)) = camera_fitting_rect(self.viewport, rect, limit, [64.0, 64.0]) else { return };
         self.agent_motion.pause_follow();
@@ -4252,6 +4428,11 @@ impl Editor {
             self.sync_fields();
             return;
         }
+        let ops = self.attribute_operations(id, BTreeMap::from([(key.to_owned(), Some(value.to_owned()))]));
+        self.transact(db, Transaction::new("Edit status bar", ops));
+    }
+
+    pub(crate) fn attribute_operations(&self, id: NodeId, change: BTreeMap<String, Option<String>>) -> Vec<Operation> {
         let mut ops = Vec::new();
         if let Some(instance) = bound_instance(&self.doc, &id) {
             use sheet_model::Override;
@@ -4263,17 +4444,17 @@ impl Editor {
                     ops.push(Operation::InstanceClearOverride { instance_id: instance_id.clone(), id: id.clone() });
                     (BTreeMap::new(), properties.clone())
                 }
-                Some(Override::Text { .. }) => return,
+                Some(Override::Text { .. }) => return Vec::new(),
                 None => (BTreeMap::new(), BTreeMap::new()),
             };
-            attributes.insert(key.to_owned(), Some(value.to_owned()));
+            attributes.extend(change);
             ops.push(Operation::InstanceSetOverride { instance_id, id, value: Override::Attributes { attributes, properties } });
         } else {
-            let attributes = BTreeMap::from([(key.to_owned(), Some(value.to_owned()))]);
+            let attributes = change;
             let patch = NodePatch::Element { tag: None, attributes, styles: Default::default() };
             ops.push(Operation::NodePatch { id, patch });
         }
-        self.transact(db, Transaction::new("Edit status bar", ops));
+        ops
     }
 
     /// A structured inspector field: a bare number for a length gets `px`; empty removes it.
@@ -5457,9 +5638,9 @@ pub(super) mod tests {
         agent(&ed, "Winter");
         ed.reload(&db);
         ed.undo(&db);
-        assert_eq!(saved(&ed), "Winter");
-        ed.set_text(&db, "title", "Autumn".into());
+        assert_eq!(saved(&ed), "Autumn", "the newest edit is the agent's");
         ed.undo(&db);
+        assert_eq!(saved(&ed), "Summer");
         agent(&ed, "Closed");
         // No poll between the agent write and the local Redo.
         ed.redo(&db);
@@ -5471,8 +5652,9 @@ pub(super) mod tests {
         db.apply(&ed.design.id, ed.revision(), &tx, "agent").expect("other field");
         ed.reload(&db);
         ed.undo(&db);
+        assert_eq!((saved(&ed).as_str(), ed.doc.metadata.page_one_name.as_deref()), ("Open", None));
+        ed.undo(&db);
         assert_eq!(saved(&ed), "Closed");
-        assert_eq!(ed.doc.metadata.page_one_name.as_deref(), Some("Times"));
     }
 
     /// A frame laid out as a flex column holding three 50px boxes, `a`, `b`, `c`.
@@ -5920,7 +6102,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn undo_reaches_older_edits_past_steps_whose_parent_an_agent_deleted() {
+    fn undo_reaches_older_edits_past_steps_whose_parent_a_browser_deleted() {
         let (db, mut ed) = editor();
         ed.add_frame(&db, 400.0, 400.0, "Page");
         let page = ed.selected.clone().expect("frame");
@@ -5932,8 +6114,8 @@ pub(super) mod tests {
         ed.transact(&db, Transaction::new("Name", vec![Operation::PageSetName { name: Some("Local".into()) }]));
         ed.transact(&db, Transaction::new("Delete badge", vec![Operation::NodeDelete { id: "badge".into() }]));
         ed.transact(&db, Transaction::new("Delete card", vec![Operation::NodeDelete { id: "card".into() }]));
-        let agent = Transaction::new("Agent", vec![Operation::NodeDelete { id: page }]);
-        db.apply(&ed.design.id, ed.revision(), &agent, "agent").expect("agent deletes the page frame");
+        let browser = Transaction::new("Browser", vec![Operation::NodeDelete { id: page }]);
+        db.apply(&ed.design.id, ed.revision(), &browser, "guest:Browser").expect("a browser deletes the page frame");
         ed.reload(&db);
         for step in ["card", "badge"] {
             ed.undo(&db);

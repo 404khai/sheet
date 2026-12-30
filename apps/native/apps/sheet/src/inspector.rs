@@ -26,10 +26,12 @@ use crate::variables::Edit as VarEdit;
 use crate::widgets::{Seg, Slide, field, field_input, ghost, icon_button, kbd, label, primary, segmented, slider, solid_sheet};
 
 mod auto_layout;
+pub(crate) mod effects;
 mod motion_rows;
 mod responsive;
 mod source;
 mod selection_styles;
+pub(crate) mod shader;
 mod text_range;
 pub(crate) use source::property_editor;
 pub(crate) use text_range::{range_popup_open, text_range_bar};
@@ -915,6 +917,8 @@ fn selection(t: &Theme, ed: &Editor, id: String, keys: &crate::shortcuts::Bindin
     if let Some(style) = icon_style(t, ed, &id) {
         body = body.child(style.key("selection/icon-style"));
     }
+    let shader = !text && !svg && sheet_shaders::is_shader(ed.doc.nodes.get(&id));
+    if shader { body = body.child(fill(t, ed, false).key("selection/fill")); }
     body = body.child(layout(t, ed, &target, text, svg).key("selection/layout"));
     if !svg && (!text || ed.target_style().is_some_and(|s| s.display.is_flex() || s.display.is_grid())) {
         body = body.child(auto_layout::section_view(t, ed, keys).key("selection/auto-layout"));
@@ -928,7 +932,7 @@ fn selection(t: &Theme, ed: &Editor, id: String, keys: &crate::shortcuts::Bindin
         let (fill, colors) = svg_fill(t, ed);
         body = body.child(fill.key("selection/fill"));
         if let Some(colors) = colors { body = body.child(colors.key("selection/svg-colours")); }
-    } else {
+    } else if !shader {
         body = body.child(fill(t, ed, text).key("selection/fill"));
     }
     if text {
@@ -1708,8 +1712,12 @@ fn material_picker(t: &Theme, ed: &Editor, current: Option<Material>) -> El {
 /// `backdrop-filter` and keeps the rest (a drop shadow stays). Sliders preview live.
 fn effects(t: &Theme, ed: &Editor) -> El {
     let material = ed.target_style().and_then(|s| s.material());
-    let mut rows = col().w_full().gap(12.0).child(material_picker(t, ed, material));
-    let mut active = material.is_some();
+    let add = icon_button(t, "effects/add", "plus", tr!("Add effect")).on_press(effects::menu).has_popup(rune::HasPopup::Menu);
+    let list = effects::layers(ed);
+    let mut rows = col().w_full().gap(12.0);
+    if !list.is_empty() { rows = rows.child(effects::rows(t, ed).key("effects/list")); }
+    rows = rows.child(material_picker(t, ed, material));
+    let mut active = material.is_some() || !list.is_empty();
     for fx in &EFFECTS {
         let backdrop = fx.property == "backdrop-filter";
         let (value, amount) = if backdrop {
@@ -1718,6 +1726,10 @@ fn effects(t: &Theme, ed: &Editor) -> El {
             let value = ed.style(fx.property).unwrap_or("");
             (value.to_owned(), effect_amount(value, fx))
         };
+        // Keep authored filters editable alongside the independent named layers.
+        if fx.function == "blur" && material.is_none() && crate::props::filter_arg(&value, "blur").is_none() {
+            continue;
+        }
         active |= (amount - fx.neutral).abs() > 0.01;
         let (property, function, unit, max, neutral) = (fx.property, fx.function, fx.unit, fx.max, fx.neutral);
         let s = slider(t, &format!("effects/{}", fx.key), crate::i18n::text(fx.title), format!("{}{}", amount.round(), fx.unit), amount / max, move |s: &mut App, v, phase, _| {
@@ -1731,7 +1743,7 @@ fn effects(t: &Theme, ed: &Editor) -> El {
         });
         rows = rows.child(el().key(format!("effects/{}/row", fx.key)).w_full().child(s));
     }
-    section(t, tr!("Effects"), active, None, Some(rows))
+    section(t, tr!("Effects"), active, Some(add), Some(rows))
 }
 
 #[derive(Clone)]
@@ -1741,6 +1753,8 @@ enum PaintTarget {
     TextRange,
     Border,
     Shadow(&'static str, ShadowLayer, String),
+    Shader(String, Option<usize>, String),
+    Effect(usize, bool),
     Svg(SvgPaintKind, Option<sheet_css::Rgba>),
     Variable(String),
 }
@@ -1769,6 +1783,16 @@ impl PaintPicker {
             PaintTarget::Fill => (e.fill_property(), Some(css)),
             PaintTarget::TextRange => {
                 if let Some(ct) = &mut e.canvas_text { ct.preview_color = paint.rgba(); }
+                return;
+            }
+            PaintTarget::Effect(index, highlight) => {
+                if let Some(c) = paint.rgba() {
+                    effects::preview(e, *index, |layer| if *highlight { layer.highlight = c; } else { layer.color = c; });
+                }
+                return;
+            }
+            PaintTarget::Shader(key, index, _) => {
+                shader::colour(e, key, *index, css);
                 return;
             }
             PaintTarget::Border => ("border-color", Some(css)),
@@ -1807,6 +1831,9 @@ pub fn close_paint_picker(s: &mut App, apply: bool) {
                 if let Some(ct) = &mut e.canvas_text { ct.preview_color = None; }
                 let paint = Paint { hex: picker.hsv.hex(), alpha: picker.alpha };
                 if apply && let Some(color) = paint.rgba() { e.format_selection(db, "color", &color.to_hex()); }
+            }
+            PaintTarget::Shader(key, index, original) => {
+                if !apply { shader::colour(e, &key, index, original); }
             }
             PaintTarget::Variable(_) => e.finish_variable_preview(db, !apply),
             _ => e.end_style_preview(db, !apply, "Edit colour"),
@@ -1882,6 +1909,12 @@ fn fill_fields(t: &Theme, ed: &Editor, paint: Paint, target: PaintTarget) -> El 
 }
 
 fn fill(t: &Theme, ed: &Editor, text: bool) -> El {
+    if !text && let Some(fill) = shader::fill(t, ed) { return fill; }
+    let actions = |control: El| if text || ed.style_target().and_then(|id| ed.doc.element(&id)).is_none_or(|e| matches!(e.tag.as_str(), "img" | "video" | "canvas") || e.attributes.contains_key(sheet_model::three::ATTRIBUTE)) {
+        control
+    } else {
+        row().items_center().gap(4.).child(shader::add_button(t)).child(control)
+    };
     let prop = if ed.layered_fill() { "background-image" } else { ed.fill_property() };
     let mut body = col().w_full().gap(5.0);
     if ed.layered_fill() {
@@ -1892,7 +1925,7 @@ fn fill(t: &Theme, ed: &Editor, text: bool) -> El {
         body = body.child(fill_fields(t, ed, paint, PaintTarget::Fill));
     } else {
         let add = styles(&[(prop, if text { "#1c1c1c" } else { "#d9d9d9" })]);
-        return section(t, tr!("Fill"), false, Some(add_remove(t, "fill", false, add, &[], "Fill")), None);
+        return section(t, tr!("Fill"), false, Some(actions(add_remove(t, "fill", false, add, &[], "Fill"))), None);
     }
     body = body.child(source_line(t, ed, "fill/source", prop, ""));
     let mut title = tr!("Fill");
@@ -1900,7 +1933,7 @@ fn fill(t: &Theme, ed: &Editor, text: bool) -> El {
         title = tr!("Base fill");
         body = body.child(runs);
     }
-    section(t, title, true, Some(inspect_button(t, "fill/toggle", prop, tr!("Inspect fill"))), Some(body))
+    section(t, title, true, Some(actions(inspect_button(t, "fill/toggle", prop, tr!("Inspect fill")))), Some(body))
 }
 
 fn svg_fill(t: &Theme, ed: &Editor) -> (El, Option<El>) {

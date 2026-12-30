@@ -307,6 +307,14 @@ fn check_attribute(key: &str, value: &str) -> Result<(), ApplyError> {
     Ok(())
 }
 
+/// The id of something operation `index` makes without naming it. Applying the same transaction
+/// again gives the same one, so a dry run, another copy of the design and a replay all agree.
+fn stable_id(prefix: &str, tx: &Transaction, index: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = format!("{:x}", Sha256::digest(format!("{prefix}:{index}:{}", tx.id)));
+    format!("{prefix}_{}", &hash[..32])
+}
+
 /// A key being set is refused; a `None` removal is how an older design is cleaned up.
 fn check_attribute_patch<K: AsRef<str>>(attributes: &BTreeMap<K, Option<String>>) -> Result<(), ApplyError> {
     for (raw, value) in attributes {
@@ -958,11 +966,11 @@ impl Document {
                     if doc.instances.len() >= components::MAX_INSTANCES {
                         return Err(comp("the document has too many instances"));
                     }
-                    let record_id = id.clone().unwrap_or_else(|| crate::new_id("instance"));
+                    let record_id = id.clone().unwrap_or_else(|| stable_id("instance", tx, index));
                     if doc.instances.contains_key(&record_id) {
                         return Err(comp(format!("instance {record_id} already exists")));
                     }
-                    let root_id = root_id.clone().unwrap_or_else(|| crate::new_id("element"));
+                    let root_id = root_id.clone().unwrap_or_else(|| stable_id("element", tx, index));
                     if doc.nodes.contains_key(&root_id) {
                         return Err(ApplyError::NodeExists { id: root_id });
                     }

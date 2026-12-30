@@ -189,8 +189,9 @@ fn random_key() -> Result<String, String> {
 }
 
 impl Web {
-    /// Whether anyone outside this computer relies on the library being connected.
+    /// Shared by desktop startup, background MCP and the pairing retry timer.
     pub fn needed(db: &Db) -> bool {
+        if !Self::relay_enabled() { return false; }
         db.paired_browsers().is_ok_and(|b| !b.is_empty())
             || db.pending_web_removal().is_ok_and(|id| id.is_some())
             || db.public_designs().is_ok_and(|ids| !ids.is_empty())

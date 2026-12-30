@@ -421,3 +421,149 @@ fn every_shader_fits_an_element_shader() {
         assert_eq!(drawn.uses_clock(), shader.animates(&shader.defaults()), "{}", shader.name);
     }
 }
+
+#[test]
+fn custom_wgsl_links_into_every_preset() {
+    fn check(name: &str, wgsl: &str) {
+        let module = naga::front::wgsl::parse_str(wgsl).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(wgsl)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(wgsl)));
+    }
+    let program = custom::Custom::parse(custom::STARTER).expect("starter");
+    for shader in all() {
+        let params = shader.with_custom(&json!({"custom.contrast": 85}), Some(program.clone()));
+        assert_eq!(params.number("custom.contrast"), 3.);
+        let (_, native) = gpu::fragment(shader, Some(&program)).expect(&shader.name);
+        check(&shader.name, &native);
+        let source = rune::ShaderSpec::new(element::wgsl(shader).expect("wgsl"));
+        let drawn = element::element(shader, &params, &source, None, true);
+        check(&shader.name, &format!("{}{}", rune::ELEMENT_SHADER_PRELUDE_WGSL, drawn.spec().source()));
+        let used = element::element(shader, &shader.defaults(), &source, None, true).uniform_data().len();
+        assert!(used + 16 <= rune::MAX_SHADER_UNIFORM_FLOATS, "{} uses {used}", shader.name);
+    }
+}
+
+#[test]
+fn custom_wgsl_draws_without_changing_the_preset() {
+    let Some(gpu) = test_gpu() else { return };
+    let mut renderer = Renderer::new(&gpu);
+    let s = get("liquid-metal").expect("metal");
+    let source = "// @param name=tint type=color default=#fa0\nfn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { return u_params[0]; }";
+    let program = custom::Custom::parse(source).expect("program");
+    for color in ["#ff0000", "#00ff00"] {
+        let p = s.with_custom(&json!({"custom.tint":color}), Some(program.clone()));
+        let frame = renderer.render(s, &p, (32., 24.), 1., 0.).expect("frame");
+        let expected = shader_color(color).map(|v| (v * 255.) as u8);
+        assert!(frame.rgba.chunks_exact(4).all(|c| c == expected));
+        assert_ne!(frame.rgba, renderer.render(s, &s.defaults(), (32., 24.), 1., 0.).expect("original").rgba);
+    }
+    for bad in ["", "fn shade() {}", "fn shade() {", "@fragment fn main() {}"] {
+        assert!(custom::Custom::parse(bad).is_err());
+    }
+}
+
+#[test]
+fn wgsl_annotations_and_program_survive_a_parameter_patch() {
+    let source = r#"// @param name="amount" label="Band size" type="float" default=0.25 min=0 max=1
+// @param name="tint" type="color" default=#aabbcc
+// @param name="on" type="bool" default=true
+fn shade(uv:vec2f, t:f32, res:vec2f) -> vec4f {
+    var pixel = base;
+    for (var i = 0; i < 3; i++) { pixel = mix(pixel, u_params[1], u_params[0].x); }
+    return select(base, pixel, u_params[2].x > 0.);
+}"#;
+    let shader = get("water").expect("water");
+    let mut surface = node(shader, &Options::default());
+    let Node::Element(ref mut element) = surface else { panic!("element") };
+    element.attributes.insert(custom::ATTRIBUTE.into(), source.into());
+    let (_, params) = info(Some(&surface)).expect("shader");
+    let program = params.custom.as_ref().expect("program");
+    assert_eq!(program.labels[0], "Band size");
+    assert!(program.library.contains("sheet_fuel -= 1u"));
+    let (_, code) = gpu::fragment(shader, Some(program)).expect("linked");
+    let module = naga::front::wgsl::parse_str(&code).expect("guarded WGSL");
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(&module).expect("valid loop");
+    let patch = patch_operation(Some(&surface), Some(&json!({"custom.amount": 0.7, "speed": 0.5})), None, None).expect("patch");
+    let Operation::NodePatch { patch: NodePatch::Element { attributes, .. }, .. } = patch else { panic!("patch") };
+    let raw: Value = serde_json::from_str(attributes[PARAMS_ATTRIBUTE].as_deref().expect("assigned")).expect("json");
+    assert_eq!(raw["custom.amount"], json!(0.7));
+    assert_eq!(raw["custom.on"], json!(true));
+    assert_eq!(raw["custom.tint"], json!("#aabbcc"));
+    for prefix in ["// @param name=x min=3 max=0", "// @param name=on", "var<private> bad: f32;", "@group(0) @binding(1) var image: texture_2d<f32>;"] {
+        assert!(custom::Custom::parse(&format!("{prefix}\n{source}")).is_err());
+    }
+}
+
+#[test]
+fn custom_wgsl_limits_helper_expansion_and_isolates_user_types() {
+    let mut chain = String::from("fn h0(x: f32) -> f32 { return sin(x); }
+");
+    for k in 1..=10 {
+        chain.push_str(&format!("fn h{k}(x: f32) -> f32 {{ return h{}(h{}(x)); }}
+", k - 1, k - 1));
+    }
+    chain.push_str("fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { return vec4f(h10(uv.x + t), 0., 0., 1.); }");
+    assert!(custom::Custom::parse(&chain).is_err());
+
+    let small = "
+fn leaf(x: f32) -> f32 { return sin(x); }
+fn mid(x: f32) -> f32 { return leaf(x) + leaf(x * 2.0); }
+struct SheetUniforms { c: vec4f }
+fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f {
+    var v = mid(uv.x + t);
+    return SheetUniforms(vec4f(v, base.g, base.b, base.a)).c;
+}";
+    let program = custom::Custom::parse(small).expect("small helper graph with user struct");
+    let shader = get("water").expect("water");
+    gpu::fragment(shader, Some(&program)).expect("linked user struct");
+
+    let compute_only = "fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { workgroupBarrier(); return base; }";
+    assert!(custom::Custom::parse(compute_only).is_err());
+
+    let myloop = "struct myloop { c: vec4f }
+fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { return myloop(base).c; }";
+    let myloop_program = custom::Custom::parse(myloop).expect("struct ending in loop");
+    gpu::fragment(shader, Some(&myloop_program)).expect("linked myloop");
+
+    let colliding = "struct A { c: vec4f }
+struct sheet_user_A { c: vec4f }
+fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { return A(base).c + sheet_user_A(base).c; }";
+    let colliding_program = custom::Custom::parse(colliding).expect("colliding user struct names");
+    gpu::fragment(shader, Some(&colliding_program)).expect("linked colliding structs");
+
+    let fuel_shadow = "fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { var sheet_fuel: u32 = 1u; loop { sheet_fuel = 1u; if uv.x < 0.0 { break; } } return base; }";
+    let fuel_program = custom::Custom::parse(fuel_shadow).expect("fuel shadow");
+    let shared_decl = fuel_program.library.lines().next().expect("fuel decl");
+    let fuel_name = shared_decl.strip_prefix("var<private> ").and_then(|s| s.split(':').next()).expect("fuel name");
+    assert!(fuel_program.library.contains(&format!("if {fuel_name} == 0u {{ break; }} {fuel_name} -= 1u;")));
+    assert!(!fuel_program.library.contains(&format!("var {fuel_name}:")));
+    gpu::fragment(shader, Some(&fuel_program)).expect("linked fuel shadow");
+
+    let finish_local = "fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { var sheet_finish: vec4f = base; return sheet_finish; }";
+    let finish_program = custom::Custom::parse(finish_local).expect("finish local");
+    assert!(finish_program.library.contains("fn sheet_finish("));
+    gpu::fragment(shader, Some(&finish_program)).expect("linked finish local");
+}
+
+#[test]
+fn custom_wgsl_clock_fallback_on_presets_without_speed() {
+    let program = custom::Custom::parse(
+        "fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { return vec4f(0.5 + 0.5 * sin(t), 0., 0., 1.); }",
+    ).expect("program");
+    for name in ["waves", "dot-grid"] {
+        let shader = get(name).expect(name);
+        let plain = shader.defaults();
+        assert!(!shader.animates(&plain));
+        assert_eq!(plain.time(2.0), 0.0);
+        let params = shader.with_custom(&json!({}), Some(program.clone()));
+        assert!(shader.animates(&params));
+        assert_eq!(params.time(2.0), 2.0);
+        let spec = rune::ShaderSpec::new(element::wgsl(shader).expect("wgsl"));
+        assert!(element::element(shader, &params, &spec, None, true).uses_clock());
+    }
+    let water = get("water").expect("water");
+    let stopped = water.with_custom(&json!({"speed": 0}), Some(program));
+    assert!(!water.animates(&stopped));
+    assert_eq!(stopped.time(2.0), 0.0);
+}

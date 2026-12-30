@@ -5758,3 +5758,41 @@ fn parallel_boards_share_identity_maps_and_changes_keep_the_right_root() {
     after.metadata.layer_states.entry(doc.roots[1].clone()).or_default().hidden = true;
     assert!(changed_frames(&doc, &after, &None, &layout).is_none(), "a hidden sibling needs the full page");
 }
+
+#[test]
+fn layer_noise_and_colour_overlay_preserve_the_silhouette() {
+    let shot = |css: &str| {
+        let doc = Document::empty("d", "Effects", 0.);
+        let html = format!("<div style='width:80px;height:80px;border-radius:28px;background:#0000ff;-sheet-effects:{css}'></div>");
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+        let page = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+        capture_or_skip(page, &opts(Some(&plan.roots[0]), 1.)).map(|c| decode(&c))
+    };
+    let Some(tinted) = shot("color-overlay(#ff0000)") else { return };
+    assert!(near(tinted.get_pixel(40,40), [255,0,0]));
+    assert_eq!(tinted.get_pixel(0,0)[3], 0);
+    let noise = shot("noise(100% 1px)").expect("noise");
+    let values = (20..60).map(|x| noise.get_pixel(x, 40)[0]).collect::<std::collections::HashSet<_>>();
+    assert!(values.len() > 10);
+    assert_eq!(noise.get_pixel(0,0)[3], 0);
+}
+
+#[test]
+fn svg_effect_chain_matches_canvas_ordering() {
+    let export = |style: &str| {
+        let doc = Document::empty("d", "Effects", 0.);
+        let html = format!("<div style='width:80px;height:80px;background:#0000ff;{style}'></div>");
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+        let page = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+        crate::vector::svg(Arc::new(page), &opts(Some(&plan.roots[0]), 1.)).expect("svg").svg
+    };
+    let overlay_shadow = export("filter:drop-shadow(40px 0 0 #000);-sheet-effects:color-overlay(#ff0000)");
+    let matrix_at = overlay_shadow.find("<feColorMatrix").expect("overlay matrix");
+    let offset_at = overlay_shadow.find("<feOffset").expect("drop-shadow offset");
+    assert!(matrix_at < offset_at, "overlay must precede drop-shadow in SVG: {overlay_shadow}");
+
+    let blur_noise = export("-sheet-effects:blur(12px) noise(100% 1px)");
+    let noise_at = blur_noise.find("<feTurbulence").expect("noise");
+    let blur_at = blur_noise.find("<feGaussianBlur").expect("blur");
+    assert!(noise_at < blur_at, "noise must precede blur in SVG: {blur_noise}");
+}

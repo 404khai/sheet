@@ -625,6 +625,55 @@ fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp, bool)> {
     }, insensitive))
 }
 
+fn parse_anb(anb: &str) -> Option<(i32, i32)> {
+    let t = anb.trim();
+    match t {
+        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0)),
+        _ => {}
+    }
+    let unsigned_int = |s: &str| -> Option<i32> {
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
+    };
+    let signed_int = |s: &str| -> Option<i32> {
+        let (neg, digits) = if let Some(rest) = s.strip_prefix('+') {
+            (false, rest)
+        } else if let Some(rest) = s.strip_prefix('-') {
+            (true, rest)
+        } else {
+            (false, s)
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if neg { format!("-{digits}").parse().ok() } else { digits.parse().ok() }
+    };
+    if let Some(n) = t.find('n') {
+        let a = match &t[..n] {
+            "" | "+" => 1,
+            "-" => -1,
+            x => signed_int(x)?,
+        };
+        let tail = t[n + 1..].trim_start();
+        let b = if tail.is_empty() {
+            0
+        } else if let Some(rest) = tail.strip_prefix('+') {
+            unsigned_int(rest.trim_start())?
+        } else if let Some(rest) = tail.strip_prefix('-') {
+            let digits = rest.trim_start();
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            format!("-{digits}").parse().ok()?
+        } else {
+            return None;
+        };
+        Some((a, b))
+    } else {
+        Some((0, signed_int(t)?))
+    }
+}
+
 fn parse_nth(arg: &str) -> Option<(i32, i32, Option<Vec<Selector>>)> {
     let lower = arg.to_ascii_lowercase();
     let bytes = lower.as_bytes();
@@ -635,22 +684,7 @@ fn parse_nth(arg: &str) -> Option<(i32, i32, Option<Vec<Selector>>)> {
         Some(i) => (&lower[..i], Some(parse_list(&arg[i + 2..])?)),
         None => (lower.as_str(), None),
     };
-    let s: String = anb.chars().filter(|c| !c.is_whitespace()).collect();
-    let (a, b) = match s.as_str() {
-        "odd" => (2, 1),
-        "even" => (2, 0),
-        s => if let Some(n) = s.find('n') {
-            let a = match &s[..n] {
-                "" | "+" => 1,
-                "-" => -1,
-                x => x.parse().ok()?,
-            };
-            let b = if s[n + 1..].is_empty() { 0 } else { s[n + 1..].parse().ok()? };
-            (a, b)
-        } else {
-            (0, s.parse().ok()?)
-        },
-    };
+    let (a, b) = parse_anb(anb)?;
     Some((a, b, of))
 }
 

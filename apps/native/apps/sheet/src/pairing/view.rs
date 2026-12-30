@@ -10,6 +10,7 @@ use crate::widgets::{Felt, ghost, icon_button, label, modal, primary, primary_ic
 pub fn button(t: &Theme, s: &App, compact: bool) -> El {
     let open = s.pairing.browsers().iter().filter(|b| b.connected()).count();
     let help = match open {
+        _ if !Web::relay_enabled() => tr!("Web sharing is disabled.").to_owned(),
         0 => tr!("Open Sheet in a browser").to_owned(),
         1 => tr!("Open in 1 browser now").to_owned(),
         n => tr!("Open in {{0}} browsers now", n),
@@ -111,7 +112,7 @@ fn paired(t: &Theme, browser: &Browser) -> El {
             .child(label(browser.name.clone(), ty::MEDIUM, t.ink).truncate())
             .child(label(if open { tr!("Open now").into() } else { tr!("Paired {{0}}", crate::home::ago(browser.created_at)) }, ty::XS, t.muted_fg)))
         .children(browser.sync.then(|| label(tr!("Cloud sync"), ty::XS, t.muted_fg)))
-        .child(ghost(t, &format!("pair/remove/{}", browser.id), tr!("Remove")).on_press(move |s: &mut App| s.pairing.remove(&id)))
+        .child(ghost(t, &format!("pair/remove/{}", browser.id), tr!("Remove")).on_press(move |s: &mut App| Pairing::remove(s, &id)))
 }
 
 fn copy(s: &mut App, tx: &mut Tx) {
@@ -142,9 +143,12 @@ fn progress(t: &Theme, pairing: &Pairing, message: &'static str) -> El {
 pub fn view(t: &Theme, s: &App, height: f32) -> Option<El> {
     let pairing = &s.pairing;
     if !pairing.shown { return None; }
-    let hint = tr!("Your designs, in any browser");
+    let hint = if matches!(pairing.phase, Phase::Offline(_)) { tr!("Web sharing is disabled.") } else { tr!("Your designs, in any browser") };
     let (heading, body) = match &pairing.phase {
         Phase::Idle => return None,
+        Phase::Offline(browsers) => (tr!("Paired browsers"), col().key("pair/offline").w_full().gap(4.)
+            .children(browsers.iter().map(|b| paired(t, b)))
+            .children(pairing.problem.as_ref().map(|message| label(message.clone(), ty::SM, t.destructive).wrap().w_full()))),
         Phase::Preparing(_) => (tr!("Pair a browser"), progress(t, pairing, tr!("Connecting to Sheet…"))),
         Phase::Live(web) => (tr!("Pair a browser"), live(t, pairing, web)),
         Phase::Failed(reason) => (tr!("Couldn’t connect"), failed(t, reason)),

@@ -129,7 +129,7 @@ pub struct Renderer {
     pub(super) lifetime: std::sync::Arc<()>,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    programs: HashMap<String, CachedProgram>,
+    programs: HashMap<(String, Option<std::sync::Arc<str>>), CachedProgram>,
     target: Option<Target>,
     noise: Option<Texture>,
     /// The last used at the end.
@@ -282,8 +282,8 @@ impl Renderer {
         self.pictures.push((key, texture));
     }
 
-    fn compile(&mut self, shader: &Shader) -> Result<Program, String> {
-        let r = glsl::rewrite(crate::vertex_source(), &shader.fragment, shader.mipmaps).map_err(|e| e.to_string())?;
+    fn compile(&mut self, shader: &Shader, custom: Option<&crate::custom::Custom>) -> Result<Program, String> {
+        let (r, fs_src) = fragment(shader, custom)?;
         if self.noise.is_none() && r.samplers.iter().any(|s| s == NOISE) {
             let img = image::load_from_memory(include_bytes!("../data/noise.png")).map(|i| i.to_rgba8()).unwrap_or_else(|_| image::RgbaImage::new(1, 1));
             self.noise = Some(self.upload("paper noise", &[img]));
@@ -292,7 +292,6 @@ impl Renderer {
         let device = &self.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let vs_src = to_wgsl(&r.vertex, naga::ShaderStage::Vertex).map_err(|e| format!("vertex: {e}"))?;
-        let fs_src = to_wgsl(&r.fragment, naga::ShaderStage::Fragment)?;
         let stage = |src: String, label: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let vs = stage(vs_src, "paper vertex");
         let fs = stage(fs_src, &shader.name);
@@ -413,7 +412,13 @@ impl Renderer {
         if shader.takes_image() {
             self.ready_picture(picture, key);
         }
-        let program = match self.programs.get_mut(&shader.name) {
+        let key_program = (shader.name.clone(), params.custom.as_ref().map(|p| p.source.clone()));
+        // Code revisions must not displace another node using the same preset,
+        // or accumulate indefinitely while the editor is open.
+        if self.programs.len() >= crate::all().len() + 32 && !self.programs.contains_key(&key_program) {
+            self.programs.retain(|(_, source), _| source.is_none());
+        }
+        let program = match self.programs.get_mut(&key_program) {
             Some(p) if std::ptr::eq(p.definition.as_ref(), shader) => &mut p.result,
             Some(p) if p.definition.fragment == shader.fragment && p.definition.mipmaps == shader.mipmaps => {
                 // A different parameter table or set of constants can reuse the
@@ -427,8 +432,8 @@ impl Renderer {
                 &mut p.result
             }
             _ => {
-                let entry = CachedProgram { definition: definition(shader), result: self.compile(shader) };
-                &mut self.programs.entry(shader.name.clone()).insert_entry(entry).into_mut().result
+                let entry = CachedProgram { definition: definition(shader), result: self.compile(shader, params.custom.as_deref()) };
+                &mut self.programs.entry(key_program).insert_entry(entry).into_mut().result
             }
         };
         let program = program.as_mut().map_err(|e| RenderError::Compile { shader: shader.name.clone(), detail: e.clone() })?;
@@ -462,6 +467,9 @@ impl Renderer {
             values.insert("u_noiseTextureAspectRatio".into(), Uniform::Float(program.noise_aspect));
             values.insert("u_isImage".into(), Uniform::Float(f32::from(u8::from(key.is_some()))));
             values.insert("u_imageAspectRatio".into(), Uniform::Float(bound.map_or(1.0, |t| t.aspect)));
+            if let Some(custom) = &params.custom {
+                values.insert("sheet_inputs".into(), Uniform::Vec4s(custom.values(params)));
+            }
             let bytes = glsl::pack(&program.block, &values);
             self.queue.write_buffer(&program.buffer, 0, &bytes);
             program.inputs = Some(Inputs { picture: key, params: params.clone(), size: (pw, ph), scale });
@@ -486,6 +494,35 @@ impl Renderer {
         }
         Ok(())
     }
+}
+
+/// Pass the preset pixel and the same uniforms as the Rune element path
+/// through a typed adapter. Authored code never enters the GLSL rewriter.
+pub(crate) fn fragment(shader: &Shader, custom: Option<&crate::custom::Custom>) -> Result<(glsl::Rewritten, String), String> {
+    let source = custom.map(|_| {
+        let mut src = shader.fragment.replace("void main()", "void sheet_original()");
+        src.push_str("
+uniform vec4 sheet_inputs[8];
+vec4 sheet_adjust(vec4 c, vec2 uv, float t, vec2 res, vec4 args[8]) { return c; }
+void main() {
+    sheet_original();
+    fragColor = sheet_adjust(fragColor, gl_FragCoord.xy / u_resolution, u_time, u_resolution, sheet_inputs);
+}
+");
+        src
+    });
+    let r = glsl::rewrite(crate::vertex_source(), source.as_ref().unwrap_or(&shader.fragment), shader.mipmaps).map_err(|e| e.to_string())?;
+    let mut fs = to_wgsl(&r.fragment, naga::ShaderStage::Fragment)?;
+    if let Some(program) = custom {
+        crate::element::body(&mut fs, "sheet_adjust",
+            "(c: vec4f, uv: vec2f, t: f32, res: vec2f, args: array<vec4f, 8>) -> vec4f { return sheet_finish(c, vec2f(uv.x, 1.0 - uv.y), t, res, args); }\n")?;
+        fs.push_str(&program.library);
+        let linked = naga::front::wgsl::parse_str(&fs).map_err(|e| e.emit_to_string(&fs))?;
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&linked)
+            .map_err(|e| e.emit_to_string(&fs))?;
+    }
+    Ok((r, fs))
 }
 
 /// GLSL 4.50 → WGSL through naga, since Rune's Metal backend takes WGSL alone.

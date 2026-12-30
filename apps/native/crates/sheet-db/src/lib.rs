@@ -105,6 +105,12 @@ pub struct AgentEdit {
     pub layer: Option<String>,
 }
 
+/// A saved edit as its writer sent it, and whether that writer is an agent.
+pub struct LoggedEdit {
+    pub agent: bool,
+    pub transaction: sheet_model::Transaction,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DesignSummary {
     pub id: String,
@@ -1196,6 +1202,25 @@ impl Db {
         )?.collect()).map_err(sql("check for recent agent edits"))
     }
 
+    /// Every edit that took a design from revision `after` to `through`, oldest first. `None`
+    /// when one isn't in the log: project files, a restored commit and the web editor's copy
+    /// replace the document without an entry.
+    pub fn edits_between(&self, design: &str, after: i64, through: i64) -> Result<Option<Vec<LoggedEdit>>, DbError> {
+        // A receipt for a request that changed nothing keeps its revision.
+        let edits = self.conn.prepare_cached(
+            "SELECT revision, coalesce(author_user_id <> 'editor' AND author_user_id NOT LIKE 'guest:%', 0), \"transaction\"
+             FROM canvas_transaction WHERE user_id = ?1 AND design_id = ?2 AND target_key = ?3
+             AND revision > ?4 AND revision <= ?5 AND base_revision < revision ORDER BY revision",
+        ).and_then(|mut stmt| stmt.query_map(
+            params![LOCAL_USER, design, MAIN, after, through],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?.collect::<Result<Vec<(i64, bool, String)>, _>>()).map_err(sql("read the edits since a revision"))?;
+        if !edits.iter().map(|(revision, ..)| *revision).eq(after + 1..=through) { return Ok(None); }
+        Ok(edits.into_iter().map(|(_, agent, body)| {
+            Some(LoggedEdit { agent, transaction: serde_json::from_str(&body).ok()? })
+        }).collect())
+    }
+
     fn duplicate_revision(&self, design: &str, tx: &sheet_model::Transaction) -> Result<Option<i64>, DbError> {
         let logged = self.conn.query_row(
             "SELECT t.revision, t.\"transaction\", r.transaction_id IS NOT NULL FROM canvas_transaction t
@@ -2019,6 +2044,30 @@ mod tests {
         assert_eq!(logged(3), "Codex");
         assert_eq!(db.recent_agent_edit(&design, 3).expect("recent edit").as_deref(), Some("Codex"));
         assert_eq!(recent(), ["Codex"], "only the agent's import surfaces");
+    }
+
+    #[test]
+    fn edits_between_revisions_are_whole_or_absent() {
+        let db = Db::in_memory().expect("db opens");
+        let design = db.create("Log").expect("design").id;
+        let named = |name: &str| sheet_model::Transaction::new("Name", vec![sheet_model::Operation::PageSetName { name: Some(name.into()) }]);
+        let sent = [("editor", named("One")), ("Claude 2", named("Two")), ("guest:Agent", named("Three"))];
+        for (revision, (author, tx)) in sent.iter().enumerate() {
+            assert!(matches!(db.apply(&design, revision as i64, tx, author), Ok(Applied::Applied { .. })));
+        }
+        db.record_noop(&design, 3, "same", Receipt { fingerprint: &[0; 32], result: &serde_json::json!({}) }).expect("no-op");
+        let between = |after, through| db.edits_between(&design, after, through).expect("read")
+            .map(|edits| edits.into_iter().map(|edit| (edit.agent, edit.transaction)).collect::<Vec<_>>());
+        let [one, two, three] = sent.map(|(_, tx)| tx);
+        assert_eq!(between(0, 3), Some(vec![(false, one), (true, two.clone()), (false, three)]));
+        assert_eq!(between(1, 2), Some(vec![(true, two)]));
+        assert_eq!(between(0, 4), None, "a revision nobody has written");
+        // Project files and restores save without a log entry.
+        let doc = db.get(&design).expect("read").document;
+        db.save(&design, &doc, 3).expect("save");
+        db.apply(&design, 4, &named("Five"), "Claude").expect("edit");
+        assert_eq!(between(0, 5), None);
+        assert_eq!(between(4, 5).expect("logged").len(), 1);
     }
 
     #[test]

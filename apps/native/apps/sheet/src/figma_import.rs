@@ -615,7 +615,7 @@ impl App {
             Ok(done) => {
                 job.revisions.push(done.revision);
                 if let (Ok(db), Some(editor)) = (&self.db, editor) {
-                    editor.accept_import(db, (done.base.0, &*done.base.1), done.revision, done.document, done.display);
+                    editor.accept_import(db, (done.base.0, &done.base.1), done.revision, done.document, done.display);
                     editor.record_undo(done.inverse);
                     if job.format == Format::Paper {
                         // Show the whole page. Selecting one poster would open the
@@ -760,7 +760,7 @@ impl Editor {
     #[cfg(test)]
     fn apply_figma(&mut self, db: &Db, import: &FigmaImport, into: &Destination) -> Result<Report, String> {
         let done = apply_figma(db, &Target::of(self), import, into, &self.images, &Default::default())?;
-        self.accept_import(db, (done.base.0, &*done.base.1), done.revision, done.document, done.display);
+        self.accept_import(db, (done.base.0, &done.base.1), done.revision, done.document, done.display);
         self.record_undo(done.inverse);
         self.reveal_import_root(&done.root, into);
         if done.assets { self.refresh_assets(db); }
@@ -1540,11 +1540,13 @@ mod tests {
             assert_eq!(read(db, "title"), ("Winter".into(), true));
             ed.undo(db);
             assert_eq!(read(db, "note"), ("Final".into(), false), "the first Undo removes only the import");
+            assert_eq!(read(db, "title"), ("Winter".into(), false));
             ed.undo(db);
-            assert_eq!(read(db, "note"), ("Draft".into(), false), "a local edit nobody else touched still undoes");
+            assert_eq!(read(db, "title"), ("Autumn".into(), false), "then the agent's edit, which came before it");
             ed.undo(db);
-            assert_eq!(read(db, "title"), ("Winter".into(), false), "Undo replaced the agent's copy");
-            assert!(ed.status.as_deref().is_some_and(|s| s.contains("superseded")), "{:?}", ed.status);
+            assert_eq!(read(db, "note"), ("Draft".into(), false));
+            ed.undo(db);
+            assert_eq!(read(db, "title"), ("Spring".into(), false), "the older edit to the same text still undoes");
         });
     }
 

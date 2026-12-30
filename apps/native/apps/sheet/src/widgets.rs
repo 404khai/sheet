@@ -555,10 +555,11 @@ impl Notice {
     /// message that says what went wrong is never shown as a success), then completions,
     /// else a plain note.
     pub fn of(message: &str) -> Notice {
-        // The name of a design or folder, or attached SVG fidelity notes, must not colour a confirmation as an error.
+        // The name of a design, page or folder, or attached SVG fidelity notes, must not colour a confirmation as an error.
         if [
             "Saved to ", "Restored “", "Switched to ", "Exported ", "Downloaded ",
             "Copied as SVG.", "The browser copied the SVG as plain text only.", "Resolved the conflict",
+            "Agent edit undone", "Agent edit redone",
         ].iter().any(|done| message.starts_with(done)) {
             return Notice::Success;
         }

@@ -1,34 +1,100 @@
 //! The editor can keep presenting its current page while an MCP revision is laid out.
 //! Only the visible editor requests work. Changes during a layout share the next read.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak, mpsc};
 
 use sheet_css::StyledTree;
 use sheet_db::{Db, DbError, DesignSummary};
 use sheet_layout::Layout;
-use sheet_model::{Document, NodeId, PageId};
+use sheet_model::{Document, NodeId, PageId, Transaction};
 use sheet_render::{DisplayLists, Images, lay_out_visible};
 
-use super::{Editor, say};
+use super::{Editor, Gesture, say};
+use crate::history::{self, Step};
 
 struct Revision {
     head: DesignSummary,
     doc: Arc<Document>,
+    arrivals: Vec<Arrival>,
 }
 
 impl Revision {
-    fn read(db: &Db, design: &str) -> Result<Self, DbError> {
+    /// Reads the design as it is now, and what led there from the revision in `seen`.
+    fn read(db: &Db, design: &str, seen: (i64, &Arc<Document>)) -> Result<Self, DbError> {
         let (head, doc) = db.current_design(design)?;
-        Ok(Self { head, doc })
+        let arrivals = arrivals(db, design, seen, (head.revision, &doc));
+        Ok(Self { head, doc, arrivals })
     }
+}
 
+/// What outside edits mean for Undo.
+enum Arrival {
+    /// An agent's edit, as the transaction that takes it back.
+    Agent(Transaction),
+    /// Anything else. Undo leaves it alone, and steps it conflicts with are superseded.
+    Other(Arc<Document>, Arc<Document>),
+}
+
+/// More edits than this arrive as one, so coming back to a tab never waits on a long replay.
+const MAX_REPLAY: i64 = 1000;
+
+/// The edits from `before` to `after`, oldest first. The log holds what each writer sent, so
+/// replaying it gives every agent edit an exact inverse. Changes that aren't in the log
+/// (project files, restores, the web editor) or don't replay to `after` count as one.
+fn arrivals(db: &Db, design: &str, before: (i64, &Arc<Document>), after: (i64, &Arc<Document>)) -> Vec<Arrival> {
+    if before.0 == after.0 { return Vec::new(); }
+    replayed(db, design, before, after).unwrap_or_else(|| vec![Arrival::Other(before.1.clone(), after.1.clone())])
+}
+
+fn replayed(db: &Db, design: &str, before: (i64, &Arc<Document>), after: (i64, &Arc<Document>)) -> Option<Vec<Arrival>> {
+    if !(1..=MAX_REPLAY).contains(&(after.0 - before.0)) { return None; }
+    let edits = db.edits_between(design, before.0, after.0).ok()??;
+    if !edits.iter().any(|edit| edit.agent) { return None; }
+    // Copied once: each agent edit then applies in place, whatever the size of the design.
+    let mut doc = Document::clone(before.1);
+    let mut changed = HashSet::new();
+    let mut arrivals = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let shown = (!edit.agent).then(|| Arc::new(doc.clone()));
+        let result = doc.apply_owned(&edit.transaction).ok()?;
+        changed.extend(result.changed);
+        doc = result.document;
+        match (shown, arrivals.last_mut()) {
+            (None, _) => arrivals.push(Arrival::Agent(result.inverse)),
+            (Some(_), Some(Arrival::Other(_, last))) => *last = Arc::new(doc.clone()),
+            (Some(shown), _) => arrivals.push(Arrival::Other(shown, Arc::new(doc.clone()))),
+        }
+    }
+    same(&doc, after.1, &changed).then_some(arrivals)
+}
+
+/// Whether a replay that touched `changed` ended at the saved document. Renames and the
+/// time of the save are not edits.
+fn same(replayed: &Document, saved: &Document, changed: &HashSet<NodeId>) -> bool {
+    let metadata = |doc: &Document| sheet_model::Metadata { updated_at: 0., ..doc.metadata.clone() };
+    replayed.nodes.len() == saved.nodes.len()
+        && changed.iter().all(|id| replayed.nodes.get(id) == saved.nodes.get(id))
+        && replayed.roots == saved.roots
+        && replayed.stylesheets == saved.stylesheets
+        && replayed.stylesheet_order == saved.stylesheet_order
+        && replayed.components == saved.components
+        && replayed.instances == saved.instances
+        && metadata(replayed) == metadata(saved)
 }
 
 impl Editor {
     /// Local retries and reopening a tab need the current document synchronously.
     pub fn reload(&mut self, db: &Db) -> bool {
-        match Revision::read(db, &self.design.id) {
+        let read = self.read_newer(db);
+        self.trim_undo();
+        read
+    }
+
+    /// `reload` for a commit, which may be replaying a step. Every step keeps its place.
+    pub(super) fn read_newer(&mut self, db: &Db) -> bool {
+        match Revision::read(db, &self.design.id, self.seen()) {
             Ok(next) => self.accept_revision(next, None),
             Err(e) => {
                 self.status = Some(say(&e));
@@ -37,24 +103,37 @@ impl Editor {
         }
     }
 
-    /// Marks the local steps that outside edits made unsafe to replay, before `next` (which
-    /// holds those edits, and nothing of the editor's own) replaces the document shown.
-    pub(super) fn rebase_history(&mut self, next: &Document) {
-        for stack in [&mut self.undo, &mut self.redo] {
-            let top = stack.len().saturating_sub(1);
-            for (i, step) in stack.iter_mut().enumerate() {
-                if i == top {
-                    step.rebase(&self.doc, next);
-                } else {
-                    step.rebase_stacked(&self.doc, next);
-                }
+    /// The saved revision this editor last read, without a gesture's preview.
+    fn seen(&self) -> (i64, &Arc<Document>) {
+        let doc = match &self.gesture {
+            Gesture::Resizing { base, .. } | Gesture::Styling { base, .. } | Gesture::Variable { base, .. } => base,
+            _ => &self.doc,
+        };
+        (self.revision(), doc)
+    }
+
+    /// Brings Undo and Redo up to `next`, which holds outside edits and nothing of the editor's own.
+    pub(super) fn catch_up(&mut self, db: &Db, next: (i64, &Arc<Document>)) {
+        let arrivals = arrivals(db, &self.design.id, self.seen(), next);
+        self.accept_arrivals(arrivals, next.1);
+    }
+
+    /// An agent's edit is the newest step, and taking it back makes the ones below it safe
+    /// again. What was undone earlier can't be redone over it.
+    fn accept_arrivals(&mut self, arrivals: Vec<Arrival>, next: &Document) {
+        let seen = self.seen().1.clone();
+        history::rebase(&mut self.redo, &seen, next);
+        for arrival in arrivals {
+            match arrival {
+                Arrival::Agent(inverse) => self.undo.push(Step::Agent(inverse)),
+                Arrival::Other(before, after) => history::rebase(&mut self.undo, &before, &after),
             }
         }
     }
 
     fn accept_revision(&mut self, next: Revision, page: Option<PageLayout>) -> bool {
         if next.head.revision != self.revision() {
-            self.rebase_history(&next.doc);
+            self.accept_arrivals(next.arrivals, &next.doc);
         } else if next.doc.name == self.doc.name {
             return false;
         }
@@ -149,6 +228,7 @@ type Snapshot = (Arc<Document>, Arc<StyledTree>, Arc<Layout>);
 
 struct Request {
     design: String,
+    seen: (i64, Arc<Document>),
     page: PageId,
     bounds: Option<[f32; 4]>,
     images: Images,
@@ -165,8 +245,10 @@ impl Request {
                 Arc::ptr_eq(layout, &ed.layout) && ed.playing.is_none() && ed.motion_frame.is_none()
             })
             .map(|(doc, layout)| (doc.clone(), ed.styled.clone(), layout.clone()));
+        let (revision, seen) = ed.seen();
         Self {
             design: ed.design.id.clone(),
+            seen: (revision, seen.clone()),
             page: ed.page.clone(),
             bounds: ed.padded_view(),
             images: ed.images.clone(),
@@ -176,7 +258,7 @@ impl Request {
     }
 
     fn prepare(self, db: &Db) -> Result<(Revision, PageLayout), DbError> {
-        let next = Revision::read(db, &self.design)?;
+        let next = Revision::read(db, &self.design, (self.seen.0, &self.seen.1))?;
         let page = self.page.filter(|id| next.doc.is_page_node(id));
         let layout = self
             .base
@@ -312,6 +394,7 @@ impl ExternalEdits {
                     {
                         let old = (ed.doc.clone(), ed.styled.clone(), ed.layout.clone());
                         changed = ed.show_external(db, |ed| ed.accept_revision(next, Some(page)));
+                        ed.trim_undo();
                         old
                     } else {
                         self.last_poll = None;

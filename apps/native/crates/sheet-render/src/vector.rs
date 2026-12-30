@@ -386,9 +386,13 @@ impl Writer<'_> {
         let mut inside = Vec::new();
         let mut content = Vec::new();
         if s.visible {
-            inside = self.shell(s, rect, b.padding, &radii);
+            let mut paint = Vec::new();
             if let Some(own) = node.node_id().filter(|_| node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE)) {
-                content.extend(self.still(own, rect, &radii));
+                if !node.attributes.contains_key(sheet_shaders::HIDDEN_ATTRIBUTE) {
+                    paint = self.still(own, rect, &radii);
+                    let alpha = sheet_shaders::opacity(&node.attributes);
+                    if alpha < 1. { for image in &mut paint { image.set("opacity", alpha); } }
+                }
             } else if let Some(data) = node.attributes.get(sheet_model::three::ATTRIBUTE)
                 && let Some(own) = node.node_id()
                 && scene.shows_layer(b.styled, b.rect, |slot| !self.holds.contains(&slot))
@@ -406,6 +410,7 @@ impl Writer<'_> {
                     }
                 }
             }
+            inside = self.shell(s, rect, b.padding, &radii, paint);
             match &b.content {
                 Content::Svg => content.extend(self.svg(i, rect)),
                 Content::Image { src } => content.extend(self.img(src, s, rect, b.padding, &radii)),
@@ -489,7 +494,7 @@ impl Writer<'_> {
     }
 
     /// What a box draws besides its content: its shadows, backgrounds, border and outline.
-    fn shell(&mut self, s: &ComputedStyle, rect: [f32; 4], padding: [f32; 4], radii: &Radii) -> Vec<Element> {
+    fn shell(&mut self, s: &ComputedStyle, rect: [f32; 4], padding: [f32; 4], radii: &Radii, paint: Vec<Element>) -> Vec<Element> {
         let sides = ink::sides(s);
         let widths = border_widths(s);
         let fill = own_fill(s, padding);
@@ -497,11 +502,12 @@ impl Writer<'_> {
         let fill = fill.map(Paint::Color);
         let sinks = s.shadows().iter().any(|shadow| shadow.inset && shadow.color.resolve(s.color).is_visible());
         let stroke = Stroke::of(&sides, rect, radii).filter(Stroke::opaque);
-        if let Some(stroke) = stroke && !has_layers(s, padding) && !sinks {
+        if let Some(stroke) = stroke && !has_layers(s, padding) && paint.is_empty() && !sinks {
             // A border that hides what is under it and the fill are one shape.
             out.push(stroke.draw(fill.as_ref()));
         } else {
             out.extend(self.coat(s, rect, padding, radii));
+            out.extend(paint);
             out.extend(self.inner_shadows(s, padding_box(rect, s), &inner_radii(*radii, widths)));
             out.extend(border::border(&sides, rect, radii));
         }

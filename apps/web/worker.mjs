@@ -99,6 +99,7 @@ async function pair(request, env) {
 
 export default {
   async fetch(request, env) {
+    if (!env.ROOMS) return reply(503, 'Sheet’s web relay is offline. Use the desktop app.')
     const url = new URL(request.url)
     const path = url.pathname
     const get = request.method === 'GET'
@@ -113,7 +114,6 @@ export default {
     if (get && /^\/font\/[\w.-]+\.ttf$/.test(path)) return asset(env, url, path, 'font/ttf')
     if (get && /^\/shader\/[\w-]+$/.test(path)) return asset(env, url, path, 'text/plain')
     if (get && /^\/icons\/[\w-]+\.json\.z$/.test(path)) return asset(env, url, path, 'application/octet-stream')
-    if (!env.ROOMS) return reply(503, 'Sheet’s web relay is offline. Use the desktop app.')
     if (path === '/connect' && request.headers.get('Upgrade') === 'websocket') {
       if (!(await env.PAIR_LIMIT.limit({ key: `connect:${request.headers.get('CF-Connecting-IP')}` })).success) return reply(429)
       const key = /^Bearer ([\w-]{43})$/.exec(request.headers.get('Authorization'))
