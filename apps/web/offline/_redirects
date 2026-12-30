@@ -1,0 +1,5 @@
+/connect                    /offline.txt  200
+/library                    /offline.txt  200
+/design/:design/live        /offline.txt  200
+/public/:device/:design/live /offline.txt 200
+/d/:device/:design          /index.html   200

@@ -9,12 +9,15 @@
     { "pattern": "web.usesheet.xyz", "custom_domain": true },
     { "pattern": "web.sheet.dipxsy.app", "custom_domain": true }
   ],
-  "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" },
+  // Serve retired read endpoints as static assets before the Worker, including
+  // WebSocket upgrade attempts from older desktop builds.
+  "assets": { "directory": "./offline", "binding": "ASSETS", "run_worker_first": false },
   // Keep the production namespace unbound. Local tests use their own relay.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Relay"] }],
   "env": {
     "local": {
       "routes": [],
+      "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" },
       "durable_objects": {
         "bindings": [{ "name": "ROOMS", "class_name": "Relay" }]
       },

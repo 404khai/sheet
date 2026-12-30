@@ -115,7 +115,16 @@ The tests named `store: …` need no Worker, so CI runs those. Start a new test�
 
 To exercise the full flow against that local Worker, run `SHEET_DATA_DIR="$(mktemp -d)" SHEET_LOCAL_RELAY=1 cargo run -p sheet` from `apps/native` and use `http://127.0.0.1:8790` instead of the address shown in Pair. The loopback override is a debug-only compile-time setting; never use your real library. Enable cloud sync before copying the code. Open a design, quit the app, edit in the browser, reload after **Saved to cloud**, then restart the same debug build with the same data directory.
 
-The production `sheet-web` Worker serves the editor assets with the relay disabled. Requests for pairing, public views and sync return HTTP 503. The local environment binds `ROOMS` to a local instance of `Relay` for development. Keep the existing migration and class export to preserve the production namespace. To resume the relay, restore the `ROOMS` and `PAIR_LIMIT` bindings at the top level and redeploy from `apps/web`. Only then use `--hosted` after the database path in the next command.
+The hosted relay is disabled. Normal desktop builds never open its connection, including in background MCP. Only a debug build with `SHEET_LOCAL_RELAY=1` connects, and only to loopback. Existing browser pairings can be removed locally.
+
+Production serves a static offline page from `apps/web/offline`. Older apps keep attempting WebSocket upgrades, and open tabs retry their read streams. The static rewrites return plain text without invoking the Worker. A 200 response cannot upgrade the socket. Avoid a 403 on browser streams because it signals revocation. Writes and logout still fail with 503. Keep the Durable Object migration and class export to preserve the namespace. The local environment uses the full editor in `dist` and binds `ROOMS` separately.
+
+Test the offline configuration from `apps/web` in two terminals.
+
+```sh
+wrangler dev --local --env="" --port 8793
+SHEET_TEST_OFFLINE=1 bun test offline.test.mjs
+```
 
 **Rollback safety.** Keep a Worker build with the `ended` checks on requests and roster updates and the `logout_edits` recovery rule. To revert other changes, rebuild that version with the affected changes reverted. The SQLite guards block older roster writes from recreating a revoked cloud session, and the six-column `copies` table still accepts older writes. An earlier Worker can still forward a revoked credential to an online desktop that hasn’t received its logout, or discard recovery data on roster changes. Avoid deploying a pre-logout Worker until all affected pairings have been removed or expired and their recovery windows have closed. Verify that a token revoked with the desktop offline gets 403 both before and after the desktop reconnects, including requests without `X-Sheet-Sync`.
 
