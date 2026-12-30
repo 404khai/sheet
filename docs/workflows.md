@@ -60,7 +60,7 @@ Let the background reach the screen edges and keep controls inside the dashed sa
 
 ### Editing a shader fill
 
-Select a shader and click its name under **Fill** to open the [preset picker](images/shader-fill.png). You can also use the sparkle button beside **Fill** on a box. Try **Liquid metal**, choose a picture from Assets or upload one, then adjust the tint, scale and speed. Drag a slider or type a value. The canvas previews your changes. **Apply** saves them together in one undo step. **Cancel** or Escape discards the draft. Uploaded pictures stay in Assets.
+Select a shader and click its name under [**Fill**](images/shader-inspector.png) to open the [preset picker](images/shader-fill.png). You can also use the sparkle button beside **Fill** on a box. Try **Liquid metal**, choose a picture from Assets or upload one, then adjust the tint, scale and speed. Drag a slider or type a value. The canvas previews your changes. **Apply** saves them together in one undo step. **Cancel** or Escape discards the draft. Uploaded pictures stay in Assets.
 
 Drag the percentage beside the shader name to fade just that fill. The eye hides it and the minus removes it. Both leave the box, its other backgrounds and its children in place. **Blend** sets the layer’s CSS blend mode.
 
