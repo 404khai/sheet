@@ -3,7 +3,7 @@
 set -euo pipefail
 set +x
 
-version="${1:?usage: notarize-macos.sh <version> [target-dir]}"
+version="${1:?usage: notarize-macos.sh <version> [target-dir] | --check-credentials}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 target="${2:-$here/target/release}"
 if [[ "$version" == --dev || "${target%/}" == */debug ]]; then
@@ -30,20 +30,91 @@ cleanup() {
 }
 trap cleanup EXIT
 
+check_notary_access() {
+  printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$private/key.p8" || return 1
+  xcrun notarytool history --key "$private/key.p8" --key-id "$APPLE_API_KEY_ID" \
+    --issuer "$APPLE_API_ISSUER_ID" --output-format json >/dev/null
+}
+
+# Check the API independently so both credential problems show up in one run.
+if [[ "$version" == --check-credentials ]]; then
+  api_status=0
+  if check_notary_access; then
+    echo "Apple accepted the notary credentials."
+  else
+    echo "Check the App Store Connect team key, key ID and issuer ID." >&2
+    api_status=1
+  fi
+  rm -f "$private/key.p8"
+fi
+
 # Keep the identity in its own keychain. Leave the user's search list and default alone.
 password="$(openssl rand -hex 32)"
 security create-keychain -p "$password" "$keychain"
 security set-keychain-settings -lut 3600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
 printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$private/identity.p12"
-security import "$private/identity.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign
-rm "$private/identity.p12"
-security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-unset password APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD
-identity="$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / {print $2}')"
-if [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
-  echo "Export exactly one valid Developer ID Application certificate with its private key as a .p12." >&2
+if ! security import "$private/identity.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign; then
+  echo "Check the .p12 in APPLE_CERTIFICATE_BASE64 and its export password." >&2
   exit 1
+fi
+rm "$private/identity.p12"
+unset APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD
+
+# Distinguish an incomplete export from a broken trust chain. Never print
+# certificates, subject names, fingerprints or the contents of the keychain.
+if ! security find-certificate -c 'Developer ID Application:' "$keychain" >/dev/null 2>&1; then
+  if ! security find-certificate "$keychain" >/dev/null 2>&1; then
+    echo "The .p12 contains no certificate. Export the Developer ID Application parent entry and its private key together." >&2
+  else
+    for kind in 'Apple Development' 'Apple Distribution' 'Developer ID Installer' 'Mac Developer' '3rd Party Mac Developer Application'; do
+      if security find-certificate -c "$kind:" "$keychain" >/dev/null 2>&1; then
+        echo "Found a $kind certificate." >&2
+      fi
+    done
+    echo "The .p12 contains a certificate of the wrong type. Export Developer ID Application from My Certificates." >&2
+  fi
+  exit 1
+fi
+
+developer_id() {
+  security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application:/ { print $2 }'
+}
+
+identity="$(developer_id)"
+if [[ -z "$identity" ]]; then
+  if ! security find-identity -p codesigning "$keychain" | grep -F '"Developer ID Application:' >/dev/null; then
+    echo "The Developer ID Application certificate has no matching private key. Export both from the Mac that created the request." >&2
+    exit 1
+  fi
+  # A fresh runner may lack Apple's Developer ID intermediate. Import it
+  # into this keychain only. macOS still verifies the chain to an Apple root.
+  echo "Checking the identity with Apple's Developer ID G2 intermediate."
+  curl -fsS --retry 3 https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$private/DeveloperIDG2CA.cer"
+  (cd "$private" && echo 'f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  DeveloperIDG2CA.cer' | shasum -a 256 -c -)
+  security add-certificates -k "$keychain" "$private/DeveloperIDG2CA.cer"
+  identity="$(developer_id)"
+fi
+if [[ -z "$identity" ]]; then
+  echo "The Developer ID identity is present but invalid. Check its expiration, revocation and trust chain." >&2
+  exit 1
+elif [[ "$identity" == *$'\n'* ]]; then
+  echo "The .p12 contains multiple Developer ID Application identities. Export just one." >&2
+  exit 1
+elif [[ ${#identity} != 40 || "$identity" == *[![:xdigit:]]* ]]; then
+  echo "Could not read the Developer ID fingerprint from security find-identity." >&2
+  exit 1
+fi
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+unset password
+
+if [[ "$version" == --check-credentials ]]; then
+  # Test noninteractive key access locally. Never upload this throwaway binary.
+  printf 'int main(void) { return 0; }\n' | xcrun clang -x c - -o "$private/probe"
+  codesign --force --keychain "$keychain" --sign "$identity" --timestamp=none --options runtime "$private/probe"
+  codesign --verify --strict "$private/probe"
+  echo "Developer ID Application signing works."
+  exit "$api_status"
 fi
 
 "$here/scripts/bundle-macos.sh" "$version" "$target" "$keychain" "$identity"
