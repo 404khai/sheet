@@ -34,6 +34,7 @@ fn result<T>(job: &Job<T>) -> Result<Option<T>, String> {
 enum Phase {
     #[default]
     Idle,
+    Offline(Vec<Browser>),
     Preparing(Job<Web>),
     Live(Web),
     Failed(String),
@@ -82,7 +83,7 @@ impl Pairing {
     fn open(app: &mut App) {
         app.pairing.shown = true;
         match &app.pairing.phase {
-            Phase::Idle | Phase::Failed(_) => Self::begin(app),
+            Phase::Idle | Phase::Offline(_) | Phase::Failed(_) => Self::begin(app),
             Phase::Live(_) => app.pairing.renew(),
             _ => {}
         }
@@ -139,16 +140,36 @@ impl Pairing {
         changed
     }
 
-    fn remove(&mut self, id: &str) {
-        if let Phase::Live(web) = &self.phase { self.problem = web.remove(id).err(); }
+    fn remove(app: &mut App, id: &str) {
+        match &mut app.pairing.phase {
+            Phase::Live(web) => app.pairing.problem = web.remove(id).err(),
+            Phase::Offline(browsers) => {
+                let Ok(db) = &app.db else { return };
+                match db.unpair_browser(id) {
+                    Ok(()) => browsers.retain(|b| b.id != id),
+                    Err(e) => app.pairing.problem = Some(e.to_string()),
+                }
+            }
+            _ => {}
+        }
     }
 
     fn begin(app: &mut App) {
+        app.pairing.retry_at = None;
+        if !Web::relay_enabled() {
+            // Existing pairings can still be removed without starting a listener.
+            let browsers = app.db.as_ref().map_err(Clone::clone)
+                .and_then(|db| db.paired_browsers().map_err(|e| e.to_string()));
+            app.pairing.phase = match browsers {
+                Ok(list) => Phase::Offline(list.into_iter().map(Browser::from).collect()),
+                Err(error) => Phase::Failed(error),
+            };
+            return;
+        }
         let Some(path) = app.db.as_ref().ok().and_then(|db| db.database_path()).map(ToOwned::to_owned) else {
             app.pairing.phase = Phase::Failed("The design library is not open. Restart Sheet and try again.".into());
             return;
         };
-        app.pairing.retry_at = None;
         app.pairing.phase = Phase::Preparing(run(move || Web::hosted(&path)));
     }
 
@@ -234,6 +255,7 @@ pub fn scene(app: &mut App) {
 impl App {
     pub(crate) fn set_visibility(&mut self, id: &str, public: bool) {
         let Ok(db) = &self.db else { return };
+        if public && !Web::relay_enabled() { return self.show_error(tr!("Web sharing is disabled.").into()); }
         if let Err(e) = db.set_public(id, public) { return self.show_error(e.to_string()); }
         if public && matches!(self.pairing.phase, Phase::Idle | Phase::Failed(_)) {
             Pairing::begin(self);
@@ -241,6 +263,7 @@ impl App {
     }
 
     pub(crate) fn design_link(&self, id: &str) -> Option<String> {
+        if !Web::relay_enabled() { return None; }
         let device = device_id(self.db.as_ref().ok()?).ok()?;
         Some(format!("https://{HOST}/d/{device}/{id}"))
     }

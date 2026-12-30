@@ -1288,3 +1288,21 @@ fn svg_exports_return_the_selected_art_and_its_notes_without_changing_legacy_dow
     assert_eq!(status, 409, "{headers}");
     assert!(!headers.to_ascii_lowercase().contains("x-sheet-svg:"), "{headers}");
 }
+
+#[test]
+fn disabled_relay_never_starts_even_with_saved_browser_state() {
+    if Web::relay_enabled() { return; }
+    let dir = tempfile::tempdir().expect("library");
+    let path = dir.path().join("sheet.db");
+    assert!(matches!(Web::hosted(&path), Err(e) if e.contains("disabled")));
+    assert!(!path.exists(), "check before starting a server or opening a database");
+    let db = Db::open(&path).expect("db");
+    let browser = db.pair_browser_with_sync("Laptop", &[3; 32], true).expect("pair");
+    assert!(!Web::needed(&db));
+    db.unpair_browser(&browser.id).expect("unpair");
+    assert!(db.pending_web_removal().expect("pending").is_some());
+    assert!(!Web::needed(&db));
+    let id = db.create("Shared").expect("design").id;
+    db.set_public(&id, true).expect("public");
+    assert!(!Web::needed(&db));
+}
