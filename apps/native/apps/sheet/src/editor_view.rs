@@ -2962,6 +2962,28 @@ mod tests {
     }
 
     #[test]
+    fn command_wheel_zooms_in_on_a_forward_turn_with_either_scroll_direction() {
+        use rune::{Mods, WheelEvent};
+
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let mut rt = rune::Runtime::new(app, crate::view, (1180., 800.), rune::Env::default());
+        rt.frame(0.);
+        rt.frame(0.016);
+        let initial = rt.state.editor().expect("editor").zoom;
+        let cmd = Mods { cmd: true, ..Mods::default() };
+        for (inverted, forward) in [(false, 1.), (true, -1.)] {
+            for (ticks, expected) in [(forward, initial * crate::editor::ZOOM_STEP), (-forward, initial)] {
+                rt.wheel_event(WheelEvent::new(0., ticks * 20.).at(600., 400.)
+                    .mods(cmd).ticks(Some(ticks)).notch(true).inverted(Some(inverted)));
+                rt.frame(0.016);
+                let zoom = rt.state.editor().expect("editor").zoom;
+                assert!((zoom - expected).abs() < 1e-5, "inverted={inverted}, ticks={ticks}, zoom={zoom}");
+            }
+        }
+    }
+
+    #[test]
     fn pinch_updates_the_zoom_percentage_and_frame_title_together() {
         let mut app = crate::App::init_at(":memory:".into(), true);
         app.create();
