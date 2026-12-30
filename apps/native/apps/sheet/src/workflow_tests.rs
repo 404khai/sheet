@@ -2093,7 +2093,15 @@ fn design_links_handle_text_zero_size_multiselection_and_deferred_unsaved_page()
         assert!((ed.pan[0] - zpan[0]).abs() < 1e-3);
         assert!((ed.pan[1] - zpan[1]).abs() < 1e-3);
 
-        // 5. Stale notice on a background tab is cleared by a subsequent successful link to that tab.
+        // 5. Focusing a same-page sibling while full-screen Play is active stops Play and selects the target.
+        ed.switch_page(None);
+        ed.start_prototype(sib_a_id.clone(), 0.0);
+        assert!(ed.prototype.is_some());
+        assert!(ed.focus_target(None, Some(&sib_b_id)).is_none());
+        assert!(ed.prototype.is_none());
+        assert_eq!(ed.selected.as_deref(), Some(sib_b_id.as_str()));
+
+        // 6. Stale notice on a background tab is cleared by a subsequent successful link to that tab.
         let other = app.db.as_ref().expect("db").create("Other").expect("other");
         app.open_design_link(&format!("{prefix}{}?node=missing_layer", design.id), tx);
         assert!(app.editor().expect("open").status.is_some());

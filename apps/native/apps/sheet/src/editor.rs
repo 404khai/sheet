@@ -2061,6 +2061,7 @@ impl Editor {
                 return None;
             }
             if self.doc.nodes.contains_key(node_id) && self.doc.template_owner(node_id).is_none() {
+                self.stop_prototype();
                 let target_page = sheet_render::page_of(&self.doc, node_id);
                 let previous_page = self.page.clone();
                 let switched = target_page != previous_page;
