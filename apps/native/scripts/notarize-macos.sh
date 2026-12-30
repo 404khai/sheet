@@ -48,11 +48,19 @@ if [[ "$version" == --check-credentials ]]; then
   rm -f "$private/key.p8"
 fi
 
-# Keep the identity in its own keychain. Leave the user's search list and default alone.
+# codesign needs the temporary keychain in the user's search list even with
+# --keychain. Keep existing entries in order. delete-keychain removes ours.
+security list-keychains -d user > "$private/search-list"
+search=("$keychain")
+while IFS= read -r entry; do
+  search+=("$entry")
+done < <(sed -n 's/^[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$private/search-list")
+
 password="$(openssl rand -hex 32)"
 security create-keychain -p "$password" "$keychain"
 security set-keychain-settings -lut 3600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
+security list-keychains -d user -s "${search[@]}"
 printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$private/identity.p12"
 if ! security import "$private/identity.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign; then
   echo "Check the .p12 in APPLE_CERTIFICATE_BASE64 and its export password." >&2
@@ -69,7 +77,7 @@ if ! security find-certificate -c 'Developer ID Application:' "$keychain" >/dev/
   else
     for kind in 'Apple Development' 'Apple Distribution' 'Developer ID Installer' 'Mac Developer' '3rd Party Mac Developer Application'; do
       if security find-certificate -c "$kind:" "$keychain" >/dev/null 2>&1; then
-        echo "Found a $kind certificate." >&2
+        echo "Certificate type found: $kind." >&2
       fi
     done
     echo "The .p12 contains a certificate of the wrong type. Export Developer ID Application from My Certificates." >&2
