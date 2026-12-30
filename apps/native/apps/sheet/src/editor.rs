@@ -814,10 +814,14 @@ pub fn camera_fitting_rect(viewport: [f32; 4], rect: [f32; 4], zoom_limit: f32, 
 /// does not depend on the OS lines-per-notch setting; a trackpad scales with its points. Shift
 /// turns a vertical wheel into `dx`, so the vertical turn is read from `unrouted_dy`.
 pub fn wheel_zoom_factor(e: &rune::WheelEvent) -> f32 {
+    // A forward turn is positive with natural scrolling off and negative with it on.
+    // Keep zooming in on negative deltas when the host doesn't report the setting.
+    let direction = if e.inverted == Some(false) { 1.0 } else { -1.0 };
     match e.ticks {
-        Some(t) if t != 0.0 && !e.page => ZOOM_STEP.powf(-t).clamp(0.5, 2.0),
-        _ => (1.0 - e.unrouted_dy.unwrap_or(e.dy) / 200.0).clamp(0.5, 2.0),
+        Some(t) if t != 0.0 && !e.page => ZOOM_STEP.powf(direction * t),
+        _ => 1.0 + direction * e.unrouted_dy.unwrap_or(e.dy) / 200.0,
     }
+    .clamp(0.5, 2.0)
 }
 
 fn px(v: Option<&String>) -> Option<f32> {
@@ -6660,6 +6664,16 @@ pub(super) mod tests {
         ].into(), "Move screen");
         assert_eq!(ed.hit([80., 80.]).as_ref(), Some(&roots[800]));
         assert_eq!(ed.zoom_limit_at([80., 80.]), 5.);
+    }
+
+    #[test]
+    fn smooth_wheel_zoom_uses_the_physical_direction_even_with_shift() {
+        let forward = rune::WheelEvent::new(0., 20.).precise(true).inverted(Some(false));
+        assert_eq!(wheel_zoom_factor(&forward), 1.1);
+        let shifted = rune::WheelEvent::new(-20., 0.).precise(true).unrouted_dy(Some(-20.));
+        assert_eq!(wheel_zoom_factor(&shifted.inverted(Some(false))), 0.9);
+        assert_eq!(wheel_zoom_factor(&shifted.inverted(Some(true))), 1.1);
+        assert_eq!(wheel_zoom_factor(&shifted), 1.1, "keep the fallback when the OS does not say");
     }
 
     #[test]
