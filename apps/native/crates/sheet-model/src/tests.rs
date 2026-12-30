@@ -379,6 +379,17 @@ mod components {
     }
 
     #[test]
+    fn the_same_transaction_makes_the_same_unnamed_instances() {
+        let copy = |order| Operation::InstanceCreate { id: None, root_id: None, component_id: "c".into(), parent_id: Some("f".into()), order, props: Default::default(), slots: Default::default() };
+        let (doc, tx) = (with_button(), Transaction::new("Copies", vec![copy(1.), copy(2.)]));
+        let made = doc.apply(&tx).expect("apply").document;
+        assert_eq!(made.instances.len(), 2);
+        assert!(doc.apply(&tx).expect("apply again").document == made);
+        let again = made.apply(&Transaction { id: "another".into(), ..tx }).expect("a new transaction").document;
+        assert_eq!(again.instances.len(), 4);
+    }
+
+    #[test]
     fn relink_preserves_descendant_overrides_and_round_trips() {
         let doc = relink_fixture();
         let live = doc.instances["use"].bindings.iter().find(|(_, t)| *t == "tt").unwrap().0.clone();

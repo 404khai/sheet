@@ -2963,11 +2963,13 @@ fn stale_undo_keeps_stacked_move_whose_temporary_cycle_breaks_on_retry() {
         assert!(matches!(db.apply(&design, rev, &ext, "agent"), Ok(sheet_db::Applied::Applied { .. })));
 
         // Press Undo directly (stale revision triggers reload inside commit): `box` moves back
-        // to root, breaking the temporary cycle, so the second Undo still returns `card` to `home`.
+        // to root, breaking the temporary cycle, so a later Undo still returns `card` to `home`.
         ed.undo(db);
         assert_eq!(ed.doc.nodes["box"].parent_id(), None, "first undo should move box back to root: {:?}", ed.status);
         ed.undo(db);
-        assert_eq!(ed.doc.nodes["card"].parent_id(), Some("home"), "second undo should return card to home: {:?}", ed.status);
+        assert_eq!(ed.doc.nodes["home"].parent_id(), None, "second undo should take back the external move: {:?}", ed.status);
+        ed.undo(db);
+        assert_eq!(ed.doc.nodes["card"].parent_id(), Some("home"), "third undo should return card to home: {:?}", ed.status);
     });
 }
 
