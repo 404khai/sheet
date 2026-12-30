@@ -464,3 +464,39 @@ fn an_agents_instance_edit_names_its_page() {
         assert_eq!(ed.status.as_deref(), Some("Agent edit redone · Chips"));
     }
 }
+
+#[test]
+fn an_agents_new_instance_stays_undoable_after_you_delete_it() {
+    let (db, mut ed) = editor();
+    let id = chips(&db, &mut ed);
+    let page_id = ed.doc.pages()[1].id.clone().expect("second page");
+    write(&db, &id, "Claude", json(serde_json::json!([
+        {"type": "instance.create", "id": "new", "rootId": "new-root", "componentId": "c", "parentId": page_id, "order": 2}])));
+    ed.reload(&db);
+    own(&mut ed, &db, json(serde_json::json!([{"type": "instance.delete", "id": "new"}])));
+    write(&db, &id, BROWSER, vec![page("Theirs")]);
+    ed.reload(&db);
+    ed.undo(&db);
+    assert!(ed.doc.instances.contains_key("new"));
+    ed.undo(&db);
+    assert!(!superseded(&ed) && !ed.doc.instances.contains_key("new"));
+}
+
+#[test]
+fn undoing_an_agents_template_layer_keeps_a_browsers_override_on_its_copy() {
+    for browser in [true, false] {
+        let (db, mut ed) = editor();
+        let id = chips(&db, &mut ed);
+        write(&db, &id, "Claude", json(serde_json::json!([{"type": "node.insert", "node": {"kind": "element", "id": "extra",
+            "parentId": "t", "order": 2, "namespace": "html", "tag": "i", "attributes": {}, "styles": {}}}])));
+        ed.reload(&db);
+        let copy = ed.doc.instances["chip"].bindings.iter().find(|(_, t)| *t == "extra").expect("copy").0.clone();
+        write(&db, &id, BROWSER, if browser { json(serde_json::json!([{"type": "instance.setOverride", "instanceId": "chip", "id": copy,
+            "override": {"kind": "attributes", "attributes": {"title": "Mine"}}}])) } else { vec![page("Theirs")] });
+        ed.reload(&db);
+        ed.undo(&db);
+        assert_eq!(superseded(&ed), browser);
+        assert_eq!(ed.doc.nodes.contains_key(&copy), browser);
+        assert_eq!(ed.doc.instances["chip"].overrides.contains_key(&copy), browser);
+    }
+}
