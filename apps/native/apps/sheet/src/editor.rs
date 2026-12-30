@@ -488,6 +488,7 @@ const SUPERSEDED: &str = "This edit was superseded by a change from another clie
 /// The one page a replayed step changed, if its operations say so. Variables, shared rules and
 /// component templates belong to none.
 fn changed_page(tx: &Transaction, before: &Document, after: &Document) -> Option<PageId> {
+    let root = |id: &str| after.instances.get(id).or_else(|| before.instances.get(id)).map(|instance| instance.root_id.as_str());
     let mut pages = tx.operations.iter().map(|op| {
         let id = match op {
             Operation::PageSetName { .. } => return Some(None),
@@ -496,6 +497,9 @@ fn changed_page(tx: &Transaction, before: &Document, after: &Document) -> Option
             Operation::SubtreeInsert { nodes, .. } => nodes.first()?.id(),
             Operation::SubtreeRestore { id, .. } | Operation::NodePatch { id, .. } | Operation::NodeMove { id, .. }
             | Operation::NodeDelete { id } | Operation::InteractionSet { id, .. } | Operation::InstanceSetOverride { id, .. } => id,
+            Operation::InstanceDelete { id } => root(id)?,
+            Operation::InstanceSetProps { instance_id, .. } | Operation::InstanceClearOverride { instance_id, .. } => root(instance_id)?,
+            Operation::InstanceRestore { instance } => &instance.root_id,
             _ => return None,
         };
         let doc = if after.nodes.contains_key(id) { after } else { before };

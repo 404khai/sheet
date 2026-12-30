@@ -394,3 +394,73 @@ fn agent_edits_of_every_kind_round_trip() {
         assert!(content(&ed.doc) == content(&before), "{:?}", ed.status);
     });
 }
+
+fn json(operations: serde_json::Value) -> Vec<Operation> {
+    serde_json::from_value(operations).expect("operations")
+}
+
+/// A `Chip` component with a `size` prop and a label, and one instance of it, `chip`, on a
+/// second page.
+fn chips(db: &Db, ed: &mut Editor) -> String {
+    let id = ed.design.id.clone();
+    let page = sheet_model::frames::page_node(sheet_model::frames::PageSpec {
+        name: "Chips", order: 2., width: 400., height: 300., background: None, open: true,
+    });
+    let page_id = page.id().to_owned();
+    own(ed, db, vec![Operation::NodeInsert { node: page }]);
+    own(ed, db, json(serde_json::json!([
+        {"type": "component.define", "component": {"id": "c", "name": "Chip", "templateRootIds": ["t"],
+            "props": [{"name": "size", "kind": "string", "default": "sm"}]}, "template": [
+            {"kind": "element", "id": "t", "parentId": null, "order": 1, "namespace": "html", "tag": "div", "attributes": {}, "styles": {}},
+            {"kind": "element", "id": "dot", "parentId": "t", "order": 1, "namespace": "html", "tag": "span", "attributes": {}, "styles": {}},
+            {"kind": "element", "id": "mark", "parentId": "dot", "order": 1, "namespace": "html", "tag": "b", "attributes": {}, "styles": {}}]},
+        {"type": "instance.create", "id": "chip", "rootId": "chip-root", "componentId": "c", "parentId": page_id, "order": 1},
+    ])));
+    id
+}
+
+fn size(value: &str) -> Vec<Operation> {
+    json(serde_json::json!([{"type": "instance.setProps", "instanceId": "chip", "props": {"size": value}}]))
+}
+
+#[test]
+fn restoring_a_component_never_replaces_a_browsers_instance_edit() {
+    let edits = [
+        ("a template layer deleted", serde_json::json!([{"type": "node.delete", "id": "dot"}])),
+        ("a template layer made a slot", serde_json::json!([{"type": "component.setProps", "id": "c", "props": [
+            {"name": "size", "kind": "string", "default": "sm"}, {"name": "icon", "kind": "slot", "target": "dot"}]}])),
+    ];
+    for (what, edit) in edits {
+        for browser in [true, false] {
+            let (db, mut ed) = editor();
+            let id = chips(&db, &mut ed);
+            write(&db, &id, "Claude", json(edit.clone()));
+            if browser { write(&db, &id, BROWSER, size("lg")); } else { write(&db, &id, BROWSER, vec![page("Theirs")]); }
+            ed.reload(&db);
+            ed.undo(&db);
+            assert_eq!(ed.doc.instances["chip"].props.contains_key("size"), browser, "{what}");
+            assert_eq!(superseded(&ed), browser, "{what}: an unrelated edit leaves it undoable");
+        }
+    }
+}
+
+#[test]
+fn an_agents_instance_edit_names_its_page() {
+    let edits = [
+        serde_json::json!([{"type": "instance.create", "id": "new", "rootId": "new-root", "componentId": "c", "parentId": "PAGE", "order": 2}]),
+        serde_json::json!([{"type": "instance.setProps", "instanceId": "chip", "props": {"size": "lg"}}]),
+        serde_json::json!([{"type": "instance.delete", "id": "chip"}]),
+    ];
+    for edit in edits {
+        let (db, mut ed) = editor();
+        let id = chips(&db, &mut ed);
+        let page = ed.doc.pages()[1].id.clone().expect("second page");
+        let edit = serde_json::from_str(&edit.to_string().replace("PAGE", &page)).expect("edit");
+        write(&db, &id, "Claude", json(edit));
+        ed.reload(&db);
+        ed.undo(&db);
+        assert_eq!(ed.status.as_deref(), Some("Agent edit undone · Chips"));
+        ed.redo(&db);
+        assert_eq!(ed.status.as_deref(), Some("Agent edit redone · Chips"));
+    }
+}

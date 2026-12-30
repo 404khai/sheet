@@ -87,6 +87,15 @@ pub fn can_rebase(tx: &Transaction, before: &Document, after: &Document) -> bool
 }
 
 fn can_rebase_inner(tx: &Transaction, before: &Document, after: &Document, check_cycle: bool) -> bool {
+    // These write whole instance records back, which their inverses don't show.
+    let restored = tx.operations.iter().flat_map(|op| match op {
+        Operation::SubtreeRestore { previous: Some(layers), .. } => layers.instances.as_slice(),
+        Operation::InstanceRestore { instance } => std::slice::from_ref(instance),
+        _ => &[],
+    });
+    if !restored.map(|instance| &instance.id).all(|id| before.instances.get(id) == after.instances.get(id)) {
+        return false;
+    }
     for op in &tx.operations {
         let unchanged = match op {
             Operation::NodePatch { id, patch: NodePatch::Text { .. } } => {
