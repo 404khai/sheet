@@ -172,6 +172,11 @@ pub enum Skip<'a> {
 pub trait Media {
     fn frame(&self, node: &str) -> Option<MediaFrame>;
 
+    /// Whether a frame returned by [`frame`](Self::frame) is a shader fill rather than scene media.
+    fn is_shader(&self, _node: &str) -> bool {
+        true
+    }
+
     /// Captures can cull and budget a still before it is built.
     fn three_still(&self, _node: &str, images: &crate::Images, data: &str, size: [u32; 2]) -> Result<Option<rune::Pixels>, &'static str> {
         images.three.get_or_init(Default::default).get(data, size).map(Some)
@@ -2025,8 +2030,8 @@ impl Shell {
     }
 }
 
-fn media_layer(frame: MediaFrame, w: f32, h: f32, radii: &Radii) -> El {
-    let layer = el().size(w, h);
+fn media_layer(node: &Styled, frame: MediaFrame, is_shader: bool, w: f32, h: f32, radii: &Radii) -> El {
+    let layer = if is_shader { el().size(w, h).opacity(sheet_shaders::opacity(&node.attributes)) } else { el().size(w, h) };
     clipped(el().absolute(0.0, 0.0).size(w, h).child(match frame {
         MediaFrame::Pixels(px) => layer.pixels_fit(&px, rune::SurfaceFit::Fill),
         MediaFrame::Shader(shader) => layer.fill(Color::BLACK).shader(shader.hide_while_compiling()),
@@ -2058,14 +2063,14 @@ enum Children<'a> {
 }
 
 impl Paint<'_> {
-    fn media_frame(&self, id: &str, node: &Styled, w: f32, h: f32) -> Option<MediaFrame> {
+    fn media_frame(&self, id: &str, node: &Styled, w: f32, h: f32) -> Option<(MediaFrame, bool)> {
         if !node.style.visible { return None; }
-        self.media.frame(id).or_else(|| {
+        self.media.frame(id).map(|frame| (frame, self.media.is_shader(id))).or_else(|| {
             let data = node.attributes.get(sheet_model::three::ATTRIBUTE)?;
             // Supersample silhouettes on a 1x display. The still cache caps large layers.
             let size = crate::three::still_size(w, h, self.scale.max(2.));
             match self.media.three_still(id, self.images, data, size) {
-                Ok(frame) => frame.map(MediaFrame::Pixels),
+                Ok(frame) => frame.map(|px| (MediaFrame::Pixels(px), false)),
                 Err(reason) => {
                     crate::Images::rejected_layer(id, reason);
                     None
@@ -2123,7 +2128,8 @@ impl Paint<'_> {
             || !b.anonymous && (node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE)
                 || node.attributes.contains_key(sheet_model::three::ATTRIBUTE)
                 || node.style.background_images().iter().any(|image| matches!(image, Image::Url(_)))
-                || node.style.effects.as_deref().is_some_and(blends))
+                || node.style.effects.as_deref().is_some_and(blends)
+                || node.node_id().is_some_and(|id| self.media.frame(id).is_some()))
             || b.children.iter().any(|&c| self.holds_pictures(c))
     }
 
@@ -2306,7 +2312,14 @@ impl Paint<'_> {
         }
         let radii = corners_elliptical(s, w, h);
         let mut content = Vec::with_capacity(children.len() + 1);
-        content.extend(media.map(|px| media_layer(px, w, h, &radii)));
+        let shader_fill = match media {
+            Some((px, true)) => Some(px),
+            Some((px, false)) => {
+                content.push(media_layer(node, px, false, w, h, &radii));
+                None
+            }
+            None => None,
+        };
         if let Some(control) = control {
             content.push(control.draw(w, h));
         } else if has_svg {
@@ -2336,12 +2349,13 @@ impl Paint<'_> {
             e = e.children(content);
         } else {
             let fx = s.effects.as_deref().filter(|_| s.visible);
-            let shell = Shell {
+            let mut shell = Shell {
                 radii, fill, border: border.filter(|_| !split).map(|(widths, ink)| (widths, ink, None)), sides: split,
                 shadows: fx.filter(|_| depth == 0 && lod > 0.15).map_or(Vec::new(), |fx| record::shadows(s, fx)),
                 layers: self.layers(fx.filter(|_| has_bg_layers).map_or(Vec::new(), |fx| background_layers(s, w, h, b.padding, fx)), s, w, h, b.padding, &radii),
                 clips: clips && holds, soft: false,
             };
+            shell.layers.extend(shader_fill.map(|px| media_layer(node, px, true, w, h, &radii)));
             let effects = effect::Effects::new(s, true, effect::Keep::Never, || self.holds_pictures(i));
             let layered = holds || has_svg || has_bg_layers || shell.layered(w, h);
             e = effects.apply(shell.around(e, s, w, h, content), w, h, &effect::masks(self.doc, self.styled, b, self.images), layered, el);
@@ -2407,8 +2421,8 @@ impl Paint<'_> {
                 let Content::Text(run) = &child.content else { return None };
                 let [tx, ty, tw, th] = child.rect;
                 let text = self.text(text, run, b.children[0], tw, th);
-                let text = if let Some(px) = self.media_frame(id, node, w, h) {
-                    base().child(media_layer(px, w, h, &corners_elliptical(s, w, h))).child(text.absolute(tx - x, ty - y))
+                let text = if let Some((px, is_shader)) = self.media_frame(id, node, w, h) {
+                    base().child(media_layer(node, px, is_shader, w, h, &corners_elliptical(s, w, h))).child(text.absolute(tx - x, ty - y))
                 } else {
                     text.key(id.to_owned()).absolute(tx - parent[0], ty - parent[1])
                 };
@@ -2427,7 +2441,15 @@ impl Paint<'_> {
             _ => b.children.len(),
         };
         let mut content = Vec::with_capacity(count + 1);
-        content.extend(media.map(|px| media_layer(px, w, h, &radii)));
+        let has_media = media.is_some();
+        let shader_fill = match media {
+            Some((px, true)) => Some(px),
+            Some((px, false)) => {
+                content.push(media_layer(node, px, false, w, h, &radii));
+                None
+            }
+            None => None,
+        };
         if s.visible {
             match group.leaf.map(|leaf| *leaf) {
                 Some(Leaf::Svg(shape)) => content.push(el().absolute(0.0, 0.0).size(w, h).shape(shape)),
@@ -2478,7 +2500,10 @@ impl Paint<'_> {
                 radii, fill: group.fill, border: group.border, sides: group.sides, shadows: group.shadows,
                 layers: self.layers(group.layers, s, w, h, b.padding, &radii), clips: group.clips, soft: false,
             };
-            let still = wrapper.is_none() && !b.unclipped_svg
+            // Shader fills belong above the CSS background and below inset
+            // shadows, borders and children. A moving fill cannot cache a blur.
+            shell.layers.extend(shader_fill.map(|px| media_layer(node, px, true, w, h, &radii)));
+            let still = !has_media && wrapper.is_none() && !b.unclipped_svg
                 && s.effects.as_deref().is_some_and(|fx| fx.filter_blur() > 0.0 && fx.backdrop_filter.is_empty())
                 && b.children.iter().all(|&child| {
                     let [left, top, right, bottom] = self.layout.boxes[child].paint_bounds;
@@ -2490,7 +2515,7 @@ impl Paint<'_> {
             let nested = effects.nested();
             shell.soft = effects.soft();
             let own = if nested { el().absolute(0.0, 0.0).size(w.max(0.0), h.max(0.0)) } else { base() };
-            let layered = layered || shell.layered(w, h);
+            let layered = layered || has_media || shell.layered(w, h);
             let e = effects.apply(shell.around(own, s, w, h, content), w, h, &effect::masks(self.doc, self.styled, b, self.images), layered, &base);
             effect::backdrop(e, s, &radii, [w, h], nested, self.blur_allowed, base)
         };
@@ -2510,7 +2535,7 @@ impl Paint<'_> {
     fn holds_live(&self, i: usize, live: &dyn Fn(&str) -> Option<El>) -> bool {
         self.layout.boxes[i].children.iter().any(|&child| {
             let id = self.styled.nodes[self.layout.boxes[child].styled].node_id();
-            id.and_then(live).is_some() || self.holds_live(child, live)
+            id.and_then(live).is_some() || id.and_then(|id| self.media.frame(id)).is_some() || self.holds_live(child, live)
         })
     }
 

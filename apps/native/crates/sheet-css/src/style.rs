@@ -556,6 +556,9 @@ impl Default for GridStyle {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectsStyle {
+    pub layers: Vec<crate::effects::Layer>,
+    pub(crate) composed_filter: usize,
+    pub(crate) composed_backdrop: usize,
     pub background_images: Vec<Image>,
     /// The CSS layer each of those images is: `none` paints nothing but still counts as a layer.
     pub background_layers: Vec<usize>,
@@ -598,6 +601,9 @@ pub struct EffectsStyle {
 impl Default for EffectsStyle {
     fn default() -> Self {
         Self {
+            layers: Vec::new(),
+            composed_filter: 0,
+            composed_backdrop: 0,
             background_images: Vec::new(),
             background_layers: Vec::new(),
             background_layer_count: 1,
@@ -753,6 +759,14 @@ impl EffectsStyle {
     /// `filter`'s color steps in order.
     pub fn color_filters(&self) -> impl Iterator<Item = ColorFilter> + '_ {
         self.filter.iter().filter_map(|op| if let FilterOp::Color(step) = op { Some(*step) } else { None })
+    }
+
+    pub(crate) fn authored_filter(&self) -> &[FilterOp] {
+        &self.filter[..self.filter.len().saturating_sub(self.composed_filter)]
+    }
+
+    pub(crate) fn authored_backdrop_filter(&self) -> &[FilterOp] {
+        &self.backdrop_filter[..self.backdrop_filter.len().saturating_sub(self.composed_backdrop)]
     }
 
     /// `filter`'s drop shadows in order.
@@ -1648,6 +1662,11 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     s.effects_mut().filter = filter;
                 }
             }
+            crate::effects::PROPERTY => {
+                if let Some(layers) = crate::effects::parse(v) && (!layers.is_empty() || s.effects.is_some()) {
+                    s.effects_mut().layers = layers;
+                }
+            }
             material::PROPERTY => {
                 let material = Material::parse(v);
                 if material.is_some() || s.effects.is_some() {
@@ -1814,6 +1833,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
     if let Some(material) = s.material() {
         s.effects_mut().apply_material(material);
     }
+    if let Some(fx) = s.effects.as_deref_mut() { fx.compose_layers(); }
     // The usual way to write a line limit. Browsers lay its text out as in a block.
     let is = |name: &str, value: &str| get(name).is_some_and(|v| v.trim().eq_ignore_ascii_case(value));
     if s.line_clamp.is_some_and(|n| n > 0) && is("display", "-webkit-box") && is("-webkit-box-orient", "vertical") {
@@ -1846,9 +1866,16 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
     match name {
         "appearance" | "-webkit-appearance" => s.appearance_none = p.appearance_none,
         material::PROPERTY => s.effects_mut().material = p.material(),
+        crate::effects::PROPERTY => {
+            if let Some(from) = p.effects.as_deref() && !from.layers.is_empty() {
+                s.effects_mut().layers.clone_from(&from.layers);
+            } else if s.effects.is_some() {
+                s.effects_mut().layers.clear();
+            }
+        }
         "backdrop-filter" | "-webkit-backdrop-filter" => {
             if let Some(from) = p.effects.as_deref() {
-                s.effects_mut().backdrop_filter.clone_from(&from.backdrop_filter);
+                s.effects_mut().backdrop_filter = from.authored_backdrop_filter().to_vec();
             } else if s.effects.is_some() {
                 s.effects_mut().backdrop_filter.clear();
             }
@@ -1879,7 +1906,7 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
                 "background-origin" => fx.background_origin = from.background_origin.clone(),
                 "background-clip" => fx.background_clip = from.background_clip.clone(),
                 "background-blend-mode" => fx.background_blend = from.background_blend.clone(),
-                "filter" => fx.filter = from.filter.clone(),
+                "filter" => fx.filter = from.authored_filter().to_vec(),
                 "mix-blend-mode" => fx.blend = from.blend,
                 "clip-path" => fx.clip = from.clip.clone(),
                 "outline-width" => fx.outline.width = from.outline.width,

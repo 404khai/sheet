@@ -1998,3 +1998,53 @@ fn input_inside_a_list_reaches_the_page_only_when_the_page_could_match() {
         assert_eq!(list[0].input_reaches_page(page), reaches, "{selector}");
     }
 }
+
+#[test]
+fn editable_effects_keep_authored_filters_and_hidden_settings() {
+    use crate::effects::{self, Kind, Layer};
+    let mut list = Kind::ALL.map(Layer::new);
+    list[1].hidden = true;
+    list[1].x = -19.;
+    let css = effects::css(&list);
+    assert_eq!(effects::css(&effects::parse(&css).expect("round trip")), css);
+    let s = style_of(&format!("<div style='box-shadow:1px 2px red;filter:brightness(.7);backdrop-filter:saturate(2);-sheet-effects:{css}'></div>"));
+    let fx = s.effects.as_deref().expect("layers");
+    assert_eq!(fx.layers.len(), 9);
+    assert_eq!(fx.shadows.len(), 6);
+    assert_eq!(fx.shadows[0].x, 1.);
+    assert_eq!(fx.shadows.iter().filter(|s| s.inset).count(), 3);
+    assert_eq!(fx.filter.len(), 2);
+    assert_eq!(fx.backdrop_filter.len(), 2);
+    for bad in ["noise(NaN% 2px)", "blur(-2px)", "bevel(20px)", "noise(30% 0px)", "unknown(1)"] {
+        assert!(effects::parse(bad).is_none());
+    }
+    let upper = effects::parse("BLUR(12PX) drop-shadow(HIDDEN 1PX 2PX 3PX 0PX #000)").expect("case insensitive");
+    assert_eq!(upper.len(), 2);
+    assert_eq!(upper[0].blur, 12.);
+    assert!(upper[1].hidden);
+
+    let doc = Document::empty("d", "Inherit", 0.0);
+    let plan = doc.import_html("<div style='-sheet-effects:blur(8px)'><div style='-sheet-effects:inherit'></div></div>", sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let tree = StyledTree::build(&doc, &doc.roots, Env { viewport: (800., 600.) });
+    let index = doc.index();
+    let child_id = &index.children(&doc.roots[0])[0];
+    let cfx = tree.nodes[tree.by_id[child_id]].style.effects.as_deref().expect("inherited effects");
+    assert_eq!(cfx.layers.len(), 1);
+    assert_eq!(cfx.layers[0].blur, 8.);
+    assert_eq!(cfx.filter.len(), 1);
+
+    let doc2 = Document::empty("d", "InheritBoth", 0.0);
+    let plan2 = doc2.import_html(
+        "<div style='filter:brightness(.7);backdrop-filter:saturate(2);-sheet-effects:blur(8px) backdrop-blur(6px)'><div style='filter:inherit;backdrop-filter:inherit;-sheet-effects:inherit'></div></div>",
+        sheet_model::html::Target::Append { parent: None },
+    ).expect("import");
+    let doc2 = doc2.apply(&sheet_model::Transaction::new("Insert", plan2.operations)).expect("apply").document;
+    let tree2 = StyledTree::build(&doc2, &doc2.roots, Env { viewport: (800., 600.) });
+    let index2 = doc2.index();
+    let child2_id = &index2.children(&doc2.roots[0])[0];
+    let cfx2 = tree2.nodes[tree2.by_id[child2_id]].style.effects.as_deref().expect("inherited both");
+    assert_eq!(cfx2.layers.len(), 2);
+    assert_eq!(cfx2.filter.len(), 2);
+    assert_eq!(cfx2.backdrop_filter.len(), 2);
+}

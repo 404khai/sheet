@@ -1160,6 +1160,9 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(st) = &s.settings {
         root = root.child(settings::view(&s.theme(cx), s, st, cx.window_size()));
     }
+    if let Some(e) = s.editor() && let Some(draft) = &e.shader_draft {
+        root = root.child(inspector::shader::panel(&s.theme(cx), e, draft, cx.window_size()));
+    }
     if let Some(picker) = &s.paint_picker {
         root = root.child(inspector::paint_picker(&s.theme(cx), picker));
     }
@@ -1225,7 +1228,7 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.new_branch.is_some() || s.kits.dialog_open() || s.figma_import.link_dialog.is_some() || s.figma_import.review.as_ref().is_some_and(relink::Dialog::visible)
-        || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some() || e.asset_deletion.is_some() || e.svg_draft.is_some() || e.frame_picker.is_some())
+        || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some() || e.asset_deletion.is_some() || e.shader_draft.is_some() || e.svg_draft.is_some() || e.frame_picker.is_some())
     {
         return false;
     }
@@ -1348,6 +1351,13 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         // Keep canvas shortcuts out of the picker. Focused controls handle their own keys.
+        return false;
+    }
+    if s.editor().is_some_and(|e| e.shader_draft.is_some()) {
+        if ev.key == Key::Escape {
+            inspector::shader::cancel(s);
+            return true;
+        }
         return false;
     }
     if let Some(e) = s.editor_mut()

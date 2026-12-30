@@ -305,7 +305,7 @@ fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layou
     let mut shaders = Vec::new();
     for b in layout.boxes.iter().filter(|b| !b.anonymous) {
         let node = &styled.nodes[b.styled];
-        if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) { continue; }
+        if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) || node.attributes.contains_key(sheet_shaders::HIDDEN_ATTRIBUTE) { continue; }
         if let Some([rx, ry, rw, rh]) = region {
             let ancestor_expands_paint = std::iter::successors(node.parent, |&i| styled.nodes[i].parent)
                 .any(|i| {

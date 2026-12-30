@@ -394,6 +394,8 @@ pub struct Editor {
     pub mode_edit: Option<TextEdit>,
     /// `icons_in_use`, rebuilt with `rows`.
     icons_used: std::cell::RefCell<Option<(u64, Rc<Vec<UsedIcon>>)>>,
+    pub effect_open: Option<usize>,
+    pub(crate) shader_draft: Option<crate::inspector::shader::Draft>,
     /// The "Create icon from SVG" dialog, while open.
     pub svg_draft: Option<SvgDraft>,
     pub frame_picker: Option<crate::frame_picker::Picker>,
@@ -989,6 +991,8 @@ impl Editor {
             layout_preview: None,
             mode_edit: None,
             icons_used: std::cell::RefCell::new(None),
+            effect_open: None,
+            shader_draft: None,
             svg_draft: None,
             frame_picker: None,
             component_edit: None,
@@ -1045,6 +1049,15 @@ impl Editor {
         ed
     }
 
+    /// A draft only replaces a player job. Saving, exporting and undo continue
+    /// to see the last committed document until Apply.
+    pub fn refresh_shader_preview(&mut self) {
+        self.shader_boxes.0 = u64::MAX;
+        self.shader_plan = None;
+        self.canvas_gen += 1;
+        self.sync_shaders();
+    }
+
     /// Tells the player which shaders are on screen: every shader box on the page, and the
     /// gallery's tiles while the Shaders tab is open.
     ///
@@ -1064,9 +1077,12 @@ impl Editor {
             let mut boxes = Vec::new();
             for b in self.layout.boxes.iter().filter(|b| !b.anonymous) {
                 let node = &self.styled.nodes[b.styled];
-                if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) { continue; }
                 let Some(id) = node.node_id() else { continue };
-                if let Some((shader, params)) = sheet_shaders::info(self.doc.nodes.get(id)) {
+                if let Some(draft) = self.shader_draft.as_ref().filter(|d| d.id == id) {
+                    boxes.push((id.to_owned(), b.rect, draft.shader, draft.preview()));
+                } else if node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE)
+                    && !node.attributes.contains_key(sheet_shaders::HIDDEN_ATTRIBUTE)
+                    && let Some((shader, params)) = sheet_shaders::info(self.doc.nodes.get(id)) {
                     boxes.push((id.to_owned(), b.rect, shader, params));
                 }
             }
@@ -1076,7 +1092,8 @@ impl Editor {
             view.is_none_or(|[x0, y0, x1, y1]| x + w >= x0 && x <= x1 && y + h >= y0 && y <= y1)
         };
         let boxes = &self.shader_boxes.1;
-        let gallery = self.left == LeftTab::Shaders && (!cfg!(target_os = "macos") || self.left_open);
+        let sidebar = self.left == LeftTab::Shaders && (!cfg!(target_os = "macos") || self.left_open);
+        let gallery = sidebar || self.shader_draft.as_ref().is_some_and(|d| !d.code_open);
         let moving: f32 = boxes.iter().filter(|(_, rect, ..)| on_screen(*rect))
             .map(|(_, [_, _, w, h], ..)| w * h * zoom_scale * zoom_scale).sum();
         let active_scale = if moving > MOVING_BUDGET {
@@ -1110,7 +1127,7 @@ impl Editor {
         }
         if gallery {
             for shader in sheet_shaders::all() {
-                jobs.push(sheet_shaders::Job { key: sheet_shaders::JobKey::Gallery(&shader.name), shader, params: shader.defaults(), size: GALLERY_TILE, scale: 2.0, picture: None, still: false });
+                jobs.push(sheet_shaders::Job { key: sheet_shaders::JobKey::Gallery(&shader.name), shader, params: shader.defaults(), size: GALLERY_TILE, scale: if sidebar { 2.0 } else { 1.0 }, picture: None, still: !sidebar });
             }
         }
         self.shader_plan = Some((self.version, gallery, plan));
@@ -1482,7 +1499,12 @@ impl Editor {
         self.load_images(db, files, Some(landing.map_or(ImagePlacement::Automatic, |l| ImagePlacement::Drop(l.at))), landing);
     }
 
-    fn load_images(&mut self, db: &Db, files: &[FileHandle], placement: Option<ImagePlacement>, landing: Option<&Landing>) {
+    pub(crate) fn upload_shader_image(&mut self, db: &Db, file: &FileHandle) -> Option<String> {
+        self.load_images(db, std::slice::from_ref(file), None, None)
+    }
+
+    fn load_images(&mut self, db: &Db, files: &[FileHandle], placement: Option<ImagePlacement>, landing: Option<&Landing>) -> Option<String> {
+        let mut uploaded = None;
         let mut problems = Vec::new();
         let mut offset = 0.0;
         let mut batch = None;
@@ -1523,7 +1545,8 @@ impl Editor {
                     }
                     offset += 24.0;
                 } else {
-                    db.create_asset(Some(&self.design.id), &name, media, &bytes).map_err(|e| e.to_string())?;
+                    let id = db.create_asset(Some(&self.design.id), &name, media, &bytes).map_err(|e| e.to_string())?;
+                    uploaded = Some(format!("/api/asset/{id}"));
                 }
                 Ok(())
             })();
@@ -1538,6 +1561,7 @@ impl Editor {
             self.reveal_insert(rect);
         }
         self.refresh_assets(db);
+        uploaded
     }
 
     /// Asks before deleting an image for good, naming the designs that would lose it.
@@ -2706,6 +2730,8 @@ impl Editor {
         }
         self.additional_selection.clear();
         if self.selected != id {
+            self.effect_open = None;
+            if self.shader_draft.take().is_some() { self.refresh_shader_preview(); }
             self.reset_preview = None;
             self.size_rule_edit = None;
             self.size_rules_open = false;
@@ -2801,6 +2827,22 @@ impl Editor {
             None => self.status = Some("Clear the existing component override before editing this SVG colour.".into()),
             _ => {}
         }
+    }
+
+    pub(crate) fn scrub_shader_opacity(&mut self, dx: f32) {
+        let Some(id) = self.selected.clone() else { return };
+        let base = match &self.gesture {
+            Gesture::Styling { base, .. } => base.clone(),
+            Gesture::Idle => self.doc.clone(),
+            _ => return,
+        };
+        let Some(node) = base.element(&id) else { return };
+        let start = sheet_shaders::opacity(&node.attributes);
+        let value = ((start * 100. + dx).round() / 100.).clamp(0., 1.);
+        let ops = if (value - start).abs() < 0.0001 { vec![] } else {
+            self.attribute_operations(id.clone(), BTreeMap::from([(sheet_shaders::OPACITY_ATTRIBUTE.into(), (value < 1.).then(|| value.to_string()))]))
+        };
+        self.preview_operations(id, base, ops);
     }
 
     pub fn preview_svg_paint(&mut self, kind: sheet_render::SvgPaintKind, replace: Option<sheet_css::Rgba>, value: &str) {
@@ -4386,6 +4428,11 @@ impl Editor {
             self.sync_fields();
             return;
         }
+        let ops = self.attribute_operations(id, BTreeMap::from([(key.to_owned(), Some(value.to_owned()))]));
+        self.transact(db, Transaction::new("Edit status bar", ops));
+    }
+
+    pub(crate) fn attribute_operations(&self, id: NodeId, change: BTreeMap<String, Option<String>>) -> Vec<Operation> {
         let mut ops = Vec::new();
         if let Some(instance) = bound_instance(&self.doc, &id) {
             use sheet_model::Override;
@@ -4397,17 +4444,17 @@ impl Editor {
                     ops.push(Operation::InstanceClearOverride { instance_id: instance_id.clone(), id: id.clone() });
                     (BTreeMap::new(), properties.clone())
                 }
-                Some(Override::Text { .. }) => return,
+                Some(Override::Text { .. }) => return Vec::new(),
                 None => (BTreeMap::new(), BTreeMap::new()),
             };
-            attributes.insert(key.to_owned(), Some(value.to_owned()));
+            attributes.extend(change);
             ops.push(Operation::InstanceSetOverride { instance_id, id, value: Override::Attributes { attributes, properties } });
         } else {
-            let attributes = BTreeMap::from([(key.to_owned(), Some(value.to_owned()))]);
+            let attributes = change;
             let patch = NodePatch::Element { tag: None, attributes, styles: Default::default() };
             ops.push(Operation::NodePatch { id, patch });
         }
-        self.transact(db, Transaction::new("Edit status bar", ops));
+        ops
     }
 
     /// A structured inspector field: a bare number for a length gets `px`; empty removes it.

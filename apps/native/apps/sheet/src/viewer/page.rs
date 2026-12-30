@@ -82,7 +82,7 @@ impl PageView {
         shaders.nodes.clear();
         for b in self.layout.boxes.iter().filter(|b| !b.anonymous) {
             let node = &self.styled.nodes[b.styled];
-            if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) { continue; }
+            if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) || node.attributes.contains_key(sheet_shaders::HIDDEN_ATTRIBUTE) { continue; }
             let Some(id) = node.node_id() else { continue };
             let Some((shader, params)) = sheet_shaders::info(doc.nodes.get(id)) else { continue };
             let name = shader.name.as_str();

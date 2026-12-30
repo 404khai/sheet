@@ -228,6 +228,10 @@ impl Media for Editor {
         }
         self.shader_frames.frame(id)
     }
+
+    fn is_shader(&self, id: &str) -> bool {
+        self.prototype.as_ref().is_none_or(|p| !p.scenes.layers.contains_key(id))
+    }
 }
 
 #[cfg(test)]
