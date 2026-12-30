@@ -2033,4 +2033,18 @@ fn editable_effects_keep_authored_filters_and_hidden_settings() {
     assert_eq!(cfx.layers.len(), 1);
     assert_eq!(cfx.layers[0].blur, 8.);
     assert_eq!(cfx.filter.len(), 1);
+
+    let doc2 = Document::empty("d", "InheritBoth", 0.0);
+    let plan2 = doc2.import_html(
+        "<div style='filter:brightness(.7);backdrop-filter:saturate(2);-sheet-effects:blur(8px) backdrop-blur(6px)'><div style='filter:inherit;backdrop-filter:inherit;-sheet-effects:inherit'></div></div>",
+        sheet_model::html::Target::Append { parent: None },
+    ).expect("import");
+    let doc2 = doc2.apply(&sheet_model::Transaction::new("Insert", plan2.operations)).expect("apply").document;
+    let tree2 = StyledTree::build(&doc2, &doc2.roots, Env { viewport: (800., 600.) });
+    let index2 = doc2.index();
+    let child2_id = &index2.children(&doc2.roots[0])[0];
+    let cfx2 = tree2.nodes[tree2.by_id[child2_id]].style.effects.as_deref().expect("inherited both");
+    assert_eq!(cfx2.layers.len(), 2);
+    assert_eq!(cfx2.filter.len(), 2);
+    assert_eq!(cfx2.backdrop_filter.len(), 2);
 }

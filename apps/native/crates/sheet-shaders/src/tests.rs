@@ -517,6 +517,20 @@ fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f {
     let program = custom::Custom::parse(small).expect("small helper graph with user struct");
     let shader = get("water").expect("water");
     gpu::fragment(shader, Some(&program)).expect("linked user struct");
+
+    let compute_only = "fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { workgroupBarrier(); return base; }";
+    assert!(custom::Custom::parse(compute_only).is_err());
+
+    let myloop = "struct myloop { c: vec4f }
+fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { return myloop(base).c; }";
+    let myloop_program = custom::Custom::parse(myloop).expect("struct ending in loop");
+    gpu::fragment(shader, Some(&myloop_program)).expect("linked myloop");
+
+    let colliding = "struct A { c: vec4f }
+struct sheet_user_A { c: vec4f }
+fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { return A(base).c + sheet_user_A(base).c; }";
+    let colliding_program = custom::Custom::parse(colliding).expect("colliding user struct names");
+    gpu::fragment(shader, Some(&colliding_program)).expect("linked colliding structs");
 }
 
 #[test]

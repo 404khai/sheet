@@ -134,6 +134,8 @@ pub fn css(layers: &[Layer]) -> String {
 
 impl EffectsStyle {
     pub(crate) fn compose_layers(&mut self) {
+        self.composed_filter = 0;
+        self.composed_backdrop = 0;
         for layer in self.layers.iter().filter(|l| !l.hidden) {
             let shadow = |x, y, inset, color| Shadow {
                 x, y, inset, color: ColorValue::Rgba(color), blur: layer.blur, spread: layer.spread,
@@ -147,8 +149,14 @@ impl EffectsStyle {
                     self.shadows.push(shadow(x, y, true, layer.highlight));
                     self.shadows.push(shadow(-x, -y, true, layer.color));
                 }
-                Kind::Blur => self.filter.push(FilterOp::Blur(layer.blur)),
-                Kind::Backdrop => self.backdrop_filter.push(FilterOp::Blur(layer.blur)),
+                Kind::Blur => {
+                    self.filter.push(FilterOp::Blur(layer.blur));
+                    self.composed_filter += 1;
+                }
+                Kind::Backdrop => {
+                    self.backdrop_filter.push(FilterOp::Blur(layer.blur));
+                    self.composed_backdrop += 1;
+                }
                 // These operate on the painted subtree, preserving its alpha.
                 Kind::Noise | Kind::Overlay => {}
             }

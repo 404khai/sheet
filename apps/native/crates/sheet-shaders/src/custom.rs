@@ -135,23 +135,35 @@ impl Custom {
         for (_, c) in module.constants.iter_mut() {
             if let Some(name) = &mut c.name { name.insert_str(0, "sheet_user_"); }
         }
+        let mut type_prefix = String::from("sheet_user_");
+        while module.types.iter().any(|(_, ty)| ty.name.as_deref().is_some_and(|n| n.starts_with(&type_prefix))) {
+            type_prefix.push('_');
+        }
         let named_types: Vec<_> = module.types.iter().filter_map(|(h, ty)| ty.name.as_ref().map(|_| (h, ty.clone()))).collect();
         for (h, mut ty) in named_types {
-            if let Some(name) = &mut ty.name { name.insert_str(0, "sheet_user_"); }
+            if let Some(name) = &mut ty.name { name.insert_str(0, &type_prefix); }
             module.types.replace(h, ty);
         }
         let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module).map_err(|e| e.emit_to_string(&full))?;
-        if let Some((entry, _)) = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some("sheet_finish")) {
-            let mut memo = std::collections::HashMap::new();
-            if expanded_calls(&module, entry, &mut memo) > MAX_CALLS {
-                return Err("Too many helper function calls".into());
-            }
+        let Some((entry, _)) = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some("sheet_finish")) else {
+            return Err("Missing shade function".into());
+        };
+        if !info[entry].available_stages.contains(naga::valid::ShaderStages::FRAGMENT) {
+            return Err("Use only fragment-stage WGSL inside shade".into());
+        }
+        let mut memo = std::collections::HashMap::new();
+        if expanded_calls(&module, entry, &mut memo) > MAX_CALLS {
+            return Err("Too many helper function calls".into());
         }
         let library = naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty()).map_err(|e| e.to_string())?;
         // Naga lowers for/while to loop. Budget all loops together per fragment,
         // including nested loops and loops in helpers, even in imported designs.
-        let library = format!("var<private> sheet_fuel: u32 = 4096u;\n{}", library.replace("loop {", "loop { if sheet_fuel == 0u { break; } sheet_fuel -= 1u;"));
+        let library = format!("var<private> sheet_fuel: u32 = 4096u;\n{}", guard_loops(&library));
+        let checked = naga::front::wgsl::parse_str(&library).map_err(|e| e.emit_to_string(&library))?;
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&checked)
+            .map_err(|e| e.emit_to_string(&library))?;
         Ok(Arc::new(Custom { source: source.into(), params, labels, library }))
     }
 
@@ -166,6 +178,22 @@ impl Custom {
             _ => [params.number(&p.key) as f32, 0., 0., 0.],
         }).collect()
     }
+}
+
+fn guard_loops(wgsl: &str) -> String {
+    const NEEDLE: &str = "loop {";
+    const GUARD: &str = "loop { if sheet_fuel == 0u { break; } sheet_fuel -= 1u;";
+    let mut out = String::with_capacity(wgsl.len() + 64);
+    let mut rest = wgsl;
+    while let Some(at) = rest.find(NEEDLE) {
+        let prev = rest[..at].bytes().next_back();
+        let is_ident = prev.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
+        out.push_str(&rest[..at]);
+        out.push_str(if is_ident { NEEDLE } else { GUARD });
+        rest = &rest[at + NEEDLE.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn block_calls(block: &naga::Block, out: &mut Vec<naga::Handle<naga::Function>>) {
