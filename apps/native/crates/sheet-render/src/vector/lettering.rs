@@ -124,7 +124,7 @@ pub(super) fn outlines<'a>(styled: &'a StyledTree, root: usize, ratio: f32, valu
             let run = TextRun {
                 text: piece.text.clone(), base: TextBase::from_style(&styled.nodes[styled.nodes[piece.node].parent.unwrap_or(root)].style),
                 spans: Vec::new(), boxes: Vec::new(), block_width: 0.0, align: TextAlign::Start, direction: Direction::Ltr, wrap: false, ellipsis: false,
-                line_clamp: None, underline: false, line_through: false, detail: None,
+                line_clamp: None, underline: false, overline: false, line_through: false, detail: None,
             };
             let paragraph = Paragraph::shaped(run, f32::MAX, ratio);
             let width = paragraph.lines.iter().flat_map(|line| &line.clusters).map(|c| c.right).fold(0.0, f32::max);

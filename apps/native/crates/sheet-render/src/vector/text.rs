@@ -348,10 +348,8 @@ impl Writer<'_> {
         let filled = s.clips_to_text() || run.spans.iter().any(|span| span.clip_text);
         let rules = self.rules(&placed, filled || self.outline_text);
         let lines = rules.is_none();
-        // What goes through letters is drawn over them, and the rest under them.
-        let (below, above): (Vec<Mark>, Vec<Mark>) = rules.into_iter().flatten().partition(|rule| {
-            placed.text.lines.get(rule.line).is_none_or(|line| rule.rect[1] + rule.rect[3] / 2.0 > placed.origin[1] + line.baseline)
-        });
+        // Line-through is drawn over letters; underlines and overlines are drawn under them.
+        let (above, below): (Vec<Mark>, Vec<Mark>) = rules.into_iter().flatten().partition(|rule| rule.over);
         let words = |writer: &mut Self, outline: bool| {
             let mut out: Vec<Element> = below.iter().filter_map(|mark| writer.drawn(mark)).collect();
             out.extend(writer.letters(&placed, &whole, lines, &|span| Coat { fill: Some(Paint::Color(color_of(run, span))), stroke: outlined(span, false).filter(|_| outline), over: false }));
@@ -381,9 +379,9 @@ impl Writer<'_> {
         let plain = |detail: Option<&TextDetail>| detail.is_none_or(|d| d.line == DecorationLine::default());
         let own = run.spans.iter().any(|s| {
             let ink = s.color.unwrap_or(run.base.color);
-            s.visible.is_some() || !plain(s.detail.as_deref()) || s.underline.is_some_and(|line| line != ink)
+            s.visible.is_some() || !plain(s.detail.as_deref()) || s.overline || s.underline.is_some_and(|line| line != ink)
         });
-        (always || own || !plain(run.detail.as_deref())).then(|| placed.text.rules(placed.origin))
+        (always || own || run.overline || !plain(run.detail.as_deref())).then(|| placed.text.rules(placed.origin))
     }
 
     /// The boxes of inline elements below the letters. CSS puts their borders around the lines, so a
@@ -580,8 +578,8 @@ fn set(placed: &Placed, line: &Line, only: &Range<usize>, lines: bool, coat: &dy
     }
     look.set(&mut e, None, line.stretch);
     e = around.on(e);
-    if let Some(lines) = drawn_lines(lines, run.underline, run.line_through) {
-        e.set("text-decoration", lines);
+    if let Some(lines) = drawn_lines(lines, run.underline, run.overline, run.line_through) {
+        e.set("text-decoration", lines.as_str());
     }
     e.set("xml:space", "preserve");
     for (k, piece) in pieces.iter().enumerate() {
@@ -592,8 +590,8 @@ fn set(placed: &Placed, line: &Line, only: &Range<usize>, lines: bool, coat: &dy
         }
         Look::of(run, span).set(&mut part, Some(&look), line.stretch);
         part = coat(span).within(part, &around);
-        if let Some(lines) = span.and_then(|s| drawn_lines(lines, s.underline.is_some(), s.line_through)) {
-            part.set("text-decoration", lines);
+        if let Some(lines) = span.and_then(|s| drawn_lines(lines, s.underline.is_some(), s.overline, s.line_through)) {
+            part.set("text-decoration", lines.as_str());
         }
         if part == Element::new("tspan") {
             e.push_text(ink(&piece.bytes));
@@ -604,13 +602,12 @@ fn set(placed: &Placed, line: &Line, only: &Range<usize>, lines: bool, coat: &dy
     Some(e)
 }
 
-fn drawn_lines(any: bool, under: bool, through: bool) -> Option<&'static str> {
-    match (any && under, any && through) {
-        (true, true) => Some("underline line-through"),
-        (true, false) => Some("underline"),
-        (false, true) => Some("line-through"),
-        (false, false) => None,
-    }
+fn drawn_lines(any: bool, under: bool, over: bool, through: bool) -> Option<String> {
+    let mut lines = Vec::new();
+    if any && under { lines.push("underline"); }
+    if any && over { lines.push("overline"); }
+    if any && through { lines.push("line-through"); }
+    (!lines.is_empty()).then(|| lines.join(" "))
 }
 
 /// A sine wave from `x` on, a curve to each quarter of its period, that goes on past both ends of

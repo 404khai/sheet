@@ -5760,6 +5760,32 @@ fn parallel_boards_share_identity_maps_and_changes_keep_the_right_root() {
 }
 
 #[test]
+fn overline_paints_a_line_above_the_letters() {
+    let tile = |css: &str| format!("<p style='margin:0;width:40px;height:40px;font:900 28px/40px Inter;color:#000;{css}'>H</p>");
+    let tiles = [tile(""), tile("text-decoration:overline")];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let dark = |tile: usize, y: u32| (0..40).filter(|&x| at(tile, x, y).0[0] < 128).count();
+    let changed: usize = (0..40).map(|y| dark(1, y).saturating_sub(dark(0, y))).sum();
+    assert!(changed >= 20, "overline draws a line above the letters: {changed} extra dark pixels");
+    let rows: Vec<_> = (0..12).map(|y| dark(1, y).saturating_sub(dark(0, y))).collect();
+    assert!(rows.iter().max().is_some_and(|&n| n >= 8), "the line spans the word: {rows:?}");
+}
+
+#[test]
+fn svg_overline_paints_before_glyphs_and_line_through_after() {
+    let doc = Document::empty("d", "OverlineSvg", 0.);
+    let html = "<p style='margin:0;width:120px;height:60px;font:40px/40px Inter;color:#ff0000;text-decoration:overline line-through #0000ff 4px'>H</p>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let page = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let svg = crate::vector::svg(Arc::new(page), &opts(Some(&plan.roots[0]), 1.)).expect("svg").svg;
+    let text_at = svg.find("<text").or_else(|| svg.find("<path")).expect("glyphs");
+    let first_deco = svg.find(r##"fill="#0000ff""##).expect("overline");
+    let last_deco = svg.rfind(r##"fill="#0000ff""##).expect("line-through");
+    assert!(first_deco < text_at, "overline must paint before glyphs: {svg}");
+    assert!(last_deco > text_at, "line-through must paint after glyphs: {svg}");
+}
+
+#[test]
 fn layer_noise_and_colour_overlay_preserve_the_silhouette() {
     let shot = |css: &str| {
         let doc = Document::empty("d", "Effects", 0.);

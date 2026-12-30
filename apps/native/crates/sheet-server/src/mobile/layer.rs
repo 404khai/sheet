@@ -157,6 +157,9 @@ impl Canvas<'_> {
                 if !run.boxes.is_empty() || run.is_vertical() {
                     builder.warnings.insert("Check inline boxes and vertical lettering on the device.");
                 }
+                if run.overline || run.spans.iter().any(|s| s.overline) {
+                    builder.warnings.insert("React Native does not support text-decoration: overline.");
+                }
             }
             Content::Field(_) => {
                 let input = Input::of(node.tag().unwrap_or_default(), attrs);

@@ -49,6 +49,7 @@ pub struct TextSpan {
     pub color: Option<Rgba>,
     pub italic: bool,
     pub underline: Option<Rgba>,
+    pub overline: bool,
     pub background: Option<Rgba>,
     /// `visibility`, when it differs from the paragraph's.
     pub visible: Option<bool>,
@@ -128,6 +129,7 @@ pub struct TextRun {
     pub ellipsis: bool,
     pub line_clamp: Option<u32>,
     pub underline: bool,
+    pub overline: bool,
     pub line_through: bool,
     pub detail: Option<Arc<TextDetail>>,
 }
@@ -244,6 +246,7 @@ impl RunBuilder {
                 ellipsis: container.text_overflow_ellipsis,
                 line_clamp: container.line_clamp,
                 underline: container.underline,
+                overline: container.overline,
                 line_through: container.line_through,
                 detail: container.text.clone(),
             },
@@ -444,6 +447,10 @@ impl RunBuilder {
         }
         if s.underline && !b.underline {
             span.underline = Some(s.color);
+            differs = true;
+        }
+        if s.overline && !b.overline {
+            span.overline = true;
             differs = true;
         }
         if s.line_through && !b.line_through {
