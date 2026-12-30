@@ -11,16 +11,16 @@ use super::{Result, error, safe_key};
 
 pub(super) const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Header {
-    format: u32,
-    model: String,
-    schema_version: u32,
-    id: String,
-    name: String,
-    metadata: sheet_model::Metadata,
-    assets: BTreeMap<String, String>,
+pub(super) struct Header {
+    pub format: u32,
+    pub model: String,
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    pub metadata: sheet_model::Metadata,
+    pub assets: BTreeMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -29,7 +29,7 @@ pub struct Snapshot {
     pub assets: BTreeMap<String, (String, Vec<u8>)>,
 }
 
-fn json(value: &impl Serialize) -> Result<Vec<u8>> {
+pub(super) fn json(value: &impl Serialize) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(error)?;
     bytes.push(b'\n');
     Ok(bytes)
@@ -37,11 +37,11 @@ fn json(value: &impl Serialize) -> Result<Vec<u8>> {
 
 pub(super) const CONFLICT: &str = "A merge left conflicts in this design’s files.";
 
-fn parse<T: serde::de::DeserializeOwned>(path: &str, bytes: &[u8]) -> Result<T> {
+pub(super) fn parse<T: serde::de::DeserializeOwned>(path: &str, bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(bytes).map_err(|e| if bytes.split(|&b| b == b'\n').any(|line| line.starts_with(b"<<<<<<<")) { error(CONFLICT) } else { error(format!("Invalid {path} ({e}). Resolve the file in Git and retry.")) })
 }
 
-fn file_key(id: &str) -> String {
+pub(super) fn file_key(id: &str) -> String {
     if safe_key(id) && id.bytes().all(|b| !b.is_ascii_uppercase()) { format!("root-{id}") } else { format!("id-{:x}", Sha256::digest(id)) }
 }
 

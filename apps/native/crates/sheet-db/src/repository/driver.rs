@@ -1,0 +1,161 @@
+//! `sheet git merge-driver`: Git's merge of one design file, layer by layer.
+//!
+//! Git calls it once for each file both sides changed, before the merge has a commit to read
+//! the rest of the design from. So this only answers for that file. What a layer needs from
+//! another one, such as its component or an image, Sheet checks when it loads the design.
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use sheet_model::merge::{Scope, merge, merge_records};
+use sheet_model::{Component, Document, ElementNode, Instance, Node};
+
+use super::snapshot::{self, Header, file_key, json, parse};
+use super::{Result, command, error};
+
+/// Merges `theirs` into the file at `ours`, as Git's `%O %A %B`. `path` is where the file is in
+/// the repository. Returns whether that settled it; if not, `ours` has conflict markers.
+pub fn merge_driver(base: &Path, ours: &Path, theirs: &Path, path: &str) -> Result<bool> {
+    let [was, main, branch] = [base, ours, theirs].map(|file| fs::read(file).map_err(error));
+    let main = main?;
+    let choice = match merge_file(path, [&was?, &main, &branch?]) {
+        Ok(Some(merged)) => return fs::write(ours, merged).map(|()| true).map_err(error),
+        Ok(None) => true,
+        Err(e) => {
+            eprintln!("Sheet: merging {path} as text. {e}");
+            false
+        }
+    };
+    if !merge_text(base, ours, theirs)? {
+        return Ok(false);
+    }
+    if choice {
+        // The lines fit together and the layers do not. Without a base, every difference collides.
+        let nothing = tempfile::NamedTempFile::new().map_err(error)?;
+        fs::write(ours, main).map_err(error)?;
+        merge_text(nothing.path(), ours, theirs)?;
+    }
+    Ok(!choice)
+}
+
+/// What Git does without a driver. Returns whether there were no conflicts.
+fn merge_text(base: &Path, ours: &Path, theirs: &Path) -> Result<bool> {
+    let status = command(Path::new(".")).args(["merge-file", "-L", "ours", "-L", "base", "-L", "theirs", "--"]).args([ours, base, theirs]).status().map_err(error)?;
+    match status.code() {
+        Some(0) => Ok(true),
+        // The number of conflicts, up to 127.
+        Some(1..=127) => Ok(false),
+        _ => Err(error("Git could not merge the file.")),
+    }
+}
+
+/// The merged file as Sheet writes it, or `None` when a person has to choose. An error means a
+/// version is not a file that this Sheet writes.
+fn merge_file(path: &str, versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
+    let (folder, name) = path.rsplit_once('/').unwrap_or_default();
+    match name {
+        _ if folder.ends_with("/frames") => merge_frame(name, versions),
+        "document.json" => merge_header(versions),
+        "styles.json" => {
+            let docs = read(name, versions)?.map(|sheets| Document { stylesheets: sheets, ..blank() });
+            merge_documents(docs)?.map(|doc| json(&doc.stylesheets)).transpose()
+        }
+        // Both sides can have linked the same code or the same layer, each in a record of its own.
+        "components.json" => merge_map(name, versions, Scope::Component, |component: &Component| {
+            component.source().map(|code| vec![code.repository.as_deref(), Some(&code.path), Some(&code.symbol)]).into_iter().collect()
+        }),
+        "instances.json" => merge_map(name, versions, Scope::Instance, |instance: &Instance| {
+            let code = instance.source.as_ref().map(|code| vec![code.repository.as_deref(), Some(&code.path), Some(&code.owner), Some(&code.tag), code.key.as_deref()]);
+            code.into_iter().chain([vec![Some(instance.root_id.as_str())]]).collect()
+        }),
+        _ => Err(error("It is not a design file.")),
+    }
+}
+
+/// The three versions of a file. The base is empty when both sides added it.
+fn read<T: Default + Serialize + DeserializeOwned>(name: &str, versions: [&[u8]; 3]) -> Result<[T; 3]> {
+    let [base, ours, theirs] = versions;
+    let one = |bytes: &[u8]| {
+        let value: T = parse(name, bytes)?;
+        // Writing it again would drop what a newer Sheet or a person put there.
+        if json(&value)? == bytes { Ok(value) } else { Err(error("It is not as this Sheet writes it.")) }
+    };
+    Ok([if base.is_empty() { T::default() } else { one(base)? }, one(ours)?, one(theirs)?])
+}
+
+fn values<T: Serialize>([base, ours, theirs]: [&T; 3]) -> Result<[Value; 3]> {
+    let value = |version| serde_json::to_value(version).map_err(error);
+    Ok([value(base)?, value(ours)?, value(theirs)?])
+}
+
+fn blank() -> Document {
+    Document::empty("design_file", "", 0.)
+}
+
+/// A layer that another file has, or that only its ID matters of.
+fn stand_in(id: &str) -> Node {
+    Node::Element(ElementNode { id: id.into(), parent_id: None, order: 0., namespace: Default::default(), tag: "div".into(), attributes: Default::default(), styles: Default::default() })
+}
+
+fn merge_documents(mut docs: [Document; 3]) -> Result<Option<Document>> {
+    for doc in &mut docs {
+        doc.sync_orders();
+        snapshot::validate(doc)?;
+    }
+    let [base, ours, theirs] = &docs;
+    let Ok(merged) = merge(base, ours, theirs, &BTreeMap::new()) else { return Ok(None) };
+    // A layer that one side added to a frame the other deleted goes with the frame.
+    let lost = [ours, theirs].into_iter().flat_map(|side| side.nodes.keys()).any(|id| !base.nodes.contains_key(id) && !merged.document.nodes.contains_key(id));
+    Ok((merged.conflicts.is_empty() && !lost && snapshot::validate(&merged.document).is_ok()).then_some(merged.document))
+}
+
+fn merge_frame(name: &str, versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
+    let files: [BTreeMap<String, Node>; 3] = read(name, versions)?;
+    let root = |id: &str| name.strip_suffix(".json") == Some(&file_key(id));
+    // A frame on an added page names that page, which has a file of its own.
+    let pages: BTreeSet<String> = files.iter().flatten().filter(|(id, _)| root(id)).filter_map(|(_, node)| node.parent_id()).map(str::to_owned).collect();
+    if files.iter().flatten().any(|(id, node)| node.id() != id || pages.contains(id)) || files[1..].iter().any(|file| !file.keys().any(|id| root(id))) {
+        return Err(error("It has a layer in the wrong place."));
+    }
+    let docs = files.map(|nodes| {
+        let mut doc = blank();
+        for node in pages.iter().map(|id| stand_in(id)).chain(nodes.into_values()) {
+            doc.nodes.insert(node.id().to_owned(), node);
+        }
+        doc
+    });
+    merge_documents(docs)?.map(|doc| json(&doc.nodes.iter().filter(|(id, _)| !pages.contains(*id)).collect::<BTreeMap<_, _>>())).transpose()
+}
+
+fn merge_header(versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
+    let headers: [Header; 3] = read("document.json", versions)?;
+    let [base, ours, theirs] = &headers;
+    let kind = |header: &Header| (header.format, header.model.clone(), header.schema_version, header.id.clone(), header.metadata.declarations_ordered);
+    if ours.format != 1 || kind(ours) != kind(theirs) {
+        return Err(error("The versions are not of one design in a format this Sheet knows."));
+    }
+    let images = values([&base.assets, &ours.assets, &theirs.assets])?;
+    let layers: BTreeSet<String> = headers.iter().flat_map(|header| header.metadata.layer_states.keys().cloned()).collect();
+    let docs = headers.each_ref().map(|header| {
+        let mut doc = Document { name: header.name.clone(), metadata: header.metadata.clone(), model: ours.model.clone(), schema_version: ours.schema_version, ..blank() };
+        for id in &layers {
+            doc.nodes.insert(id.clone(), stand_in(id));
+        }
+        doc
+    });
+    let (Some(doc), Some(images)) = (merge_documents(docs)?, merge_records(Scope::Document, &images)) else { return Ok(None) };
+    let [_, ours, _] = headers;
+    json(&Header { name: doc.name, metadata: doc.metadata, assets: serde_json::from_value(images).map_err(error)?, ..ours }).map(Some)
+}
+
+/// `once` gives what no two records can both have.
+fn merge_map<T: Serialize + DeserializeOwned>(name: &str, versions: [&[u8]; 3], scope: Scope, once: for<'a> fn(&'a T) -> Vec<Vec<Option<&'a str>>>) -> Result<Option<Vec<u8>>> {
+    let records: [BTreeMap<String, T>; 3] = read(name, versions)?;
+    let Some(merged) = merge_records(scope, &values(records.each_ref())?) else { return Ok(None) };
+    let Ok(merged) = serde_json::from_value::<BTreeMap<String, T>>(merged) else { return Ok(None) };
+    let mut seen = BTreeSet::new();
+    if merged.values().flat_map(once).all(|own| seen.insert(own)) { json(&merged).map(Some) } else { Ok(None) }
+}

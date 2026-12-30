@@ -1774,6 +1774,29 @@ pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &
     Ok(merged)
 }
 
+/// Merges one part of the design on its own, as a map of records by id: base, main and branch.
+/// Returns `None` when a person has to choose.
+///
+/// There are no layers here to see what a record is tied to. So where a side tied one to something
+/// else, the other side's edits to it are not combined with that.
+pub fn merge_records(scope: Scope, [base, main, branch]: &[Value; 3]) -> Option<Value> {
+    let ties: &[&str] = match scope {
+        Scope::Component => &["templateRootIds", "program"],
+        Scope::Instance => &["rootId", "componentId", "source"],
+        _ => &[],
+    };
+    let mut records = Collection { base: obj(base), main: obj(main), branch: obj(branch), ..Default::default() };
+    records.disputed = records.base.iter().filter(|(id, was)| {
+        let sides = [records.main.get(*id), records.branch.get(*id)];
+        let tied = |side: &Option<&Value>| ties.iter().any(|key| side.is_some_and(|side| side.get(key) != was.get(key)));
+        sides[0] != sides[1] && !sides.contains(&Some(*was)) && sides.iter().any(tied)
+    }).map(|(id, _)| id.clone()).collect();
+    let none = BTreeMap::new();
+    let mut cx = Ctx { conflicts: Vec::new(), unresolved: Vec::new(), resolutions: &none };
+    records.merge(scope, &mut cx);
+    cx.conflicts.is_empty().then_some(Value::Object(records.merged))
+}
+
 struct MergePass<'a> {
     doc_value: Value,
     conflicts: Vec<Conflict>,
