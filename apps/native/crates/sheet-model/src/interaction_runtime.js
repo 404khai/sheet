@@ -347,10 +347,10 @@ function mountSheetPrototype(
     }
   }
   for (const node of items) {
+    if (get(node, "role") !== "switch" || !isControl(node) || node.matches("a[href],button,input,textarea,select,summary")) continue;
+    if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "0");
     const own = actions.get(node) || [];
-    if (get(node, "role") === "switch" && isControl(node) && !node.matches("a[href],button,input,textarea,select,summary")
-        && !own.some(entry => entry.trigger.kind === "click" || (entry.trigger.kind === "keyDown" && entry.trigger.key === " "))) {
-      if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "0");
+    if (!own.some(entry => entry.trigger.kind === "click" || (entry.trigger.kind === "keyDown" && entry.trigger.key === " "))) {
       node.addEventListener("keydown", event => {
         if (event.target === node && event instanceof KeyboardEvent && !event.repeat && event.key === " ") {
           event.preventDefault();
