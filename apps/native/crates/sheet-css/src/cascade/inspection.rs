@@ -101,7 +101,7 @@ impl Trace {
                 "text-align" => a.text_align == b.text_align,
                 "text-transform" => a.text_transform == b.text_transform,
                 "white-space" => a.white_space == b.white_space,
-                "text-decoration-line" => a.underline == b.underline && a.line_through == b.line_through,
+                "text-decoration-line" => a.underline == b.underline && a.overline == b.overline && a.line_through == b.line_through,
                 _ => false,
             };
             if !inherited { return None; }

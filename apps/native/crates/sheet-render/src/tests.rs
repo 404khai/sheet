@@ -5758,3 +5758,15 @@ fn parallel_boards_share_identity_maps_and_changes_keep_the_right_root() {
     after.metadata.layer_states.entry(doc.roots[1].clone()).or_default().hidden = true;
     assert!(changed_frames(&doc, &after, &None, &layout).is_none(), "a hidden sibling needs the full page");
 }
+
+#[test]
+fn overline_paints_a_line_above_the_letters() {
+    let tile = |css: &str| format!("<p style='margin:0;width:40px;height:40px;font:900 28px/40px Inter;color:#000;{css}'>H</p>");
+    let tiles = [tile(""), tile("text-decoration:overline")];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let dark = |tile: usize, y: u32| (0..40).filter(|&x| at(tile, x, y).0[0] < 128).count();
+    let changed: usize = (0..40).map(|y| dark(1, y).saturating_sub(dark(0, y))).sum();
+    assert!(changed >= 20, "overline draws a line above the letters: {changed} extra dark pixels");
+    let rows: Vec<_> = (0..12).map(|y| dark(1, y).saturating_sub(dark(0, y))).collect();
+    assert!(rows.iter().max().is_some_and(|&n| n >= 8), "the line spans the word: {rows:?}");
+}

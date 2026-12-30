@@ -37,7 +37,7 @@ fn font(s: &ComputedStyle) -> Font {
     Font {
         ink: argb(s.color), size: s.font_size, leading: s.line_height_px(), spacing: s.letter_spacing,
         weight: s.font_weight, italic: s.italic, align,
-        spans: Vec::new(), lines: None, underline: false, strike: false, rtl: s.direction.is_rtl(),
+        spans: Vec::new(), lines: None, underline: false, overline: false, strike: false, rtl: s.direction.is_rtl(),
         family: if family.contains("mono") { "mono" } else if family == "serif" { "serif" } else { "" },
     }
 }
@@ -73,6 +73,7 @@ impl Canvas<'_> {
         let mut f = font(&self.styled.nodes[owner].style);
         f.lines = run.line_clamp.or_else(|| (!run.wrap).then_some(1));
         f.underline = run.underline;
+        f.overline = run.overline;
         f.strike = run.line_through;
         let mut at = 0;
         for span in &run.spans {

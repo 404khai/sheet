@@ -165,8 +165,8 @@ pub fn paragraph(mut t: rune::El, run: &TextRun, w: f32, zoom: f32) -> rune::El 
 pub(crate) fn decorations(run: &TextRun, w: f32, tint: Option<Color>) -> Vec<TextDecoration> {
     use sheet_css::style::LineStyle;
     let plain = |detail: &Option<Arc<TextDetail>>| detail.as_deref().is_none_or(|d| d.line == DecorationLine::default());
-    let struck = run.line_through || run.spans.iter().any(|s| s.line_through);
-    if !struck && plain(&run.detail) && run.spans.iter().all(|s| plain(&s.detail)) {
+    let lined = run.line_through || run.overline || run.spans.iter().any(|s| s.line_through || s.overline);
+    if !lined && plain(&run.detail) && run.spans.iter().all(|s| plain(&s.detail)) {
         return Vec::new();
     }
     // Rune shifts a line from where the font puts it; CSS measures from the baseline.
@@ -201,7 +201,7 @@ pub(crate) fn decorations(run: &TextRun, w: f32, tint: Option<Color>) -> Vec<Tex
         breaks.dedup();
     }
     let mut out = Vec::new();
-    let mut add = |range: std::ops::Range<usize>, under: bool, through: bool, detail: Option<&Arc<TextDetail>>, ink: Rgba| {
+    let mut add = |range: std::ops::Range<usize>, under: bool, over: bool, through: bool, detail: Option<&Arc<TextDetail>>, ink: Rgba| {
         // Line by line, or a line would run on under the space or break that ends it.
         let mut start = range.start;
         for end in breaks.iter().copied().filter(|&at| at > range.start && at < range.end).chain([range.end]) {
@@ -215,6 +215,9 @@ pub(crate) fn decorations(run: &TextRun, w: f32, tint: Option<Color>) -> Vec<Tex
             if under {
                 out.push(draw(range.clone(), TextDecoration::underline(0..0), detail, ink));
             }
+            if over {
+                out.push(draw(range.clone(), TextDecoration::overline(0..0), detail, ink));
+            }
             if through {
                 out.push(draw(range, TextDecoration::strikethrough(0..0), detail, ink));
             }
@@ -222,11 +225,11 @@ pub(crate) fn decorations(run: &TextRun, w: f32, tint: Option<Color>) -> Vec<Tex
     };
     // A paragraph decoration crosses style changes, but stops wherever the ink is hidden.
     for range in visible_ranges(run) {
-        add(range, run.underline, run.line_through, run.detail.as_ref(), run.base.color);
+        add(range, run.underline, run.overline, run.line_through, run.detail.as_ref(), run.base.color);
     }
     for s in &run.spans {
         if span_visible(run, s) {
-            add(s.start..s.end, s.underline.is_some(), s.line_through, s.detail.as_ref().or(run.detail.as_ref()), s.underline.or(s.color).unwrap_or(run.base.color));
+            add(s.start..s.end, s.underline.is_some(), s.overline, s.line_through, s.detail.as_ref().or(run.detail.as_ref()), s.underline.or(s.color).unwrap_or(run.base.color));
         }
     }
     out
@@ -696,7 +699,7 @@ pub(crate) fn shown_run(run: &TextRun, length: f32) -> Cow<'_, TextRun> {
 /// The lines under and through `run`, in lines `length` long from `origin` on: on a screen with
 /// `scale` pixels to a point, which they are measured in and drawn on.
 pub(crate) fn rules(run: &TextRun, length: f32, origin: [f32; 2], scale: f32) -> Vec<rune::text::PaintedDeco> {
-    if !run.underline && !run.line_through && run.spans.iter().all(|s| s.underline.is_none() && !s.line_through) {
+    if !run.underline && !run.overline && !run.line_through && run.spans.iter().all(|s| s.underline.is_none() && !s.overline && !s.line_through) {
         return Vec::new();
     }
     let boxes: Vec<_> = span_boxes(run, false).into_iter().map(|(range, style)| SpanBoxRun {

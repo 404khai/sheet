@@ -22,14 +22,12 @@ fn weight(n: f32) -> String {
     format!("\"{}\"", (n / 100.).round().clamp(1., 9.) as u32 * 100)
 }
 
-fn decoration(props: &mut Vec<String>, underline: bool, strike: bool) {
-    let line = match (underline, strike) {
-        (true, true) => "underline line-through",
-        (true, false) => "underline",
-        (false, true) => "line-through",
-        _ => return,
-    };
-    props.push(format!("textDecorationLine: \"{line}\""));
+fn decoration(props: &mut Vec<String>, underline: bool, overline: bool, strike: bool) {
+    let mut lines = Vec::new();
+    if underline { lines.push("underline"); }
+    if overline { lines.push("overline"); }
+    if strike { lines.push("line-through"); }
+    if !lines.is_empty() { props.push(format!("textDecorationLine: \"{}\"", lines.join(" "))); }
 }
 
 fn typography(imports: &mut Imports, props: &mut Vec<String>, f: &Font) {
@@ -43,7 +41,7 @@ fn typography(imports: &mut Imports, props: &mut Vec<String>, f: &Font) {
         let (ios, android) = if f.family == "mono" { ("Menlo", "monospace") } else { ("Georgia", "serif") };
         props.push(format!("fontFamily: Platform.OS === \"ios\" ? \"{ios}\" : \"{android}\""));
     }
-    decoration(props, f.underline, f.strike);
+    decoration(props, f.underline, f.overline, f.strike);
 }
 
 pub(super) fn span(span: &TextSpan) -> String {
@@ -54,7 +52,7 @@ pub(super) fn span(span: &TextSpan) -> String {
     if let Some(n) = span.weight { props.push(format!("fontWeight: {}", weight(n))); }
     if let Some(n) = span.letter_spacing { props.push(format!("letterSpacing: {}", px(n))); }
     if span.italic { props.push("fontStyle: \"italic\"".into()); }
-    decoration(&mut props, span.underline.is_some(), span.line_through);
+    decoration(&mut props, span.underline.is_some(), span.overline, span.line_through);
     props.join(", ")
 }
 

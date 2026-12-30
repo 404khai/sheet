@@ -846,6 +846,7 @@ pub struct StyleProperties {
     pub text_transform: TextTransform,
     pub white_space: WhiteSpace,
     pub underline: bool,
+    pub overline: bool,
     pub line_through: bool,
     pub text_overflow_ellipsis: bool,
     pub line_clamp: Option<u32>,
@@ -931,6 +932,7 @@ impl StyleProperties {
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
             underline: false,
+            overline: false,
             line_through: false,
             text_overflow_ellipsis: false,
             line_clamp: None,
@@ -1068,6 +1070,7 @@ impl ComputedStyle {
         values.visible = self.visible;
         values.cursor_pointer = self.cursor_pointer;
         values.underline = self.underline;
+        values.overline = self.overline;
         values.line_through = self.line_through;
         s
     }
@@ -1780,6 +1783,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             }
             "text-decoration-line" => {
                 s.underline = lower.contains("underline");
+                s.overline = lower.contains("overline");
                 s.line_through = lower.contains("line-through");
             }
             "text-overflow" => s.text_overflow_ellipsis = lower == "ellipsis",

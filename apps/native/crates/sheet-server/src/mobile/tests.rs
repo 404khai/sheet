@@ -188,6 +188,13 @@ fn native_tsx_keeps_computed_paint_inline_type_and_portable_artwork() {
 }
 
 #[test]
+fn mobile_tsx_maps_overline_text_decoration() {
+    let doc = imported("<main style='width:390px;height:844px'><p style='text-decoration:overline'>Lined</p><p>Plain <span style='text-decoration:overline'>lined</span></p></main>");
+    let code = source(&doc, None, &Images::default()).unwrap().code;
+    assert_eq!(code.matches("textDecorationLine: \"overline\"").count(), 2, "{code}");
+}
+
+#[test]
 fn mcp_expo_serves_zip_and_portable_tsx_and_rejects_invalid_scopes_before_writing() {
     use serde_json::json;
     let db = sheet_db::Db::in_memory().unwrap();
