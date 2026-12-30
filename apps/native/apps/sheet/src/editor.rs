@@ -2040,6 +2040,14 @@ impl Editor {
         if !self.fitted { self.fit_or_restore(); }
     }
 
+    fn target_rect(&self, id: &str) -> Option<[f32; 4]> {
+        self.displayed_rect(id).or_else(|| {
+            if self.doc.hidden_by(id).is_some() { return None; }
+            let Node::Text(text) = self.doc.nodes.get(id)? else { return None };
+            self.displayed_rect(text.parent_id.as_deref()?)
+        })
+    }
+
     /// Jumps to a deep-linked page and/or node (frame). When `node` exists and is drawn, it
     /// determines the page so the target is always visible. Returns a status message if a target
     /// was missing or not drawn.
@@ -2055,9 +2063,15 @@ impl Editor {
             if self.doc.nodes.contains_key(node_id) && self.doc.template_owner(node_id).is_none() {
                 let target_page = sheet_render::page_of(&self.doc, node_id);
                 let previous_page = self.page.clone();
-                let previous_selected = self.selected.clone();
-                self.switch_page(target_page);
-                if self.displayed_rect(node_id).is_some() {
+                let switched = target_page != previous_page;
+                let (previous_selected, previous_additional) = if switched {
+                    let prev = (self.selected.clone(), self.additional_selection.clone());
+                    self.switch_page(target_page);
+                    prev
+                } else {
+                    (None, Vec::new())
+                };
+                if self.target_rect(node_id).is_some() {
                     self.select(Some(node_id.to_owned()));
                     if self.viewport[2] > 0.0 && self.viewport[3] > 0.0 {
                         self.pending_zoom_selection = false;
@@ -2069,8 +2083,14 @@ impl Editor {
                     return None;
                 }
                 // Undrawable (e.g. display: none): restore previous state unless an explicit valid page is given.
-                self.switch_page(previous_page);
-                self.select(previous_selected);
+                if switched {
+                    self.switch_page(previous_page);
+                    self.select(previous_selected);
+                    if !previous_additional.is_empty() {
+                        self.additional_selection = previous_additional;
+                        self.refresh_common_styles();
+                    }
+                }
                 warning = Some("That layer is not drawn on the canvas.".to_owned());
             } else if self.doc.nodes.contains_key(node_id) {
                 warning = Some("That layer is not drawn on the canvas.".to_owned());
@@ -3672,7 +3692,8 @@ impl Editor {
     /// Centres the selection without exceeding its frame's zoom limit.
     pub fn zoom_to_selection(&mut self) {
         self.pending_zoom_selection = false;
-        let Some(rect) = self.selection_area() else { return };
+        let Some([x, y, w, h]) = self.selection_area() else { return };
+        let rect = [x, y, if w > 0.0 { w } else { 1.0 }, if h > 0.0 { h } else { 1.0 }];
         let limit = self.zoom_limit_at([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5]).min(4.);
         let Some((pan, zoom)) = camera_fitting_rect(self.viewport, rect, limit, [96.0, 152.0]) else { return };
         self.agent_motion.pause_follow();

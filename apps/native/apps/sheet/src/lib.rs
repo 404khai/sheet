@@ -504,15 +504,22 @@ impl App {
                         self.onboarding = None;
                         self.settings = None;
                         inspector::close_paint_picker(self, false);
+                        let has_target = link.page.is_some() || link.node.is_some();
+                        if has_target {
+                            if let Screen::Editor(e) = &mut self.screen && e.design.id == link.design_id {
+                                e.set_notice(None);
+                            } else if let Some(e) = self.background.iter_mut().find(|e| e.design.id == link.design_id) {
+                                e.set_notice(None);
+                            }
+                        }
                         self.open(&link.design_id);
-                        if (link.page.is_some() || link.node.is_some())
+                        if has_target
                             && let Screen::Editor(e) = &mut self.screen
                             && e.design.id == link.design_id
+                            && let Some(warning) = e.focus_target(link.page, link.node.as_deref())
                         {
-                            match e.focus_target(link.page, link.node.as_deref()) {
-                                Some(warning) => e.status = Some(warning),
-                                None => e.set_notice(None),
-                            }
+                            e.status = Some(warning);
+                            e.status_seen = None;
                         }
                         tabs::reveal_active(self, tx);
                         return;

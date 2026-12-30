@@ -1905,18 +1905,204 @@ fn design_links_jump_to_pages_and_nodes_and_warn_when_missing() {
         app.open_design_link(&format!("{prefix}{}?page=missing_page", design.id), tx);
         assert!(app.editor().expect("open").status.as_deref().is_some_and(|s| s.contains("page")));
 
-        // Deferred zoom: when viewport is zero, focus_target keeps zoom pending until fit_or_restore runs.
+        // Deferred zoom on a page with a deliberately different saved camera:
+        // fit_or_restore must apply the target camera, not restore the saved one.
         let ed = app.editor_mut().expect("open");
+        ed.switch_page(Some(page_two_id.clone()));
+        ed.set_camera([123.0, -45.0], 2.5);
+        ed.fitted = true;
+        ed.switch_page(None);
         ed.viewport = [0.0, 0.0, 0.0, 0.0];
-        ed.zoom = 1.0;
-        ed.pan = [0.0, 0.0];
         assert!(ed.focus_target(None, Some(&frame_id)).is_none());
         assert_eq!(ed.selected.as_deref(), Some(frame_id.as_str()));
         assert!(!ed.fitted);
-        ed.viewport = [0.0, 0.0, 960.0, 620.0];
+        let viewport = [0.0, 0.0, 960.0, 620.0];
+        ed.viewport = viewport;
+        let rect = ed.displayed_rect(&frame_id).expect("frame rect");
+        let limit = ed.zoom_limit_at([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5]).min(4.);
+        let (expected_pan, expected_zoom) =
+            crate::editor::camera_fitting_rect(viewport, rect, limit, [96.0, 152.0]).expect("target camera");
+        assert_ne!(expected_zoom, 2.5);
         ed.fit_or_restore();
         assert!(ed.fitted);
-        assert_ne!(ed.zoom, 1.0, "expected fit_or_restore to zoom to the pending selection");
+        assert!((ed.zoom - expected_zoom).abs() < 1e-4, "zoom {} != {}", ed.zoom, expected_zoom);
+        assert!((ed.pan[0] - expected_pan[0]).abs() < 1e-3, "pan.x {} != {}", ed.pan[0], expected_pan[0]);
+        assert!((ed.pan[1] - expected_pan[1]).abs() < 1e-3, "pan.y {} != {}", ed.pan[1], expected_pan[1]);
+    });
+}
+
+#[test]
+fn design_links_handle_text_zero_size_multiselection_and_deferred_unsaved_page() {
+    let app = App::init_at(":memory:".into(), true);
+    let db = app.db.as_ref().expect("db");
+    let design = db.create("Deep Link Edge Cases").expect("design");
+    let (summary, _doc) = db.current_design(&design.id).expect("load");
+
+    // Page 1: two sibling frames (for multi-selection rollback) + a hidden layer on Page 1.
+    let sib_a = sheet_model::frames::frame_node(sheet_model::frames::FrameSpec {
+        parent: None, order: 0.0, name: "SibA", width: 200.0, height: 150.0, left: 0.0, top: 0.0,
+    });
+    let sib_a_id = sib_a.id().to_owned();
+    let sib_b = sheet_model::frames::frame_node(sheet_model::frames::FrameSpec {
+        parent: None, order: 1.0, name: "SibB", width: 200.0, height: 150.0, left: 260.0, top: 0.0,
+    });
+    let sib_b_id = sib_b.id().to_owned();
+    let hidden_p1 = sheet_model::Node::Element(sheet_model::ElementNode {
+        id: "hidden_p1".into(),
+        parent_id: None,
+        order: 2.0,
+        namespace: sheet_model::Namespace::Html,
+        tag: "div".into(),
+        attributes: Default::default(),
+        styles: std::iter::once(("display".into(), "none".to_owned())).collect(),
+    });
+
+    // Page 2 (never visited before): two far-apart frames (so page-fit != target-fit),
+    // a visible text child, a hidden text child, a zero-height frame, and a display:none layer.
+    let page_two = sheet_model::frames::page_node(sheet_model::frames::PageSpec {
+        name: "Unsaved", order: 1.0, width: 1440.0, height: 900.0, background: None, open: true,
+    });
+    let page_two_id = page_two.id().to_owned();
+    let target_frame = sheet_model::frames::frame_node(sheet_model::frames::FrameSpec {
+        parent: Some(page_two_id.clone()), order: 0.0, name: "Target", width: 300.0, height: 200.0, left: 0.0, top: 0.0,
+    });
+    let target_frame_id = target_frame.id().to_owned();
+    let far_frame = sheet_model::frames::frame_node(sheet_model::frames::FrameSpec {
+        parent: Some(page_two_id.clone()), order: 1.0, name: "Far", width: 300.0, height: 200.0, left: 4000.0, top: 2000.0,
+    });
+    let visible_text = sheet_model::Node::Text(sheet_model::TextNode {
+        id: "title_text".into(),
+        parent_id: Some(target_frame_id.clone()),
+        order: 0.0,
+        text: "Hello".into(),
+    });
+    let hidden_text = sheet_model::Node::Text(sheet_model::TextNode {
+        id: "hidden_text".into(),
+        parent_id: Some(target_frame_id.clone()),
+        order: 1.0,
+        text: "Secret".into(),
+    });
+    let zero_height = sheet_model::frames::frame_node(sheet_model::frames::FrameSpec {
+        parent: Some(page_two_id.clone()), order: 2.0, name: "ZeroH", width: 240.0, height: 0.0, left: 600.0, top: 100.0,
+    });
+    let zero_height_id = zero_height.id().to_owned();
+    let hidden_p2 = sheet_model::Node::Element(sheet_model::ElementNode {
+        id: "hidden_p2".into(),
+        parent_id: Some(page_two_id.clone()),
+        order: 3.0,
+        namespace: sheet_model::Namespace::Html,
+        tag: "div".into(),
+        attributes: Default::default(),
+        styles: std::iter::once(("display".into(), "none".to_owned())).collect(),
+    });
+
+    let tx_doc = sheet_model::Transaction::new("test", vec![
+        sheet_model::Operation::NodeInsert { node: sib_a },
+        sheet_model::Operation::NodeInsert { node: sib_b },
+        sheet_model::Operation::NodeInsert { node: hidden_p1 },
+        sheet_model::Operation::NodeInsert { node: page_two },
+        sheet_model::Operation::NodeInsert { node: target_frame },
+        sheet_model::Operation::NodeInsert { node: far_frame },
+        sheet_model::Operation::NodeInsert { node: visible_text },
+        sheet_model::Operation::NodeInsert { node: hidden_text },
+        sheet_model::Operation::LayerSetState {
+            id: "hidden_text".into(),
+            state: sheet_model::LayerState { hidden: true, locked: false },
+        },
+        sheet_model::Operation::NodeInsert { node: zero_height },
+        sheet_model::Operation::NodeInsert { node: hidden_p2 },
+    ]);
+    db.apply(&design.id, summary.revision, &tx_doc, "test").expect("apply");
+
+    let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+    rt.frame(0.);
+    rt.update(|app, tx| {
+        let prefix = sheet_server::DESIGN_URL_PREFIX;
+        app.open(&design.id);
+
+        // 1. Multi-selection rollback: rejecting an undrawn target (same page & cross page) keeps all selected siblings.
+        let ed = app.editor_mut().expect("open");
+        ed.select_page_layers();
+        let expected_additional = vec![sib_b_id.clone(), "hidden_p1".to_owned()];
+        assert_eq!(ed.selected.as_deref(), Some(sib_a_id.as_str()));
+        assert_eq!(ed.additional_selection, expected_additional);
+        assert!(!ed.common_styles.is_empty());
+
+        let warn_same = ed.focus_target(None, Some("hidden_p1"));
+        assert!(warn_same.as_deref().is_some_and(|s| s.contains("not drawn")));
+        assert_eq!(ed.selected.as_deref(), Some(sib_a_id.as_str()));
+        assert_eq!(ed.additional_selection, expected_additional);
+        assert!(!ed.common_styles.is_empty());
+
+        let warn_cross = ed.focus_target(None, Some("hidden_p2"));
+        assert!(warn_cross.as_deref().is_some_and(|s| s.contains("not drawn")));
+        assert_eq!(ed.page, None);
+        assert_eq!(ed.selected.as_deref(), Some(sib_a_id.as_str()));
+        assert_eq!(ed.additional_selection, expected_additional);
+        assert!(!ed.common_styles.is_empty());
+
+        // 2. Deferred zoom on an unsaved page distinguishes target fit from page fit.
+        ed.viewport = [0.0, 0.0, 0.0, 0.0];
+        assert!(ed.focus_target(None, Some(&target_frame_id)).is_none());
+        assert_eq!(ed.page.as_deref(), Some(page_two_id.as_str()));
+        assert_eq!(ed.selected.as_deref(), Some(target_frame_id.as_str()));
+        assert!(!ed.fitted);
+        let viewport = [0.0, 0.0, 960.0, 620.0];
+        ed.viewport = viewport;
+        let rect = ed.displayed_rect(&target_frame_id).expect("target rect");
+        let limit = ed.zoom_limit_at([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5]).min(4.);
+        let (expected_pan, expected_zoom) =
+            crate::editor::camera_fitting_rect(viewport, rect, limit, [96.0, 152.0]).expect("target camera");
+        ed.fit_or_restore();
+        assert!(ed.fitted);
+        assert!((ed.zoom - expected_zoom).abs() < 1e-4, "zoom {} != {}", ed.zoom, expected_zoom);
+        assert!((ed.pan[0] - expected_pan[0]).abs() < 1e-3, "pan.x {} != {}", ed.pan[0], expected_pan[0]);
+        assert!((ed.pan[1] - expected_pan[1]).abs() < 1e-3, "pan.y {} != {}", ed.pan[1], expected_pan[1]);
+
+        // 3. Visible text node focuses via its parent's rectangle; hidden text node warns "not drawn".
+        ed.switch_page(None);
+        assert!(ed.focus_target(None, Some("title_text")).is_none());
+        assert_eq!(ed.page.as_deref(), Some(page_two_id.as_str()));
+        assert_eq!(ed.selected.as_deref(), Some("title_text"));
+        assert!((ed.zoom - expected_zoom).abs() < 1e-4);
+
+        let warn_text = ed.focus_target(None, Some("hidden_text"));
+        assert!(warn_text.as_deref().is_some_and(|s| s.contains("not drawn")));
+        assert_eq!(ed.selected.as_deref(), Some("title_text"));
+
+        // 4. Zero-height target zooms in both immediate and deferred paths.
+        ed.set_camera([0.0, 0.0], 0.25);
+        assert!(ed.focus_target(None, Some(&zero_height_id)).is_none());
+        assert_eq!(ed.selected.as_deref(), Some(zero_height_id.as_str()));
+        let zrect = ed.displayed_rect(&zero_height_id).expect("zero-height rect");
+        let norm = [zrect[0], zrect[1], zrect[2].max(1.0), zrect[3].max(1.0)];
+        let zlimit = ed.zoom_limit_at([norm[0] + norm[2] * 0.5, norm[1] + norm[3] * 0.5]).min(4.);
+        let (zpan, zzoom) =
+            crate::editor::camera_fitting_rect(viewport, norm, zlimit, [96.0, 152.0]).expect("zero-height camera");
+        assert!((ed.zoom - zzoom).abs() < 1e-4, "immediate zero-height zoom {} != {}", ed.zoom, zzoom);
+        assert!((ed.pan[0] - zpan[0]).abs() < 1e-3);
+        assert!((ed.pan[1] - zpan[1]).abs() < 1e-3);
+
+        ed.viewport = [0.0, 0.0, 0.0, 0.0];
+        ed.set_camera([0.0, 0.0], 0.25);
+        assert!(ed.focus_target(None, Some(&zero_height_id)).is_none());
+        ed.viewport = viewport;
+        ed.fit_or_restore();
+        assert!(ed.fitted);
+        assert!((ed.zoom - zzoom).abs() < 1e-4, "deferred zero-height zoom {} != {}", ed.zoom, zzoom);
+        assert!((ed.pan[0] - zpan[0]).abs() < 1e-3);
+        assert!((ed.pan[1] - zpan[1]).abs() < 1e-3);
+
+        // 5. Stale notice on a background tab is cleared by a subsequent successful link to that tab.
+        let other = app.db.as_ref().expect("db").create("Other").expect("other");
+        app.open_design_link(&format!("{prefix}{}?node=missing_layer", design.id), tx);
+        assert!(app.editor().expect("open").status.is_some());
+        app.open(&other.id);
+        assert_eq!(app.editor().expect("other").design.id, other.id);
+        app.open_design_link(&format!("{prefix}{}?node={target_frame_id}", design.id), tx);
+        let ed = app.editor().expect("reopened");
+        assert_eq!(ed.design.id, design.id);
+        assert!(ed.status.is_none(), "expected stale background warning cleared, got {:?}", ed.status);
     });
 }
 
