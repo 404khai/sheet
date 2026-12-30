@@ -1854,6 +1854,13 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
     match name {
         "appearance" | "-webkit-appearance" => s.appearance_none = p.appearance_none,
         material::PROPERTY => s.effects_mut().material = p.material(),
+        crate::effects::PROPERTY => {
+            if let Some(from) = p.effects.as_deref() && !from.layers.is_empty() {
+                s.effects_mut().layers.clone_from(&from.layers);
+            } else if s.effects.is_some() {
+                s.effects_mut().layers.clear();
+            }
+        }
         "backdrop-filter" | "-webkit-backdrop-filter" => {
             if let Some(from) = p.effects.as_deref() {
                 s.effects_mut().backdrop_filter.clone_from(&from.backdrop_filter);

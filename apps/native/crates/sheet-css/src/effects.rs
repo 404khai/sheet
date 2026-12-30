@@ -68,12 +68,14 @@ impl Layer {
 
     fn parse(value: &str) -> Option<Self> {
         let (name, body) = function(value)?;
-        let kind = Kind::ALL.into_iter().find(|k| k.name() == name)?;
+        let kind = Kind::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(&name))?;
         let mut layer = Self::new(kind);
         let mut args = split_ws(body).into_iter().peekable();
-        layer.hidden = args.next_if_eq(&"hidden").is_some();
+        layer.hidden = args.next_if(|w| w.eq_ignore_ascii_case("hidden")).is_some();
         let number = |word: &str, unit: &str, lo: f32, hi: f32| {
-            word.strip_suffix(unit)?.parse::<f32>().ok().filter(|v| v.is_finite() && (lo..=hi).contains(v))
+            let n = word.len().checked_sub(unit.len())?;
+            let (head, tail) = word.split_at_checked(n)?;
+            tail.eq_ignore_ascii_case(unit).then(|| head.parse::<f32>().ok().filter(|v| v.is_finite() && (lo..=hi).contains(v)))?
         };
         let color = |word| match parse_color(word)? { ColorValue::Rgba(c) => Some(c), _ => None };
         match kind {

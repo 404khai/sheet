@@ -26,6 +26,7 @@ fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f {
 }"#;
 
 const LIMIT: usize = 8;
+const MAX_CALLS: usize = 256;
 const ABI: &str = "
 var<private> base: vec4f;
 var<private> u_params: array<vec4f, 8>;
@@ -134,8 +135,19 @@ impl Custom {
         for (_, c) in module.constants.iter_mut() {
             if let Some(name) = &mut c.name { name.insert_str(0, "sheet_user_"); }
         }
+        let named_types: Vec<_> = module.types.iter().filter_map(|(h, ty)| ty.name.as_ref().map(|_| (h, ty.clone()))).collect();
+        for (h, mut ty) in named_types {
+            if let Some(name) = &mut ty.name { name.insert_str(0, "sheet_user_"); }
+            module.types.replace(h, ty);
+        }
         let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module).map_err(|e| e.emit_to_string(&full))?;
+        if let Some((entry, _)) = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some("sheet_finish")) {
+            let mut memo = std::collections::HashMap::new();
+            if expanded_calls(&module, entry, &mut memo) > MAX_CALLS {
+                return Err("Too many helper function calls".into());
+            }
+        }
         let library = naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty()).map_err(|e| e.to_string())?;
         // Naga lowers for/while to loop. Budget all loops together per fragment,
         // including nested loops and loops in helpers, even in imported designs.
@@ -154,6 +166,47 @@ impl Custom {
             _ => [params.number(&p.key) as f32, 0., 0., 0.],
         }).collect()
     }
+}
+
+fn block_calls(block: &naga::Block, out: &mut Vec<naga::Handle<naga::Function>>) {
+    for stmt in block {
+        match stmt {
+            naga::Statement::Call { function, .. } => out.push(*function),
+            naga::Statement::Block(inner) => block_calls(inner, out),
+            naga::Statement::If { accept, reject, .. } => {
+                block_calls(accept, out);
+                block_calls(reject, out);
+            }
+            naga::Statement::Switch { cases, .. } => {
+                for case in cases {
+                    block_calls(&case.body, out);
+                }
+            }
+            naga::Statement::Loop { body, continuing, .. } => {
+                block_calls(body, out);
+                block_calls(continuing, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn expanded_calls(
+    module: &naga::Module,
+    handle: naga::Handle<naga::Function>,
+    memo: &mut std::collections::HashMap<naga::Handle<naga::Function>, usize>,
+) -> usize {
+    if let Some(&count) = memo.get(&handle) {
+        return count;
+    }
+    let mut direct = Vec::new();
+    block_calls(&module.functions[handle].body, &mut direct);
+    let mut total = 0usize;
+    for callee in direct {
+        total = total.saturating_add(1).saturating_add(expanded_calls(module, callee, memo));
+    }
+    memo.insert(handle, total);
+    total
 }
 
 impl Shader {

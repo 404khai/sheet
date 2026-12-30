@@ -1,5 +1,6 @@
 //! One draft shared by the fill picker and the code editor. Parameter changes
 //! update the player directly. Only Apply writes to the selected element.
+use std::sync::atomic::{AtomicU64, Ordering};
 use super::*;
 use rune::{ScrollSpec, TextEdit};
 use serde_json::{Value, json};
@@ -7,8 +8,11 @@ use sheet_db::Db;
 use sheet_model::Transaction;
 use sheet_shaders::{Shader, ParamValue, Param, Params, HIDDEN_ATTRIBUTE, NAME_ATTRIBUTE, PARAMS_ATTRIBUTE, custom::{self, Custom}};
 
+static NEXT_DRAFT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
 pub(crate) struct Draft {
     pub id: String,
+    token: u64,
     pub shader: &'static Shader,
     pub params: Params,
     pub code_open: bool,
@@ -35,7 +39,8 @@ impl Draft {
         let program = Custom::parse(&code.text);
         let error = program.as_ref().err().cloned();
         let params = shader.with_custom(&raw, program.ok());
-        let mut d = Self { id, original, shader, params, code_open, code, error, fields: BTreeMap::new() };
+        let token = NEXT_DRAFT_TOKEN.fetch_add(1, Ordering::Relaxed);
+        let mut d = Self { id, token, original, shader, params, code_open, code, error, fields: BTreeMap::new() };
         d.sync_fields();
         Some(d)
     }
@@ -72,11 +77,14 @@ impl Draft {
     }
 
     fn compile(&mut self) -> bool {
-        if self.params.custom.as_ref().is_some_and(|p| &*p.source == self.code.text.as_str()) {
+        if let Some(program) = &self.params.custom
+            && &*program.source == self.code.text.as_str()
+            && self.shader.validate_custom(program).is_ok()
+        {
             self.error = None;
             return true;
         }
-        match Custom::parse(&self.code.text) {
+        match Custom::parse(&self.code.text).and_then(|p| self.shader.validate_custom(&p).map(|()| p)) {
             Ok(program) => {
                 self.params = self.shader.with_custom(&self.params.to_json(), Some(program));
                 self.sync_fields();
@@ -134,7 +142,7 @@ fn save(ed: &mut Editor, db: &Db) {
         return;
     }
     let params = d.preview();
-    let values = [Some(d.shader.name.clone()), Some(params.to_json_string()), params.custom.map(|p| p.source.to_string()), None];
+    let values = [Some(d.shader.name.clone()), Some(params.to_json_string()), params.custom.map(|p| p.source.to_string()), d.original[3].clone()];
     let mut changes = BTreeMap::new();
     for ((key, old), new) in KEYS.into_iter().zip(&d.original).zip(values) {
         if old != &new { changes.insert(key.to_owned(), new); }
@@ -206,11 +214,11 @@ pub(super) fn fill(t: &Theme, ed: &Editor) -> Option<El> {
         e.transact(db, Transaction::new("Remove shader", e.attribute_operations(id, change)));
     }));
     let selected = ed.inspection.declared.get("mix-blend-mode").cloned().unwrap_or_else(|| "normal".into());
-    let modes = dropdown(t, "shader/blend", title(&selected), tr!("Blend"), move |s| {
+    let modes = dropdown(t, "shader/blend", blend_label(&selected), tr!("Blend"), move |s| {
         let mut menu = Menu::new("shader/blend", |s, id, _| s.with_editor(|e, db| e.set_style(db, "mix-blend-mode", Some(id.into()))));
         for mode in ["normal", "multiply", "screen", "overlay", "darken", "lighten", "plus-lighter", "color-dodge", "color-burn",
             "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"] {
-            menu = menu.item(Item::new(mode, title(&mode.replace('-', " "))).checked(selected == mode));
+            menu = menu.item(Item::new(mode, blend_label(mode)).checked(selected == mode));
         }
         s.open_menu(menu);
     });
@@ -232,6 +240,29 @@ pub(super) fn colour(e: &mut Editor, key: &str, index: Option<usize>, value: Str
         } else { json!(value) };
         d.change(key, value);
     });
+}
+
+fn blend_label(mode: &str) -> String {
+    match mode {
+        "normal" => tr!("Normal").into(),
+        "multiply" => tr!("Multiply").into(),
+        "screen" => tr!("Screen").into(),
+        "overlay" => tr!("Overlay").into(),
+        "darken" => tr!("Darken").into(),
+        "lighten" => tr!("Lighten").into(),
+        "plus-lighter" => tr!("Plus lighter").into(),
+        "color-dodge" => tr!("Color dodge").into(),
+        "color-burn" => tr!("Color burn").into(),
+        "hard-light" => tr!("Hard light").into(),
+        "soft-light" => tr!("Soft light").into(),
+        "difference" => tr!("Difference").into(),
+        "exclusion" => tr!("Exclusion").into(),
+        "hue" => tr!("Hue").into(),
+        "saturation" => tr!("Saturation").into(),
+        "color" => tr!("Color").into(),
+        "luminosity" => tr!("Luminosity").into(),
+        other => title(other),
+    }
 }
 
 fn title(key: &str) -> String {
@@ -290,10 +321,13 @@ fn image(t: &Theme, ed: &Editor, d: &Draft, key: &str, src: &str) -> El {
         let mut menu = Menu::new("shader/image", |s, id, tx| {
             if id == "upload" {
                 let options = rune::FileDialogOptions { title: tr!("Choose image").into(), ..Default::default() }.filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]);
-                let target = s.editor().and_then(|e| Some((e.design.id.clone(), e.shader_draft.as_ref()?.id.clone())));
+                let target = s.editor().and_then(|e| {
+                    let d = e.shader_draft.as_ref()?;
+                    Some((e.design.id.clone(), d.id.clone(), d.token))
+                });
                 crate::files::pick(tx, options, move |s: &mut App, result, _| s.with_editor(|e, db| {
                     let Some(d) = &e.shader_draft else { return };
-                    if !target.as_ref().is_some_and(|(design, id)| design == &e.design.id && id == &d.id) { return; }
+                    if !target.as_ref().is_some_and(|(design, id, token)| design == &e.design.id && id == &d.id && *token == d.token) { return; }
                     match result {
                         Ok(Some(files)) => if let Some(file) = files.first() {
                             if let Some(src) = e.upload_shader_image(db, file) { update(e, |d| d.change("image", json!(src))); }
@@ -671,6 +705,35 @@ mod tests {
             e.undo(db);
             assert_eq!(effects::layers(e)[0].x, 0.);
             assert_eq!(e.style("filter"), Some("brightness(.8)"));
+        });
+    }
+
+    #[test]
+    fn applying_unchanged_hidden_shader_keeps_it_hidden() {
+        let mut app = design();
+        app.with_editor(|e, db| {
+            let id = e.selected.clone().expect("selected");
+            let ops = e.attribute_operations(id.clone(), BTreeMap::from([(HIDDEN_ATTRIBUTE.into(), Some("true".into()))]));
+            e.transact(db, Transaction::new("Hide shader", ops));
+            assert!(e.doc.element(&id).expect("el").attributes.contains_key(HIDDEN_ATTRIBUTE));
+            start(e, false);
+            save(e, db);
+            assert!(e.doc.element(&id).expect("el").attributes.contains_key(HIDDEN_ATTRIBUTE));
+        });
+    }
+
+    #[test]
+    fn removing_final_stylesheet_effect_writes_none() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|e, db| {
+            assert!(e.paste_html(db, "<style>.fx { -sheet-effects: blur(8px); }</style><div class='fx' style='width:80px;height:80px'></div>"));
+            let id = e.doc.roots.iter().find(|r| e.doc.element(r).is_some_and(|el| el.tag == "div")).expect("div").clone();
+            e.select(Some(id));
+            assert_eq!(effects::layers(e).len(), 1);
+            effects::edit(e, db, 0, true);
+            assert_eq!(e.style(sheet_css::effects::PROPERTY), Some("none"));
+            assert!(effects::layers(e).is_empty());
         });
     }
 }

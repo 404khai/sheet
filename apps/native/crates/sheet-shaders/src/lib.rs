@@ -194,9 +194,18 @@ impl Params {
         })
     }
 
+    /// Clock rate: the preset's `speed`, or `1.0` for custom programs on presets without one.
+    pub fn speed(&self) -> f32 {
+        match self.get("speed") {
+            Some(ParamValue::Number(n)) => *n as f32,
+            _ if self.custom.is_some() => 1.0,
+            _ => 0.0,
+        }
+    }
+
     /// Where the animation stands `elapsed` seconds in.
     pub fn time(&self, elapsed: f32) -> f32 {
-        elapsed * self.number("speed") as f32 + self.number("frame") as f32 / 1000.0
+        elapsed * self.speed() + self.number("frame") as f32 / 1000.0
     }
 
     /// As the TS editor writes it into `data-shader-params`: keys in spec order.
@@ -258,7 +267,15 @@ impl Shader {
 
     /// Whether it moves with `params`. Some shaders take a speed and draw one picture all the same.
     pub fn animates(&self, params: &Params) -> bool {
-        params.number("speed") != 0.0 && (params.custom.is_some() || self.fragment.contains("u_time"))
+        params.speed() != 0.0 && (params.custom.is_some() || self.fragment.contains("u_time"))
+    }
+
+    pub fn validate_custom(&self, program: &custom::Custom) -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::gpu::fragment(self, Some(program)).map(|_| ())?;
+        #[cfg(target_arch = "wasm32")]
+        let _ = program;
+        Ok(())
     }
 
     pub fn defaults(&self) -> Params {

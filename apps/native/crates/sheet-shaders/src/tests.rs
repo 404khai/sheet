@@ -494,3 +494,49 @@ fn shade(uv:vec2f, t:f32, res:vec2f) -> vec4f {
         assert!(custom::Custom::parse(&format!("{prefix}\n{source}")).is_err());
     }
 }
+
+#[test]
+fn custom_wgsl_limits_helper_expansion_and_isolates_user_types() {
+    let mut chain = String::from("fn h0(x: f32) -> f32 { return sin(x); }
+");
+    for k in 1..=10 {
+        chain.push_str(&format!("fn h{k}(x: f32) -> f32 {{ return h{}(h{}(x)); }}
+", k - 1, k - 1));
+    }
+    chain.push_str("fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { return vec4f(h10(uv.x + t), 0., 0., 1.); }");
+    assert!(custom::Custom::parse(&chain).is_err());
+
+    let small = "
+fn leaf(x: f32) -> f32 { return sin(x); }
+fn mid(x: f32) -> f32 { return leaf(x) + leaf(x * 2.0); }
+struct SheetUniforms { c: vec4f }
+fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f {
+    var v = mid(uv.x + t);
+    return SheetUniforms(vec4f(v, base.g, base.b, base.a)).c;
+}";
+    let program = custom::Custom::parse(small).expect("small helper graph with user struct");
+    let shader = get("water").expect("water");
+    gpu::fragment(shader, Some(&program)).expect("linked user struct");
+}
+
+#[test]
+fn custom_wgsl_clock_fallback_on_presets_without_speed() {
+    let program = custom::Custom::parse(
+        "fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { return vec4f(0.5 + 0.5 * sin(t), 0., 0., 1.); }",
+    ).expect("program");
+    for name in ["waves", "dot-grid"] {
+        let shader = get(name).expect(name);
+        let plain = shader.defaults();
+        assert!(!shader.animates(&plain));
+        assert_eq!(plain.time(2.0), 0.0);
+        let params = shader.with_custom(&json!({}), Some(program.clone()));
+        assert!(shader.animates(&params));
+        assert_eq!(params.time(2.0), 2.0);
+        let spec = rune::ShaderSpec::new(element::wgsl(shader).expect("wgsl"));
+        assert!(element::element(shader, &params, &spec, None, true).uses_clock());
+    }
+    let water = get("water").expect("water");
+    let stopped = water.with_custom(&json!({"speed": 0}), Some(program));
+    assert!(!water.animates(&stopped));
+    assert_eq!(stopped.time(2.0), 0.0);
+}

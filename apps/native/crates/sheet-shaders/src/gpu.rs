@@ -517,6 +517,10 @@ void main() {
         crate::element::body(&mut fs, "sheet_adjust",
             "(c: vec4f, uv: vec2f, t: f32, res: vec2f, args: array<vec4f, 8>) -> vec4f { return sheet_finish(c, vec2f(uv.x, 1.0 - uv.y), t, res, args); }\n")?;
         fs.push_str(&program.library);
+        let linked = naga::front::wgsl::parse_str(&fs).map_err(|e| e.emit_to_string(&fs))?;
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&linked)
+            .map_err(|e| e.emit_to_string(&fs))?;
     }
     Ok((r, fs))
 }

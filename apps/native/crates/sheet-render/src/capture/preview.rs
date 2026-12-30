@@ -370,11 +370,13 @@ fn in_frame(scene: &Scene, styled: usize, rect: [f32; 4]) -> bool {
 /// Whether a shader that shows in the frame has no still to draw.
 pub(super) fn shader_missing(scene: &Scene) -> bool {
     scene.layout.boxes.iter().filter(|b| !b.anonymous).any(|b| {
-        scene.styled.nodes[b.styled].node_id().is_some_and(|id| {
-            sheet_shaders::info(scene.doc.nodes.get(id)).is_some()
-                && !scene.shaders.nodes.contains_key(id)
-                && in_frame(scene, b.styled, b.rect)
-        })
+        let node = &scene.styled.nodes[b.styled];
+        !node.attributes.contains_key(sheet_shaders::HIDDEN_ATTRIBUTE)
+            && node.node_id().is_some_and(|id| {
+                sheet_shaders::info(scene.doc.nodes.get(id)).is_some()
+                    && !scene.shaders.nodes.contains_key(id)
+                    && in_frame(scene, b.styled, b.rect)
+            })
     })
 }
 
@@ -400,6 +402,13 @@ mod tests {
             ("blur", styled_frame(doc(), "filter", "blur(8px)"), true),
             ("shader", shader_doc("f"), true),
             ("transparent shader", styled_frame(shader_doc("f"), "opacity", "0"), false),
+            ("hidden shader", {
+                let mut d = shader_doc("f");
+                if let Some(sheet_model::Node::Element(el)) = d.nodes.get_mut("f") {
+                    el.attributes.insert(sheet_shaders::HIDDEN_ATTRIBUTE.into(), "true".into());
+                }
+                d
+            }, false),
         ] {
             let (atlas, _) = page_atlas_with(None, Arc::new(sample), &[None], &crate::Images::default()).expect(name);
             assert_eq!(atlas.approximate, approximate, "{name}");

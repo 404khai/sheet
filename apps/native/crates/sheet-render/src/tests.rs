@@ -5776,3 +5776,23 @@ fn layer_noise_and_colour_overlay_preserve_the_silhouette() {
     assert!(values.len() > 10);
     assert_eq!(noise.get_pixel(0,0)[3], 0);
 }
+
+#[test]
+fn svg_effect_chain_matches_canvas_ordering() {
+    let export = |style: &str| {
+        let doc = Document::empty("d", "Effects", 0.);
+        let html = format!("<div style='width:80px;height:80px;background:#0000ff;{style}'></div>");
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+        let page = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+        crate::vector::svg(Arc::new(page), &opts(Some(&plan.roots[0]), 1.)).expect("svg").svg
+    };
+    let overlay_shadow = export("filter:drop-shadow(40px 0 0 #000);-sheet-effects:color-overlay(#ff0000)");
+    let matrix_at = overlay_shadow.find("<feColorMatrix").expect("overlay matrix");
+    let offset_at = overlay_shadow.find("<feOffset").expect("drop-shadow offset");
+    assert!(matrix_at < offset_at, "overlay must precede drop-shadow in SVG: {overlay_shadow}");
+
+    let blur_noise = export("-sheet-effects:blur(12px) noise(100% 1px)");
+    let noise_at = blur_noise.find("<feTurbulence").expect("noise");
+    let blur_at = blur_noise.find("<feGaussianBlur").expect("blur");
+    assert!(noise_at < blur_at, "noise must precede blur in SVG: {blur_noise}");
+}

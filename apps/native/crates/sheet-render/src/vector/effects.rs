@@ -77,33 +77,43 @@ impl Writer<'_> {
     fn filter_chain(&mut self, s: &ComputedStyle, filters: &[FilterOp], area: Option<Bounds>) -> Option<String> {
         let mut area = area?;
         let mut chain = Chain::new();
-        for op in filters {
-            match *op {
-                FilterOp::Blur(blur) => {
-                    let sigma = filter_blur_sigma(blur);
-                    if sigma > 0.0 {
-                        chain.last = chain.add(Element::new("feGaussianBlur").with("in", chain.last.clone()).with("stdDeviation", sigma));
-                        area = area.spread(f64::from(reach(sigma)), [0.0; 2], Affine::IDENTITY);
+        let mut split = filters.len();
+        if split > 0 && matches!(filters[split - 1], FilterOp::DropShadow(_)) {
+            split -= 1;
+        }
+        while split > 0 && matches!(filters[split - 1], FilterOp::Blur(_)) {
+            split -= 1;
+        }
+        let apply_filter = |chain: &mut Chain, area: &mut Bounds, ops: &[FilterOp]| {
+            for op in ops {
+                match *op {
+                    FilterOp::Blur(blur) => {
+                        let sigma = filter_blur_sigma(blur);
+                        if sigma > 0.0 {
+                            chain.last = chain.add(Element::new("feGaussianBlur").with("in", chain.last.clone()).with("stdDeviation", sigma));
+                            *area = area.spread(f64::from(reach(sigma)), [0.0; 2], Affine::IDENTITY);
+                        }
                     }
-                }
-                FilterOp::DropShadow(shadow) => {
-                    let ink = shadow.color.resolve(s.color);
-                    if ink.is_visible() {
-                        let sigma = drop_shadow_sigma(shadow.blur);
-                        let from = chain.last.clone();
-                        let cast = chain.shadow(&from, [shadow.x, shadow.y], sigma, ink);
-                        chain.last = chain.merge([cast, from]);
-                        area = area.and(area.spread(f64::from(reach(sigma)), [f64::from(shadow.x), f64::from(shadow.y)], Affine::IDENTITY));
+                    FilterOp::DropShadow(shadow) => {
+                        let ink = shadow.color.resolve(s.color);
+                        if ink.is_visible() {
+                            let sigma = drop_shadow_sigma(shadow.blur);
+                            let from = chain.last.clone();
+                            let cast = chain.shadow(&from, [shadow.x, shadow.y], sigma, ink);
+                            chain.last = chain.merge([cast, from]);
+                            *area = area.and(area.spread(f64::from(reach(sigma)), [f64::from(shadow.x), f64::from(shadow.y)], Affine::IDENTITY));
+                        }
                     }
-                }
-                FilterOp::Color(color) => {
-                    let rows = effect::color_matrix(color).to_rows();
-                    if rows != rune::ColorMatrix::IDENTITY.to_rows() {
-                        chain.last = chain.add(Element::new("feColorMatrix").with("in", chain.last.clone()).with("type", "matrix").with("values", nums(rows.as_flattened())));
+                    FilterOp::Color(color) => {
+                        let rows = effect::color_matrix(color).to_rows();
+                        if rows != rune::ColorMatrix::IDENTITY.to_rows() {
+                            chain.last = chain.add(Element::new("feColorMatrix").with("in", chain.last.clone()).with("type", "matrix").with("values", nums(rows.as_flattened())));
+                        }
                     }
                 }
             }
-        }
+        };
+        apply_filter(&mut chain, &mut area, &filters[..split]);
         for layer in s.effects.iter().flat_map(|fx| &fx.layers).filter(|l| !l.hidden) {
             match layer.kind {
                 Kind::Overlay => {
@@ -125,6 +135,7 @@ impl Writer<'_> {
                 _ => {}
             }
         }
+        apply_filter(&mut chain, &mut area, &filters[split..]);
         (!chain.steps.is_empty()).then(|| self.filter(area, chain.steps))
     }
 

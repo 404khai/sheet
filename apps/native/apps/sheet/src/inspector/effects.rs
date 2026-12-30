@@ -49,7 +49,7 @@ pub(crate) fn menu(s: &mut App) {
     s.open_menu(menu);
 }
 
-fn edit(e: &mut Editor, db: &Db, index: usize, remove: bool) {
+pub(super) fn edit(e: &mut Editor, db: &Db, index: usize, remove: bool) {
     let mut list = layers(e).to_vec();
     let Some(layer) = list.get_mut(index) else { return };
     if remove {
@@ -58,7 +58,7 @@ fn edit(e: &mut Editor, db: &Db, index: usize, remove: bool) {
     } else {
         layer.hidden = !layer.hidden;
     }
-    e.set_style(db, PROPERTY, (!list.is_empty()).then(|| effects::css(&list)));
+    e.set_style(db, PROPERTY, Some(effects::css(&list)));
 }
 
 pub(super) fn preview(e: &mut Editor, index: usize, change: impl FnOnce(&mut Layer)) {

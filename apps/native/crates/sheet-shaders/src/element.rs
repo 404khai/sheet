@@ -57,7 +57,7 @@ pub fn element(shader: &Shader, params: &Params, source: &ShaderSpec, picture: O
     values.insert("u_noiseTextureAspectRatio".into(), Uniform::Float(aspect(noise())));
     values.insert("u_isImage".into(), Uniform::Float(f32::from(u8::from(picture.is_some()))));
     values.insert("u_imageAspectRatio".into(), Uniform::Float(picture.map_or(1.0, aspect)));
-    let speed = if animate && shader.animates(params) { params.number("speed") as f32 } else { 0.0 };
+    let speed = if animate && shader.animates(params) { params.speed() } else { 0.0 };
     let mut uniforms = ShaderUniforms::new().vec2([speed, params.time(STILL_SECONDS)]);
     for (name, ty) in members(shader) {
         uniforms = match (ty, values.get(&name)) {
