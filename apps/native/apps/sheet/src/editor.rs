@@ -15,6 +15,8 @@ mod text_range;
 #[cfg(test)]
 mod duplicate_tests;
 #[cfg(test)]
+mod agent_undo_tests;
+#[cfg(test)]
 mod resize_tests;
 pub(crate) use external::ExternalEdits;
 pub(crate) use selection_styles::StyleGroup;
@@ -482,6 +484,26 @@ pub struct RestoreConfirmation {
 
 pub const RESTORE_STALE: &str = "The design changed after you pressed Restore, so the commit was not restored. Review the newer work, then press Restore again.";
 const SUPERSEDED: &str = "This edit was superseded by a change from another client. The newer work was kept.";
+
+/// The one page a replayed step changed, if its operations say so. Variables, shared rules and
+/// component templates belong to none.
+fn changed_page(tx: &Transaction, before: &Document, after: &Document) -> Option<PageId> {
+    let mut pages = tx.operations.iter().map(|op| {
+        let id = match op {
+            Operation::PageSetName { .. } => return Some(None),
+            Operation::PageSetStage { page_id, .. } => return Some(page_id.clone()),
+            Operation::NodeInsert { node } => node.id(),
+            Operation::SubtreeInsert { nodes, .. } => nodes.first()?.id(),
+            Operation::SubtreeRestore { id, .. } | Operation::NodePatch { id, .. } | Operation::NodeMove { id, .. }
+            | Operation::NodeDelete { id } | Operation::InteractionSet { id, .. } | Operation::InstanceSetOverride { id, .. } => id,
+            _ => return None,
+        };
+        let doc = if after.nodes.contains_key(id) { after } else { before };
+        (doc.nodes.contains_key(id) && doc.template_owner(id).is_none()).then(|| sheet_render::page_of(doc, id))
+    });
+    let first = pages.next()??;
+    pages.all(|page| page.as_ref() == Some(&first)).then_some(first)
+}
 
 /// A layer a drawing tool makes: where it goes (page points), whether it takes that size or
 /// sizes to its content (text), what it is, the styles beyond its place, and its children.
@@ -3112,12 +3134,12 @@ impl Editor {
                     return Some(inverse);
                 }
                 Ok(sheet_db::Applied::Duplicate { .. }) => {
-                    self.reload(db);
+                    self.read_newer(db);
                     return None;
                 }
                 Ok(sheet_db::Applied::Stale { .. }) => {
                     let before = self.doc.clone();
-                    if !self.reload(db) {
+                    if !self.read_newer(db) {
                         return None;
                     }
                     if !allow_rebase {
@@ -3165,9 +3187,9 @@ impl Editor {
 
     /// Shows an import a worker saved. `base` is the revision and document it was applied to:
     /// the editor reads no outside edits while importing, so `base` can hold some it never saw.
-    pub(crate) fn accept_import(&mut self, db: &Db, base: (i64, &Document), revision: i64, document: Arc<Document>, display: ImportDisplay) {
+    pub(crate) fn accept_import(&mut self, db: &Db, base: (i64, &Arc<Document>), revision: i64, document: Arc<Document>, display: ImportDisplay) {
         if base.0 != self.revision() {
-            self.rebase_history(base.1);
+            self.catch_up(db, base);
         }
         self.design.revision = revision;
         self.status = None;
@@ -3203,10 +3225,13 @@ impl Editor {
 
     fn push_undo(&mut self, step: Step) {
         self.undo.push(step);
-        if self.undo.len() > 200 {
-            self.undo.remove(0);
-        }
+        self.trim_undo();
         self.redo.clear();
+    }
+
+    fn trim_undo(&mut self) {
+        let extra = self.undo.len().saturating_sub(200);
+        self.undo.drain(..extra);
     }
 
     fn commit_step(&mut self, db: &Db, tx: &Transaction, change: Option<crate::guides::PageChange>) -> Option<Step> {
@@ -3223,38 +3248,59 @@ impl Editor {
 
     fn replay(&mut self, db: &Db, undo: bool) {
         let stack = if undo { &mut self.undo } else { &mut self.redo };
-        let (mut tx, change) = match stack.last() {
+        let (mut tx, change, agent) = match stack.last() {
             None => return,
             Some(Step::Superseded) => {
                 stack.pop();
                 self.status = Some(SUPERSEDED.into());
                 return;
             }
-            Some(Step::Edit(tx, change)) => (tx.clone(), change.clone()),
+            Some(Step::Edit(tx, change)) => (tx.clone(), change.clone(), false),
+            Some(Step::Agent(tx)) => (tx.clone(), None, true),
         };
+        // Saving can find newer agent edits, which land above this step.
+        let at = stack.len() - 1;
+        let before = self.doc.clone();
         // A replayed inverse is a new write: it needs its own idempotency id.
         tx.id = sheet_model::new_id("tx");
-        let before = self.doc.clone();
-        match self.commit_step(db, &tx, change) {
+        let saved = self.commit_step(db, &tx, change);
+        let (stack, reverse) = if undo { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        match saved {
             Some(inverse) => {
-                let stack = if undo { &mut self.undo } else { &mut self.redo };
-                stack.pop();
-                let reverse = if undo { &mut self.redo } else { &mut self.undo };
-                reverse.push(inverse);
+                stack.remove(at);
+                reverse.push(match inverse {
+                    Step::Edit(tx, None) if agent => Step::Agent(tx),
+                    inverse => inverse,
+                });
                 self.refresh_text_after_replay();
+                if agent { self.say_agent_replayed(undo, &tx, &before); }
             }
-            None => {
-                let stack = if undo { &mut self.undo } else { &mut self.redo };
-                // The layer or parent this step needs left with a newer edit. Kept, the step
-                // would fail on every press and hide the older ones behind it.
-                if matches!(self.doc.apply(&tx), Err(ApplyError::MissingNode { .. } | ApplyError::BadParent { .. } | ApplyError::BoundToComponent { .. })) {
-                    stack.pop();
-                    self.status = Some(SUPERSEDED.into());
-                } else if !Arc::ptr_eq(&before, &self.doc) && !can_rebase(&tx, &before, &self.doc) {
-                    stack.pop();
-                }
+            // Another change replaced what this step would put back.
+            None if matches!(stack[at], Step::Superseded) => { stack.remove(at); }
+            // The layer or parent this step needs left with a newer edit. Kept, the step
+            // would fail on every press and hide the older ones behind it. Under an agent's
+            // edit it stays, since taking that back can return them.
+            None if at + 1 == stack.len()
+                && matches!(self.doc.apply(&tx), Err(ApplyError::MissingNode { .. } | ApplyError::BadParent { .. } | ApplyError::BoundToComponent { .. })) =>
+            {
+                stack.pop();
+                self.status = Some(SUPERSEDED.into());
             }
+            None => {}
         }
+        self.trim_undo();
+    }
+
+    /// Names the page only when the change is on one that isn't in view.
+    fn say_agent_replayed(&mut self, undo: bool, tx: &Transaction, before: &Document) {
+        let page = changed_page(tx, before, &self.doc).filter(|id| *id != self.page)
+            .and_then(|id| [&*self.doc, before].into_iter().flat_map(Document::pages).find(|page| page.id == id));
+        self.set_notice(match (undo, page) {
+            (true, Some(page)) => notice!("Agent edit undone · {{0}}", page.name),
+            (true, None) => notice!("Agent edit undone"),
+            (false, Some(page)) => notice!("Agent edit redone · {{0}}", page.name),
+            (false, None) => notice!("Agent edit redone"),
+        });
     }
 
     pub fn revision(&self) -> i64 {
@@ -5457,9 +5503,9 @@ pub(super) mod tests {
         agent(&ed, "Winter");
         ed.reload(&db);
         ed.undo(&db);
-        assert_eq!(saved(&ed), "Winter");
-        ed.set_text(&db, "title", "Autumn".into());
+        assert_eq!(saved(&ed), "Autumn", "the newest edit is the agent's");
         ed.undo(&db);
+        assert_eq!(saved(&ed), "Summer");
         agent(&ed, "Closed");
         // No poll between the agent write and the local Redo.
         ed.redo(&db);
@@ -5471,8 +5517,9 @@ pub(super) mod tests {
         db.apply(&ed.design.id, ed.revision(), &tx, "agent").expect("other field");
         ed.reload(&db);
         ed.undo(&db);
+        assert_eq!((saved(&ed).as_str(), ed.doc.metadata.page_one_name.as_deref()), ("Open", None));
+        ed.undo(&db);
         assert_eq!(saved(&ed), "Closed");
-        assert_eq!(ed.doc.metadata.page_one_name.as_deref(), Some("Times"));
     }
 
     /// A frame laid out as a flex column holding three 50px boxes, `a`, `b`, `c`.
@@ -5920,7 +5967,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn undo_reaches_older_edits_past_steps_whose_parent_an_agent_deleted() {
+    fn undo_reaches_older_edits_past_steps_whose_parent_a_browser_deleted() {
         let (db, mut ed) = editor();
         ed.add_frame(&db, 400.0, 400.0, "Page");
         let page = ed.selected.clone().expect("frame");
@@ -5932,8 +5979,8 @@ pub(super) mod tests {
         ed.transact(&db, Transaction::new("Name", vec![Operation::PageSetName { name: Some("Local".into()) }]));
         ed.transact(&db, Transaction::new("Delete badge", vec![Operation::NodeDelete { id: "badge".into() }]));
         ed.transact(&db, Transaction::new("Delete card", vec![Operation::NodeDelete { id: "card".into() }]));
-        let agent = Transaction::new("Agent", vec![Operation::NodeDelete { id: page }]);
-        db.apply(&ed.design.id, ed.revision(), &agent, "agent").expect("agent deletes the page frame");
+        let browser = Transaction::new("Browser", vec![Operation::NodeDelete { id: page }]);
+        db.apply(&ed.design.id, ed.revision(), &browser, "guest:Browser").expect("a browser deletes the page frame");
         ed.reload(&db);
         for step in ["card", "badge"] {
             ed.undo(&db);

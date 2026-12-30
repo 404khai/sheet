@@ -1,29 +1,56 @@
-//! Local undo must never replay an old value over a newer edit from another client.
+//! Undo must never replay an old value over a newer edit it didn't make.
 
 use sheet_model::{Document, Node, Operation, Transaction, ops::NodePatch};
 
 /// Keep a marker so one press of Undo cannot silently skip to an earlier edit.
 pub enum Step {
     Edit(Transaction, Option<crate::guides::PageChange>),
+    /// An agent's edit. The steps below it are only safe once it is taken back.
+    Agent(Transaction),
     Superseded,
 }
 
 impl Step {
-    pub fn rebase(&mut self, before: &Document, after: &Document) {
-        if let Self::Edit(tx, _) = self
-            && !can_rebase(tx, before, after)
-        {
-            *self = Self::Superseded;
+    fn transaction(&self) -> Option<&Transaction> {
+        match self {
+            Self::Edit(tx, _) | Self::Agent(tx) => Some(tx),
+            Self::Superseded => None,
         }
     }
+}
 
-    /// Rebases a step that sits below newer local steps on the stack, deferring move-cycle
-    /// checks until replay because undoing a newer step can break a temporary cycle.
-    pub fn rebase_stacked(&mut self, before: &Document, after: &Document) {
-        if let Self::Edit(tx, _) = self
-            && !can_rebase_inner(tx, before, after, false)
-        {
-            *self = Self::Superseded;
+/// Marks the steps that outside edits, from `before` to `after`, made unsafe to replay. Steps
+/// below the top leave move-cycle checks until replay, because undoing a newer step can break
+/// a temporary cycle.
+pub fn rebase(stack: &mut [Step], before: &Document, after: &Document) {
+    let top = stack.len().saturating_sub(1);
+    let mut stale: Vec<bool> = stack.iter().enumerate()
+        .map(|(i, step)| step.transaction().is_some_and(|tx| !can_rebase_inner(tx, before, after, i == top)))
+        .collect();
+    if stack.iter().zip(&stale).any(|(step, stale)| *stale && matches!(step, Step::Agent(_))) {
+        keep_agent_edits(stack, &mut stale, before);
+    }
+    for (step, stale) in stack.iter_mut().zip(stale) {
+        if stale { *step = Step::Superseded; }
+    }
+}
+
+/// An agent's edit that can't be taken back stays in the design, whole. An older step that
+/// writes any of the same content would replace it, so that step is stale too.
+fn keep_agent_edits(stack: &[Step], stale: &mut [bool], doc: &Document) {
+    let mut doc = doc.clone();
+    for i in (0..stack.len()).rev() {
+        let Some(tx) = stack[i].transaction() else { continue };
+        let undone = doc.apply(tx).map(|result| result.document);
+        if !stale[i] {
+            if let Ok(undone) = undone { doc = undone; }
+            continue;
+        }
+        if !matches!(stack[i], Step::Agent(_)) { continue; }
+        for (older, stale) in stack[..i].iter().zip(stale.iter_mut()) {
+            *stale |= older.transaction().is_some_and(|tx| {
+                undone.as_ref().map_or(true, |undone| !can_rebase_inner(tx, &doc, undone, false))
+            });
         }
     }
 }
@@ -227,8 +254,7 @@ mod tests {
         // (home -> box -> card) that disappears once undo_box moves box back to root.
         let (after, _) = edit(&before, vec![put("home", "box")]);
         let mut stack = [Step::Edit(undo_card, None), Step::Edit(undo_box, None)];
-        stack[0].rebase_stacked(&before, &after);
-        stack[1].rebase(&before, &after);
+        rebase(&mut stack, &before, &after);
         let [Step::Edit(undo_card, _), Step::Edit(undo_box, _)] = stack else {
             panic!("neither move should be superseded while the newer undo breaks the cycle");
         };

@@ -168,7 +168,7 @@ A page with working controls, prototype interactions, interactive CSS or playabl
 - Press **C** (or right-click a layer → **Comment**) to pin a thread: click a layer or canvas point, drag a region, or `Shift`-drag a text range.
 - Attach **Markup** drawings (Arrow, Box, Highlight, Freehand) or image attachments to comments and replies.
 - Assign individual threads with an `@agent` mention, or use **Select for batch → Send … to agent** to group multiple pins into one request.
-- Agents claim a thread, fix the design and resolve it. Undo works on their edits as on yours; reopen a thread from **Resolved** if it needs more.
+- Agents claim a thread, fix the design and resolve it. Undo works on their edits as on yours, newest first, while the design is open in the desktop app; reopen a thread from **Resolved** if it needs more.
 
 ### History
 
