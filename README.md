@@ -41,7 +41,7 @@ Sheet is a native desktop design app for macOS, Windows, and Linux built in Rust
 
 ### Pre-built releases
 
-On Apple silicon, install Sheet with Homebrew in one step. Sheet isn’t notarized by Apple. The cask verifies the DMG checksum and app signature, then removes quarantine from Sheet.app only.
+On Apple silicon, install Sheet with Homebrew in one step.
 
 ```sh
 brew install --cask deepanshumishraa/tap/sheet

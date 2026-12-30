@@ -3,7 +3,7 @@
 # Build sheet and sheet-mcp-launcher in the matching profile first.
 set -euo pipefail
 
-version="${1:?usage: bundle-macos.sh <version>|--dev [target-dir]}"
+version="${1:?usage: bundle-macos.sh <version>|--dev [target-dir [keychain identity]]}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 target="${2:-$here/target/release}"
 if [[ "$version" == --dev || "${target%/}" == */debug ]]; then
@@ -81,8 +81,16 @@ if (( ${xcode_major:-0} >= 26 )); then
   /usr/libexec/PlistBuddy -c 'Add :CFBundleIconName string AppIcon' "$app/Contents/Info.plist"
   rm "$out/icon-info.plist"
 fi
-# Ad-hoc signed, not notarized.
-codesign --force --deep --sign - "$app"
+# Sign nested code first. Signing the bundle also signs its main executable.
+if (( $# > 2 )); then
+  sign=(--force --keychain "${3:?Missing signing keychain}" --sign "${4:?Missing signing identity}" --timestamp --options runtime)
+else
+  # Local builds need no Apple account.
+  sign=(--force --sign -)
+fi
+codesign "${sign[@]}" --identifier design.sheet.desktop.mcp "$app/Contents/MacOS/sheet-mcp"
+codesign "${sign[@]}" "$app"
+codesign --verify --strict --deep "$app"
 # The DMG window shows Sheet.app next to an Applications link to drag it onto.
 # dmgbuild writes its layout and picture without opening Finder, so it also works in CI.
 tools="$out/dmg-tools"

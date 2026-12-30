@@ -23,9 +23,9 @@ On Apple silicon, run this command to install the latest published build.
 brew install --cask deepanshumishraa/tap/sheet
 ```
 
-Sheet isn’t notarized by Apple. The [Homebrew cask](https://github.com/DeepanshuMishraa/homebrew-tap/blob/main/Casks/sheet.rb) verifies the DMG checksum and app signature, then removes quarantine from Sheet.app only. No separate Terminal command is needed.
+The [Homebrew cask](https://github.com/DeepanshuMishraa/homebrew-tap/blob/main/Casks/sheet.rb) checks the DMG checksum and app signature.
 
-For a manual install, drag Sheet into Applications and open it once. If macOS can’t verify Sheet and you trust the download, choose [Open Anyway](https://support.apple.com/en-us/102445) in System Settings → Privacy & Security.
+For a manual install, drag Sheet into Applications and open it there. Releases through 1.7.2 used ad hoc signatures. If macOS blocks a download, check the release and follow [Apple’s security guidance](https://support.apple.com/en-us/102445).
 
 ### Running on Windows
 
@@ -101,6 +101,8 @@ The script needs Python 3.11 or newer (`brew install python`) and network access
 
 Output lands in `apps/native/target/bundle/` (`Sheet.app` and `Sheet.dmg`, which holds Sheet.app and an Applications link). The bundle registers the `sheet://` URL scheme (`CFBundleIdentifier` `design.sheet.desktop`) and declares `LSMinimumSystemVersion` `13.0`.
 
+The local command above uses an ad hoc signature. For distribution, follow [Signing and notarizing Sheet for macOS](./macos-notarization.md) to set up Apple credentials and test both architectures before tagging a release.
+
 ## In-app updates
 
 Use **Settings → About**, or **Sheet → Check for Updates…** on macOS:
@@ -118,8 +120,8 @@ Use **Settings → About**, or **Sheet → Check for Updates…** on macOS:
 Pushing a stable `vX.Y.Z` tag triggers [.github/workflows/release.yml](../.github/workflows/release.yml):
 
 1. The workflow checks the tag matches the version in `apps/native/Cargo.toml` and `apps/native/Cargo.lock`, builds the browser editor that the apps embed, then builds `sheet` and `sheet-server` for macOS arm64, macOS x64 (cross-compiled), Windows x64, and Linux x64 in parallel.
-2. On macOS, it packages `Sheet.app` via `apps/native/scripts/bundle-macos.sh`, verifies its macOS code signature (`codesign --verify --strict --deep`), and packages Linux with `apps/native/scripts/package-linux.sh`. Every platform then packs and signs its update with `crates/sheet-updates/examples/package-updates`, using the `TAURI_SIGNING_PRIVATE_KEY` GitHub secret (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if set).
-3. The private key must match the Minisign public key embedded in [apps/native/crates/sheet-updates/src/lib.rs](../apps/native/crates/sheet-updates/src/lib.rs). This signs updates only — it is not Apple notarization.
+2. On each Mac build, [notarize-macos.sh](../apps/native/scripts/notarize-macos.sh) signs the launcher, app and disk image with Developer ID, submits the DMG to Apple, staples tickets to the DMG and the app for updates, and checks both with Gatekeeper. A failed check blocks publication.
+3. Every platform packs and signs its update with `crates/sheet-updates/examples/package-updates`, using the `TAURI_SIGNING_PRIVATE_KEY` GitHub secret (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if set). This separate key must match the Minisign public key embedded in [apps/native/crates/sheet-updates/src/lib.rs](../apps/native/crates/sheet-updates/src/lib.rs).
 4. These feeds are uploaded:
    - `sheet-macos.json`, `sheet-macos-x64.json`, `sheet-windows-x64.json` and `sheet-linux-x64.json`, each with its `.tar.zst`: Rune's updater verifies the Ed25519 signature, release sequence, and SHA-256 before replacing Sheet.
    - `latest.json` + `Sheet_aarch64.app.tar.gz`: Legacy updater feed for migrating earlier macOS installations.
@@ -127,7 +129,7 @@ Pushing a stable `vX.Y.Z` tag triggers [.github/workflows/release.yml](../.githu
 5. Once all four builds succeed, one job creates the GitHub release with every artifact and generated release notes.
 6. For the latest release, **Update Homebrew cask** commits the version and DMG SHA-256 to `DeepanshuMishraa/homebrew-tap`. The `HOMEBREW_TAP_DEPLOY_KEY` Actions secret holds the private key for a write-enabled deploy key on that repository. If the tap update fails, rerun the failed job. The published release stays intact.
 
-Only tag pushes trigger the workflow; branch pushes and pull requests do not.
+Only tag pushes can publish. A manual run on `main` tests real Apple notarization and uploads the two DMGs as workflow artifacts. Branch pushes and pull requests never trigger release signing.
 
 ## Optional: running the website (`apps/site`)
 
