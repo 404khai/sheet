@@ -2427,6 +2427,8 @@ impl Paint<'_> {
                 let text = self.text(text, run, b.children[0], tw, th);
                 let text = if let Some((px, is_shader)) = self.media_frame(id, node, w, h) {
                     base().child(media_layer(node, px, is_shader, w, h, &corners_elliptical(s, w, h))).child(text.absolute(tx - x, ty - y))
+                } else if (tx - x).abs() > 0.01 || (ty - y).abs() > 0.01 {
+                    base().child(text.absolute(tx - x, ty - y))
                 } else {
                     text.key(id.to_owned()).absolute(tx - parent[0], ty - parent[1])
                 };

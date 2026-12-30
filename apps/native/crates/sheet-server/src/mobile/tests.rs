@@ -584,4 +584,16 @@ fn independent_aria_toggles_cannot_make_an_existing_mobile_project_unexportable(
     let lists_out = source(&lists_doc, None, &Images::default()).expect("two 5-option listboxes fall back to static");
     assert_eq!(lists_out.report.states, 1);
     assert!(lists_out.report.warnings.iter().any(|w| w.contains("ARIA toggles")));
+
+    let custom_state = "<button role='switch' aria-checked='false' data-state='custom'>Toggle</button>".repeat(5);
+    let custom_out = source(&imported(&format!("<main style='width:402px;height:874px'>{custom_state}</main>")), None, &Images::default())
+        .expect("unrecognized data-state falls back to static");
+    assert_eq!(custom_out.report.states, 1);
+    assert!(custom_out.report.warnings.iter().any(|w| w.contains("ARIA toggles")));
+
+    let empty_controls = "<button role='switch' aria-checked='false' aria-controls=''>Toggle</button>".repeat(5);
+    let empty_out = source(&imported(&format!("<main style='width:402px;height:874px'>{empty_controls}</main>")), None, &Images::default())
+        .expect("empty aria-controls falls back to static");
+    assert_eq!(empty_out.report.states, 1);
+    assert!(empty_out.report.warnings.iter().any(|w| w.contains("ARIA toggles")));
 }

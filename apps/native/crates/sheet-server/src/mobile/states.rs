@@ -117,9 +117,7 @@ impl Canvas<'_> {
             handler.link.clone_from(href);
         }
         if !bound && controls::is_control(node) {
-            if !node.attributes.contains_key("data-state") && !node.attributes.contains_key("aria-controls")
-                && (node.attributes.contains_key("aria-pressed") || node.attributes.contains_key("aria-checked") || node.attributes.contains_key("aria-selected"))
-            {
+            if controls::is_inferred_aria_control(node) {
                 if matches!(builder.toggles, super::Toggles::Static) {
                     builder.warnings.insert("Too many combinations of custom ARIA toggles. These toggles are static in Expo. Use native inputs or add handlers in your app.");
                     return Ok(());

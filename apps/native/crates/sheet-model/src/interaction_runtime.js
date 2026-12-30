@@ -347,8 +347,9 @@ function mountSheetPrototype(
     }
   }
   for (const node of items) {
+    const own = actions.get(node) || [];
     if (get(node, "role") === "switch" && isControl(node) && !node.matches("a[href],button,input,textarea,select,summary")
-        && !(actions.get(node) || []).some(entry => entry.trigger.kind === "click")) {
+        && !own.some(entry => entry.trigger.kind === "click" || (entry.trigger.kind === "keyDown" && entry.trigger.key === " "))) {
       if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "0");
       node.addEventListener("keydown", event => {
         if (event.target === node && event instanceof KeyboardEvent && !event.repeat && event.key === " ") {

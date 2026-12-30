@@ -115,6 +115,11 @@ fn on(e: &ElementNode) -> bool {
     aria_state(e).is_some_and(|name| attr(e, name) == "true")
 }
 
+/// Whether `e` is an ARIA-only state control (not backed by a recognized kit `data-state` pair or non-empty `aria-controls`).
+pub fn is_inferred_aria_control(e: &ElementNode) -> bool {
+    attr(e, "aria-controls").is_empty() && other(attr(e, "data-state")).is_none() && aria_state(e).is_some()
+}
+
 /// Whether a press on `e` does something without an authored interaction.
 pub fn is_control(e: &ElementNode) -> bool {
     !attr(e, "aria-controls").is_empty()
