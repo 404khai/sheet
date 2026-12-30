@@ -99,11 +99,18 @@ function mountSheetPrototype(
   const pairs = [["open", "closed"], ["checked", "unchecked"], ["on", "off"], ["active", "inactive"]];
   const get = (node = items[0], name = "") => node.getAttribute(name) ?? "";
   const pairOf = (node = items[0]) => pairs.find(pair => pair.includes(get(node, "data-state")));
-  const isOn = (node = items[0]) => pairOf(node)?.[0] === get(node, "data-state");
+  function ariaState(node = items[0]) {
+    if (node instanceof HTMLInputElement) return "";
+    const role = get(node, "role");
+    const name = /^(switch|checkbox|radio|menuitemcheckbox|menuitemradio)$/.test(role) ? "aria-checked"
+      : /^(tab|option)$/.test(role) ? "aria-selected" : "aria-pressed";
+    return /^(true|false|mixed)$/.test(get(node, name)) ? name : "";
+  }
+  const isOn = (node = items[0]) => pairOf(node) ? pairOf(node)?.[0] === get(node, "data-state") : get(node, ariaState(node)) === "true";
   const isShut = (node = items[0]) => node.hasAttribute("hidden") || get(node, "data-state") === "closed";
   const within = (node = items[0], selector = "") => Array.from(node.querySelectorAll(selector));
-  const isControl = (node = items[0]) => get(node, "aria-controls") !== "" || (!!pairOf(node)
-    && (/^(checkbox|switch|radio|option|menuitemcheckbox|menuitemradio)$/.test(get(node, "role")) || node.hasAttribute("aria-pressed")));
+  const isControl = (node = items[0]) => get(node, "aria-controls") !== "" || ((!!pairOf(node) || !!ariaState(node))
+    && (/^(checkbox|switch|radio|option|tab|menuitemcheckbox|menuitemradio)$/.test(get(node, "role")) || node.hasAttribute("aria-pressed")));
   const around = (node = items[0], test = "") => node.parentElement?.closest(test) ?? null;
   // The nearest element so named, since a copied layer keeps its names.
   function targetOf(trigger = items[0]) {
@@ -121,6 +128,8 @@ function mountSheetPrototype(
   function turn(node = items[0], to = false) {
     const pair = pairOf(node);
     if (!pair) {
+      const state = ariaState(node);
+      if (state) node.setAttribute(state, String(to));
       if (node.hasAttribute("aria-expanded")) node.setAttribute("aria-expanded", String(to));
       return;
     }
@@ -206,12 +215,12 @@ function mountSheetPrototype(
   function press(hit = items[0]) {
     const chain = [];
     for (let at = hit.closest("[" + id + "]"); at; at = at.parentElement) if (at.hasAttribute(id)) chain.push(at);
-    if (chain.some(node => node.hasAttribute("disabled") || node.hasAttribute("inert") || get(node, "data-disabled") === "true")) return;
+    if (chain.some(node => node.hasAttribute("disabled") || node.hasAttribute("inert") || get(node, "data-disabled") === "true" || get(node, "aria-disabled") === "true")) return;
     for (const node of chain) {
-      const role = get(node, "role"), stateful = !!pairOf(node);
+      const role = get(node, "role"), stateful = !!pairOf(node) || !!ariaState(node);
       if (/^(checkbox|switch|menuitemcheckbox)$/.test(role) && stateful) turn(node, !isOn(node));
       else if (/^(radio|menuitemradio)$/.test(role) && stateful) {
-        const group = around(node, "[role=radiogroup],[role=group]");
+        const group = around(node, "[role=radiogroup],[role=group]") || (role === "menuitemradio" ? around(node, "[role=menu]") : null);
         for (const item of group ? within(group, "[role=" + role + "]") : [node]) turn(item, item === node);
       } else if (role === "tab" && isControl(node)) {
         const tabs = around(node, "[role=tablist]");
@@ -221,7 +230,10 @@ function mountSheetPrototype(
         }
       } else if (role === "option") {
         const options = around(node, "[role=listbox]"), popup = around(node, "[data-side]");
-        if (stateful && options) for (const item of within(options, "[role=option]")) turn(item, item === node);
+        if (stateful && options) {
+          if (get(options, "aria-multiselectable") === "true") turn(node, !isOn(node));
+          else for (const item of within(options, "[role=option]")) turn(item, item === node);
+        }
         if (popup) for (const trigger of triggersOf(popup)) pick(trigger, node);
       } else if (role === "menuitem") {
         const sub = targetOf(node);
@@ -332,6 +344,19 @@ function mountSheetPrototype(
       const eventName = events.get(kind);
       if (eventName) node.addEventListener(eventName, event => fire(node, kind, event), options);
       if (kind === "scrollInto") observer.observe(node);
+    }
+  }
+  for (const node of items) {
+    if (get(node, "role") !== "switch" || !isControl(node) || node.matches("a[href],button,input,textarea,select,summary")) continue;
+    if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "0");
+    const own = actions.get(node) || [];
+    if (!own.some(entry => entry.trigger.kind === "click" || (entry.trigger.kind === "keyDown" && entry.trigger.key === " "))) {
+      node.addEventListener("keydown", event => {
+        if (event.target === node && event instanceof KeyboardEvent && !event.repeat && event.key === " ") {
+          event.preventDefault();
+          press(node);
+        }
+      }, options);
     }
   }
   let delayed = new AbortController();

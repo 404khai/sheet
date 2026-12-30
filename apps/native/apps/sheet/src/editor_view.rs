@@ -2217,6 +2217,8 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     );
     let world = memo("canvas/world", world_version, || {
         let mut lists = ed.take_display_lists(&paint);
+        let pressed = play.and_then(|play| play.mobile_press(ed));
+        let pressed = pressed.as_deref();
         let live = |id: &str| -> Option<El> {
             let dragging = dragged.iter().any(|layer| layer == id);
             let reveal = ed.agent_motion.reveal(id);
@@ -2226,7 +2228,8 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             if let Some(alpha) = reveal { wrapper = wrapper.live_opacity(alpha); }
             Some(wrapper)
         };
-        let wrap = |id: &str, rect, clips, content| {
+        let wrap = |id: &str, rect: [f32; 4], clips, content| {
+            let content = crate::prototype::mobile::press_feedback(pressed, id, rect, content);
             let content = ed.frame_grids.paint(ed, id, rect, content);
             paint.with_device(id, rect, clips, content, (selected.as_deref() == Some(id)).then_some(t.selection))
         };
@@ -2271,7 +2274,8 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             // inside one frame bumps that frame's generation only, so the rest keep their memo.
             let frame_gen = root.and_then(|id| ed.frame_gens.get(id)).copied().unwrap_or(0);
             // A cached texture would freeze its children's live reveal opacity.
-            let cache_frame = allow_cache && !root.is_some_and(|id| ed.agent_motion.revealing_frame(id));
+            let cache_frame = allow_cache && !root.is_some_and(|id| ed.agent_motion.revealing_frame(id))
+                && !play.is_some_and(|p| id == Some(&p.current) && p.tracking_range());
             let rect = layout.boxes[r].rect;
             let use_raster = allow_raster && cache_frame && over.is_none() && live_gen == 0 && motion_gen == 0
                 && lifting.is_none() && editing.is_none()
@@ -2302,7 +2306,8 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                     let Some(&i) = id.and_then(|id| live_layout.by_node.get(id)) else { return el().key(key) };
                     let paint = Paint { doc: live_doc, styled: live_styles, layout: live_layout, ..*paint };
                     // The status bar takes its contrast from the frame as it looks now.
-                    let wrap = &|id: &str, rect, clips, content| {
+                    let wrap = &|id: &str, rect: [f32; 4], clips, content| {
+                        let content = crate::prototype::mobile::press_feedback(pressed, id, rect, content);
                         paint.with_device(id, rect, clips, ed.frame_grids.paint(ed, id, rect, content), None)
                     };
                     let (painted, awaits) = sheet_render::Images::awaiting(|| match lod {

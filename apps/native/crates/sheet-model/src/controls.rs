@@ -94,15 +94,37 @@ fn other(state: &str) -> Option<(&'static str, &'static str)> {
         .into_iter().find(|(on, off)| *on == state || *off == state)
 }
 
+/// Custom controls can describe their state entirely with ARIA. Native
+/// inputs already have a checked property and their own activation path.
+fn aria_state(e: &ElementNode) -> Option<&'static str> {
+    if e.tag == "input" { return None; }
+    let name = match attr(e, "role") {
+        "switch" | "checkbox" | "radio" | "menuitemcheckbox" | "menuitemradio" => "aria-checked",
+        "tab" | "option" => "aria-selected",
+        _ => "aria-pressed",
+    };
+    matches!(attr(e, name), "true" | "false" | "mixed").then_some(name)
+}
+
+fn stateful(e: &ElementNode) -> bool {
+    other(attr(e, "data-state")).is_some() || aria_state(e).is_some()
+}
+
 fn on(e: &ElementNode) -> bool {
-    other(attr(e, "data-state")).is_some_and(|(on, _)| on == attr(e, "data-state"))
+    if let Some((yes, _)) = other(attr(e, "data-state")) { return yes == attr(e, "data-state"); }
+    aria_state(e).is_some_and(|name| attr(e, name) == "true")
+}
+
+/// Whether `e` is an ARIA-only state control (not backed by a recognized kit `data-state` pair or non-empty `aria-controls`).
+pub fn is_inferred_aria_control(e: &ElementNode) -> bool {
+    attr(e, "aria-controls").is_empty() && other(attr(e, "data-state")).is_none() && aria_state(e).is_some()
 }
 
 /// Whether a press on `e` does something without an authored interaction.
 pub fn is_control(e: &ElementNode) -> bool {
     !attr(e, "aria-controls").is_empty()
-        || (other(attr(e, "data-state")).is_some()
-            && (matches!(attr(e, "role"), "checkbox" | "switch" | "radio" | "option" | "menuitemcheckbox" | "menuitemradio") || e.attributes.contains_key("aria-pressed")))
+        || (stateful(e)
+            && (matches!(attr(e, "role"), "checkbox" | "switch" | "radio" | "option" | "tab" | "menuitemcheckbox" | "menuitemradio") || e.attributes.contains_key("aria-pressed")))
 }
 
 /// Whether `e` floats over the design and closes when the pointer goes elsewhere.
@@ -168,6 +190,7 @@ impl<'a> Controls<'a> {
     /// Turns `e` on or off, with the parts that show its state, such as a switch's thumb.
     fn turn(&mut self, e: &ElementNode, to: bool) {
         let Some(pair) = other(attr(e, "data-state")) else {
+            if let Some(name) = aria_state(e) { self.set(&e.id, name, Some(to.to_string())); }
             if e.attributes.contains_key("aria-expanded") { self.set(&e.id, "aria-expanded", Some(to.to_string())); }
             return;
         };
@@ -243,18 +266,21 @@ impl<'a> Controls<'a> {
     /// The changes a press on `hit` makes, or one on nothing.
     pub fn press(mut self, hit: Option<&str>) -> Vec<Change> {
         let chain = self.chain(hit);
-        if chain.iter().any(|e| ["disabled", "inert"].iter().any(|name| e.attributes.contains_key(*name)) || attr(e, "data-disabled") == "true") {
+        if chain.iter().any(|e| ["disabled", "inert"].iter().any(|name| e.attributes.contains_key(*name))
+            || attr(e, "data-disabled") == "true" || attr(e, "aria-disabled") == "true") {
             return Vec::new();
         }
         for (i, &e) in chain.iter().enumerate() {
             let around = &chain[i + 1..];
             let near = |test: &dyn Fn(&ElementNode) -> bool| around.iter().copied().find(|e| test(e));
-            let stateful = other(attr(e, "data-state")).is_some();
+            let stateful = stateful(e);
             let role = attr(e, "role");
             match role {
                 "checkbox" | "switch" | "menuitemcheckbox" if stateful => self.turn(e, !on(e)),
                 "radio" | "menuitemradio" if stateful => {
-                    let group = near(&|e| matches!(attr(e, "role"), "radiogroup" | "group")).map_or(e.id.clone(), |g| g.id.clone());
+                    let group = near(&|e| matches!(attr(e, "role"), "radiogroup" | "group"))
+                        .or_else(|| (role == "menuitemradio").then(|| near(&|e| attr(e, "role") == "menu")).flatten())
+                        .map_or(e.id.clone(), |g| g.id.clone());
                     for item in self.inside(&group).into_iter().filter(|x| attr(x, "role") == role) { self.turn(item, item.id == e.id); }
                 }
                 "tab" if is_control(e) => {
@@ -266,7 +292,11 @@ impl<'a> Controls<'a> {
                 }
                 "option" => {
                     if stateful && let Some(list) = near(&|e| attr(e, "role") == "listbox") {
-                        for item in self.inside(&list.id).into_iter().filter(|x| attr(x, "role") == "option") { self.turn(item, item.id == e.id); }
+                        if attr(list, "aria-multiselectable") == "true" {
+                            self.turn(e, !on(e));
+                        } else {
+                            for item in self.inside(&list.id).into_iter().filter(|x| attr(x, "role") == "option") { self.turn(item, item.id == e.id); }
+                        }
                     }
                     if let Some(popup) = near(&|e| e.attributes.contains_key("data-side")) {
                         for trigger in self.triggers(popup) { self.pick(trigger, &e.id); }

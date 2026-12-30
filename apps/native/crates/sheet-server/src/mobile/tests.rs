@@ -555,3 +555,45 @@ fn a_delay_first_seen_in_a_later_scene_has_transitions_for_earlier_scenes() {
     assert!(scenes[0].timers[&children[1]].next.is_some());
     assert_eq!(prepared.source().expect("code").code.matches("setTimeout(").count(), 1);
 }
+
+#[test]
+fn expo_uses_the_same_aria_tab_states_as_live() {
+    let doc = imported("<main style='width:402px;height:874px'><div role='tablist'>
+        <button role='tab' aria-selected='true' aria-controls='one'>Today</button>
+        <button role='tab' aria-selected='false' aria-controls='two'>Week</button>
+        </div><div id='one'>Morning</div><div id='two' hidden>Monday</div></main>");
+    let out = source(&doc, None, &Images::default()).expect("tabs");
+    assert_eq!(out.report.states, 2);
+    for text in ["Morning", "Monday", "setVariant(0)", "setVariant(1)"] {
+        assert!(out.code.contains(text), "{text}");
+    }
+}
+
+#[test]
+fn independent_aria_toggles_cannot_make_an_existing_mobile_project_unexportable() {
+    let rows = "<button role='switch' aria-checked='false'>Save train</button>".repeat(11);
+    let doc = imported(&format!("<main style='width:402px;height:874px'>
+        <input type='checkbox' switch><button data-state='off' aria-pressed='false'>Lock</button>{rows}</main>"));
+    let out = source(&doc, None, &Images::default()).expect("bounded export");
+    assert_eq!(out.report.states, 2, "the kit toggle still works");
+    assert!(out.code.contains("<Switch ") && out.code.contains("setVariant(1)"));
+    assert!(out.report.warnings.iter().any(|w| w.contains("ARIA toggles")));
+
+    let listbox = "<div role='listbox'><div role='option' aria-selected='true'>1</div>        <div role='option' aria-selected='false'>2</div><div role='option' aria-selected='false'>3</div>        <div role='option' aria-selected='false'>4</div><div role='option' aria-selected='false'>5</div></div>";
+    let lists_doc = imported(&format!("<main style='width:402px;height:874px'>{listbox}{listbox}</main>"));
+    let lists_out = source(&lists_doc, None, &Images::default()).expect("two 5-option listboxes fall back to static");
+    assert_eq!(lists_out.report.states, 1);
+    assert!(lists_out.report.warnings.iter().any(|w| w.contains("ARIA toggles")));
+
+    let custom_state = "<button role='switch' aria-checked='false' data-state='custom'>Toggle</button>".repeat(5);
+    let custom_out = source(&imported(&format!("<main style='width:402px;height:874px'>{custom_state}</main>")), None, &Images::default())
+        .expect("unrecognized data-state falls back to static");
+    assert_eq!(custom_out.report.states, 1);
+    assert!(custom_out.report.warnings.iter().any(|w| w.contains("ARIA toggles")));
+
+    let empty_controls = "<button role='switch' aria-checked='false' aria-controls=''>Toggle</button>".repeat(5);
+    let empty_out = source(&imported(&format!("<main style='width:402px;height:874px'>{empty_controls}</main>")), None, &Images::default())
+        .expect("empty aria-controls falls back to static");
+    assert_eq!(empty_out.report.states, 1);
+    assert!(empty_out.report.warnings.iter().any(|w| w.contains("ARIA toggles")));
+}

@@ -776,3 +776,87 @@ fn a_scrolled_phone_stays_clipped_while_the_page_runs_whole() {
         ed.prototype = Some(play);
     });
 }
+
+#[test]
+fn live_recognizes_every_expo_preset_even_with_the_casing_off() {
+    use sheet_model::frames::FRAME_PRESET_GROUPS;
+    for group in FRAME_PRESET_GROUPS.iter().filter(|g| matches!(g.id, "phone" | "tablet")) {
+        for &preset in group.presets {
+            let mut app = App::init_at(":memory:".into(), true);
+            app.create();
+            app.with_editor(|ed, db| {
+                ed.add_preset_frame(db, preset, false);
+                let frame = ed.selected.clone().expect("frame");
+                ed.select(None);
+                assert!(sheet_server::mobile::available(&ed.doc, &ed.styled, &ed.layout, Some(&frame)));
+                assert!(ed.has_playable_frames() && !ed.opens_live(), "{}", preset.name);
+                let device = if group.id == "phone" { crate::prototype::Device::Phone } else { crate::prototype::Device::Tablet };
+                assert_eq!(ed.screen_device(&frame), Some(device), "{}", preset.name);
+            });
+        }
+    }
+}
+
+#[test]
+fn an_uncased_pixel_tablet_scrolls_from_a_selected_child_in_live_and_maximized() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        let preset = sheet_model::frames::find_preset("Google Pixel Tablet").unwrap();
+        ed.add_preset_frame(db, preset, false);
+        assert!(ed.paste_html(db, "<div style='height:1400px'>Feed</div>"));
+    });
+    let mut rt = Runtime::new(app, crate::view, (1540., 960.), rune::Env::default());
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    let child = editor(&rt).selected.clone();
+    let camera = editor(&rt).editing_camera();
+    rt.click("canvas/mode/live");
+    rt.frame(0.25);
+    let frame = session(&rt).current.clone();
+    for target in ["inline", "maximized"] {
+        let (x, y) = point(&rt, &frame);
+        let before = session(&rt).scroll.get(&frame).map_or(0., |p| p[1]);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x, y - 70.);
+        rt.pointer_up(x, y - 70.);
+        rt.frame(0.016);
+        assert!(session(&rt).scroll[&frame][1] > before, "{target}");
+        if target == "inline" { rt.click("canvas/maximize"); rt.frame(0.4); }
+    }
+    rt.click("prototype/stop");
+    rt.frame(0.4);
+    rt.click("canvas/mode/design");
+    rt.frame(0.25);
+    assert_eq!(editor(&rt).selected, child);
+    assert_eq!(editor(&rt).editing_camera(), camera);
+    assert!(editor(&rt).prototype.is_none());
+}
+
+#[test]
+fn following_a_link_keeps_back_while_the_pointer_crosses_other_screens() {
+    use sheet_model::{Operation, Transaction, interactions::{Action, Interaction, Transition, Trigger}};
+    let (mut rt, frames, rows) = screens();
+    rt.click("canvas/mode/design");
+    rt.state.with_editor(|ed, db| {
+        let link = |id: &str, action| Operation::InteractionSet { id: id.into(), interactions: vec![Interaction {
+            id: "tap".into(), trigger: Trigger::Click, action,
+        }] };
+        ed.transact(db, Transaction::new("Link screens", vec![
+            link(&rows[0][0], Action::Navigate { frame: frames[1].clone(), transition: Transition::Instant }),
+            link(&rows[1][0], Action::Back),
+        ]));
+    });
+    rt.frame(0.35);
+    rt.click("canvas/mode/live");
+    rt.frame(0.35);
+    click(&mut rt, &rows[0][0]);
+    assert_eq!(session(&rt).entered.as_ref(), Some(&frames[1]));
+    let (x, y) = point(&rt, &rows[0][1]);
+    rt.pointer_move(x, y);
+    rt.frame(0.016);
+    assert_eq!(session(&rt).current, frames[1]);
+    click(&mut rt, &rows[1][0]);
+    assert_eq!(session(&rt).current, frames[0]);
+    assert!(session(&rt).trail.is_empty());
+}

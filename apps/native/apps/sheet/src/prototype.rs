@@ -17,6 +17,7 @@ use crate::{App, editor::Editor, icons::solid, playback::Playback};
 
 mod focus;
 mod inline;
+pub(crate) mod mobile;
 mod restyle;
 mod stage;
 mod targets;
@@ -146,8 +147,13 @@ impl Device {
     }
 }
 
-fn phone_size(doc: &Document, frame: &str, width: f32) -> (f32, f32) {
-    let phone = doc.nodes.get(frame).and_then(DeviceFrame::of).map_or(IPHONE_18_PRO, |d| d.preset);
+fn screen_preset(doc: &Document, frame: &str, width: f32, height: f32) -> Option<DeviceFrame> {
+    let node = doc.nodes.get(frame)?;
+    DeviceFrame::of(node).or_else(|| DeviceFrame::mobile_preset(&node.as_element()?.attributes, width, height))
+}
+
+fn phone_size(doc: &Document, frame: &str, width: f32, height: f32) -> (f32, f32) {
+    let phone = screen_preset(doc, frame, width, height).map_or(IPHONE_18_PRO, |d| d.preset);
     phone.screen_size(width)
 }
 
@@ -321,8 +327,8 @@ impl Prototype {
 
     fn phone_viewport(&self, ed: &Editor) -> Option<(f32, f32)> {
         if self.inline { return None; }
-        let [_, _, w, _] = ed.layout.boxes[*ed.layout.by_node.get(&self.current)?].rect;
-        (ed.screen_device(&self.current) == Some(Device::Phone)).then(|| phone_size(&ed.doc, &self.current, w))
+        let [_, _, w, h] = ed.layout.boxes[*ed.layout.by_node.get(&self.current)?].rect;
+        (ed.screen_device(&self.current) == Some(Device::Phone)).then(|| phone_size(&ed.doc, &self.current, w, h))
     }
 
     fn runtime_doc(&self, ed: &Editor, base: &Document, frame: &str) -> Document {
@@ -331,7 +337,7 @@ impl Prototype {
         let current = frame == self.current;
         // A phone screen plays inside the phone mockup, at the phone's shape, scrolling.
         if let Some(size) = self.phone_viewport(ed).filter(|_| current)
-            && let Some(device) = IPHONE_18_PRO.device()
+            && let Some(device) = screen_preset(doc, frame, size.0, size.1).or_else(|| IPHONE_18_PRO.device())
             && let Some(Node::Element(root)) = live.nodes.get_mut(&self.current)
         {
             root.attributes
@@ -339,11 +345,10 @@ impl Prototype {
                 .or_insert_with(|| device.id.into());
             PreviewDevice::Phone.apply_viewport(root, size);
         }
-        // Enable the same phone scrolling without adding a casing or changing its size. When
-        // the page runs whole, phones scrolled earlier are in it too.
+        // Keep the authored size and casing inline and on tablets. When the
+        // page runs whole, screens scrolled earlier are in it too.
         for id in std::iter::once(frame).chain(self.scroll.keys().map(String::as_str)) {
-            if (self.inline || id != self.current) && frame_for(doc, id).as_deref() == Some(id)
-                && ed.screen_device(id) == Some(Device::Phone)
+            if frame_for(doc, id).as_deref() == Some(id) && ed.scrolls_as_screen(id)
                 && let Some(Node::Element(root)) = live.nodes.get_mut(id)
             {
                 root.styles.insert("overflow-y".into(), "scroll !important".into());
@@ -740,6 +745,8 @@ impl Prototype {
             self.attribute(doc, id, "disabled").is_none()
                 && self.attribute(doc, id, "inert").is_none()
                 && self.attribute(doc, id, "hidden").is_none()
+                && self.attribute(doc, id, "aria-disabled").as_deref() != Some("true")
+                && self.attribute(doc, id, "data-disabled").as_deref() != Some("true")
         })
     }
 
@@ -1092,6 +1099,11 @@ impl Editor {
             }
             return false;
         }
+        // Follow an entered frame through navigation. A timer on a frame
+        // activated by hover alone must not take the wheel from the canvas.
+        if play.inline && play.entered.as_ref() == Some(&play.current) {
+            play.entered = Some(to.into());
+        }
         play.trail.push(std::mem::replace(&mut play.current, to.into()));
         play.reset_frame(&self.doc, clock);
         play.refresh(self, clock);
@@ -1228,7 +1240,7 @@ impl Editor {
                 .find(|id| play.can_focus(&self.doc, id));
             self.play_focus(&mut play, focus, false, tx);
         } else {
-            let same = hit.is_some() && play.active == hit;
+            let same = hit.is_some() && (play.active == hit || play.same_mobile_control(self, hit.as_deref()));
             play.active = None;
             // A dialog that is the whole frame comes back once it has been closed.
             if hit.is_none() && drag.dx.hypot(drag.dy) <= 6.0 {
@@ -1263,7 +1275,8 @@ impl Editor {
     }
 
     fn activate_control(&self, play: &mut Prototype, hit: &str, tx: &mut Tx) {
-        for id in parent_chain(&self.doc, Some(hit), &play.current) {
+        let label = play.labelled_input(hit);
+        for id in parent_chain(&self.doc, Some(label.as_deref().unwrap_or(hit)), &play.current) {
             let Some(node) = self.doc.element(&id) else {
                 continue;
             };

@@ -8088,3 +8088,42 @@ fn page_and_layer_order_keep_ties_and_exclude_detached_or_missing_roots() {
     assert_eq!(doc.roots, ["detached", "c", "q", "a", "b", "p"]);
     assert_eq!(index.roots.get(), Some(&doc.roots));
 }
+
+#[test]
+fn semantic_controls_work_without_kit_state_and_respect_disabled_ancestors() {
+    use controls::{Change, Controls, is_control};
+    let doc = Document::empty("d", "Controls", 0.);
+    let html = "<main><button aria-pressed='true'></button><div role='switch' aria-checked='false'></div>
+        <div aria-disabled='true'><button aria-pressed='false'></button></div><div role='tablist'>
+        <button role='tab' aria-selected='true'></button><button role='tab' aria-selected='false'></button>
+        </div><input type='checkbox' role='switch' aria-checked='true'></main>";
+    let plan = doc.import_html(html, html::Target::Append { parent: None }).unwrap();
+    let doc = doc.apply(&Transaction::new("Controls", plan.operations)).unwrap().document;
+    let index = doc.index();
+    let root = &doc.roots[0];
+    let ids = index.children(root);
+    let press = |id: &str| Controls::new(&doc, root).press(Some(id));
+    let set = |id: &str, name: &str, value: &str| Change::Attribute { id: id.into(), name: name.into(), value: Some(value.into()) };
+    assert_eq!(press(&ids[0]), [set(&ids[0], "aria-pressed", "false")]);
+    assert_eq!(press(&ids[1]), [set(&ids[1], "aria-checked", "true")]);
+    assert!(press(&index.children(&ids[2])[0]).is_empty());
+    let tabs = index.children(&ids[3]);
+    assert_eq!(press(&tabs[1]), [set(&tabs[0], "aria-selected", "false"), set(&tabs[1], "aria-selected", "true")]);
+    assert!(!is_control(doc.element(&ids[4]).unwrap()), "native switches use checked");
+
+    let menu_html = "<section>
+        <div role='menu'><div role='menuitemradio' aria-checked='true'>A</div><div role='menuitemradio' aria-checked='false'>B</div></div>
+        <div role='listbox' aria-multiselectable='true'><div role='option' aria-selected='true'>One</div><div role='option' aria-selected='false'>Two</div></div>
+    </section>";
+    let base = Document::empty("m", "Menu", 0.);
+    let plan = base.import_html(menu_html, html::Target::Append { parent: None }).unwrap();
+    let doc = base.apply(&Transaction::new("Menu", plan.operations)).unwrap().document;
+    let index = doc.index();
+    let root = &doc.roots[0];
+    let groups = index.children(root);
+    let radios = index.children(&groups[0]);
+    assert_eq!(Controls::new(&doc, root).press(Some(&radios[1])), [set(&radios[0], "aria-checked", "false"), set(&radios[1], "aria-checked", "true")]);
+    let options = index.children(&groups[1]);
+    assert_eq!(Controls::new(&doc, root).press(Some(&options[1])), [set(&options[1], "aria-selected", "true")]);
+    assert_eq!(Controls::new(&doc, root).press(Some(&options[0])), [set(&options[0], "aria-selected", "false")]);
+}

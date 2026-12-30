@@ -172,6 +172,10 @@ pub enum Skip<'a> {
 pub trait Media {
     fn frame(&self, node: &str) -> Option<MediaFrame>;
 
+    /// Native input tracking during a captured drag.
+    /// Captures and exports always paint the stored checked state.
+    fn tracking(&self, _node: &str) -> Option<&crate::form::Tracking> { None }
+
     /// Whether a frame returned by [`frame`](Self::frame) is a shader fill rather than scene media.
     fn is_shader(&self, _node: &str) -> bool {
         true
@@ -2321,7 +2325,7 @@ impl Paint<'_> {
             None => None,
         };
         if let Some(control) = control {
-            content.push(control.draw(w, h));
+            content.push(control.draw(w, h, id.and_then(|id| self.media.tracking(id))));
         } else if has_svg {
             let layer = el().absolute(0.0, 0.0).size(w, h);
             content.push(match svg(self.doc, self.styled, b) {
@@ -2423,6 +2427,8 @@ impl Paint<'_> {
                 let text = self.text(text, run, b.children[0], tw, th);
                 let text = if let Some((px, is_shader)) = self.media_frame(id, node, w, h) {
                     base().child(media_layer(node, px, is_shader, w, h, &corners_elliptical(s, w, h))).child(text.absolute(tx - x, ty - y))
+                } else if (tx - x).abs() > 0.01 || (ty - y).abs() > 0.01 {
+                    base().child(text.absolute(tx - x, ty - y))
                 } else {
                     text.key(id.to_owned()).absolute(tx - parent[0], ty - parent[1])
                 };
@@ -2457,7 +2463,7 @@ impl Paint<'_> {
                 Some(Leaf::Field([left, top, inner, line], text)) => {
                     let Content::Field(run) = &b.content else { return None };
                     if let Some(control) = crate::form::control(node, w, h) {
-                        content.push(control.draw(w, h));
+                        content.push(control.draw(w, h, id.and_then(|id| self.media.tracking(id))));
                     } else {
                         content.push(self.text(text, run, i, inner, line).absolute(left, top));
                     }
