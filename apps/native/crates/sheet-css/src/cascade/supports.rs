@@ -91,6 +91,7 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "backdrop-filter" | "-webkit-backdrop-filter" => v == "none" || tokens::split_ws(v).into_iter().all(|f| {
             matches!(paint::filter_op(f, &units), Some(paint::FilterOp::Blur(_) | paint::FilterOp::Color(_)))
         }),
+        crate::effects::PROPERTY => crate::effects::parse(v).is_some(),
         sheet_model::material::PROPERTY => v == "none" || sheet_model::material::Material::parse(v).is_some(),
         "mix-blend-mode" => v == "normal" || paint::parse_blend(v) != paint::Blend::Normal,
         "background-blend-mode" => tokens::split_top(v, ',').into_iter()

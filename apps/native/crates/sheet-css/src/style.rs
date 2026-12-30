@@ -556,6 +556,7 @@ impl Default for GridStyle {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectsStyle {
+    pub layers: Vec<crate::effects::Layer>,
     pub background_images: Vec<Image>,
     /// The CSS layer each of those images is: `none` paints nothing but still counts as a layer.
     pub background_layers: Vec<usize>,
@@ -598,6 +599,7 @@ pub struct EffectsStyle {
 impl Default for EffectsStyle {
     fn default() -> Self {
         Self {
+            layers: Vec::new(),
             background_images: Vec::new(),
             background_layers: Vec::new(),
             background_layer_count: 1,
@@ -1648,6 +1650,11 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     s.effects_mut().filter = filter;
                 }
             }
+            crate::effects::PROPERTY => {
+                if let Some(layers) = crate::effects::parse(v) && (!layers.is_empty() || s.effects.is_some()) {
+                    s.effects_mut().layers = layers;
+                }
+            }
             material::PROPERTY => {
                 let material = Material::parse(v);
                 if material.is_some() || s.effects.is_some() {
@@ -1814,6 +1821,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
     if let Some(material) = s.material() {
         s.effects_mut().apply_material(material);
     }
+    if let Some(fx) = s.effects.as_deref_mut() { fx.compose_layers(); }
     // The usual way to write a line limit. Browsers lay its text out as in a block.
     let is = |name: &str, value: &str| get(name).is_some_and(|v| v.trim().eq_ignore_ascii_case(value));
     if s.line_clamp.is_some_and(|n| n > 0) && is("display", "-webkit-box") && is("-webkit-box-orient", "vertical") {

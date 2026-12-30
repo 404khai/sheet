@@ -1350,12 +1350,12 @@ fn asset_row(t: &Theme, ed: &Editor, i: usize, columns: usize) -> El {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn shader_tile(frame: &rune::Pixels, w: f32, h: f32) -> El {
+pub(crate) fn shader_tile(frame: &rune::Pixels, w: f32, h: f32) -> El {
     el().size(w, h).pixels_fit(frame, rune::SurfaceFit::Fill)
 }
 
 #[cfg(target_arch = "wasm32")]
-fn shader_tile(frame: &rune::ElementShader, w: f32, h: f32) -> El {
+pub(crate) fn shader_tile(frame: &rune::ElementShader, w: f32, h: f32) -> El {
     el().size(w, h).shader(frame.clone())
 }
 

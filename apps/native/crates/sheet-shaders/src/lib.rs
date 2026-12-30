@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod custom;
 pub mod element;
 pub mod glsl;
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,6 +36,8 @@ pub use player::{Job, JobKey, Player};
 /// TS gallery's thumbnails do.
 pub const STILL_SECONDS: f32 = 4.0;
 
+pub const OPACITY_ATTRIBUTE: &str = "data-shader-opacity";
+pub const HIDDEN_ATTRIBUTE: &str = "data-shader-hidden";
 pub const NAME_ATTRIBUTE: &str = "data-shader";
 pub const PARAMS_ATTRIBUTE: &str = "data-shader-params";
 const MAX_COLORS: usize = 10;
@@ -53,6 +56,8 @@ pub struct Param {
     /// The range's top for a number; the most colours for a colour list.
     #[serde(default)]
     pub max: Option<f64>,
+    #[serde(default)]
+    pub step: Option<f64>,
     #[serde(default)]
     pub options: Vec<String>,
     /// The uniform a number, colour, choice or toggle sets (`None` for the clock's `speed` and
@@ -154,11 +159,24 @@ impl ParamValue {
 
 /// Parsed params in the shader's own order.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Params(pub Vec<(String, ParamValue)>);
+pub struct Params {
+    pub values: Vec<(String, ParamValue)>,
+    pub custom: Option<std::sync::Arc<custom::Custom>>,
+}
 
 impl Params {
     pub fn get(&self, key: &str) -> Option<&ParamValue> {
-        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.values.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    /// Update one inspector value without serializing unrelated data URLs.
+    pub fn set(&mut self, shader: &Shader, key: &str, value: &Value) {
+        let custom = self.custom.iter().flat_map(|program| &program.params);
+        if let Some(spec) = shader.params.iter().chain(custom).find(|p| p.key == key)
+            && let Some((_, current)) = self.values.iter_mut().find(|(k, _)| k == key)
+        {
+            *current = parse_param(spec, Some(value));
+        }
     }
 
     pub fn number(&self, key: &str) -> f64 {
@@ -170,7 +188,7 @@ impl Params {
 
     /// The address of the picture the shader is given; `None` when it takes or has none.
     pub fn image(&self) -> Option<&str> {
-        self.0.iter().find_map(|(_, v)| match v {
+        self.values.iter().find_map(|(_, v)| match v {
             ParamValue::Image(src) if !src.is_empty() => Some(src.as_str()),
             _ => None,
         })
@@ -183,12 +201,12 @@ impl Params {
 
     /// As the TS editor writes it into `data-shader-params`: keys in spec order.
     pub fn to_json_string(&self) -> String {
-        let parts: Vec<String> = self.0.iter().map(|(k, v)| format!("{}:{}", Value::String(k.clone()), v.to_json())).collect();
+        let parts: Vec<String> = self.values.iter().map(|(k, v)| format!("{}:{}", Value::String(k.clone()), v.to_json())).collect();
         format!("{{{}}}", parts.join(","))
     }
 
     pub fn to_json(&self) -> Value {
-        Value::Object(self.0.iter().map(|(k, v)| (k.clone(), v.to_json())).collect())
+        Value::Object(self.values.iter().map(|(k, v)| (k.clone(), v.to_json())).collect())
     }
 }
 
@@ -225,7 +243,7 @@ fn parse_param(p: &Param, raw: Option<&Value>) -> ParamValue {
 impl Shader {
     /// Fills defaults, clamps ranges and drops unknown keys.
     pub fn parse_params(&self, raw: &Value) -> Params {
-        Params(self.params.iter().map(|p| (p.key.clone(), parse_param(p, raw.get(&p.key)))).collect())
+        Params { values: self.params.iter().map(|p| (p.key.clone(), parse_param(p, raw.get(&p.key)))).collect(), custom: None }
     }
 
     pub fn takes_image(&self) -> bool {
@@ -240,7 +258,7 @@ impl Shader {
 
     /// Whether it moves with `params`. Some shaders take a speed and draw one picture all the same.
     pub fn animates(&self, params: &Params) -> bool {
-        params.number("speed") != 0.0 && self.fragment.contains("u_time")
+        params.number("speed") != 0.0 && (params.custom.is_some() || self.fragment.contains("u_time"))
     }
 
     pub fn defaults(&self) -> Params {
@@ -336,6 +354,11 @@ pub fn shader_color(css: &str) -> [f32; 4] {
     }
 }
 
+/// Opacity of only the shader paint, independent of children and borders.
+pub fn opacity(attributes: &sheet_model::Props) -> f32 {
+    attributes.get(OPACITY_ATTRIBUTE).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(1.).clamp(0., 1.)
+}
+
 /// Whether `node` is a shader box.
 pub fn is_shader(node: Option<&Node>) -> bool {
     matches!(node, Some(Node::Element(e)) if e.attributes.get(NAME_ATTRIBUTE).is_some_and(|n| get(n).is_some()))
@@ -351,7 +374,8 @@ pub fn info(node: Option<&Node>) -> Option<(&'static Shader, Params)> {
 pub fn read(attributes: &sheet_model::Props) -> Option<(&'static Shader, Params)> {
     let shader = get(attributes.get(NAME_ATTRIBUTE)?)?;
     let raw: Value = attributes.get(PARAMS_ATTRIBUTE).and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
-    Some((shader, shader.parse_params(&raw)))
+    let custom = attributes.get(custom::ATTRIBUTE).and_then(|s| custom::Custom::parse(s).ok());
+    Some((shader, shader.with_custom(&raw, custom)))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -406,7 +430,7 @@ pub fn patch_operation(node: Option<&Node>, params: Option<&Value>, width: Optio
                 m.insert(k.clone(), v.clone());
             }
         }
-        attributes.insert(PARAMS_ATTRIBUTE.into(), Some(shader.parse_params(&merged).to_json_string()));
+        attributes.insert(PARAMS_ATTRIBUTE.into(), Some(shader.with_custom(&merged, current.custom).to_json_string()));
     }
     if styles.is_empty() && attributes.is_empty() {
         return None;

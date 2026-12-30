@@ -76,6 +76,27 @@ pub fn element(shader: &Shader, params: &Params, source: &ShaderSpec, picture: O
             }
         };
     }
+    let linked;
+    let source = if let Some(program) = &params.custom {
+        let mut load = String::from("main_1();\n    var sheet_inputs: array<vec4f, 8>;\n");
+        for (i, value) in program.values(params).into_iter().enumerate() {
+            let at = uniforms.len();
+            let slot = |n: usize| format!("sheet_p[{}][{}]", n / 4, n % 4);
+            let expression = if program.params[i].kind == crate::ParamKind::Color {
+                uniforms = uniforms.vec2(packed_color(value));
+                format!("sheet_color({}, {})", slot(at), slot(at + 1))
+            } else {
+                uniforms = uniforms.f32(value[0]);
+                format!("vec4f({}, 0., 0., 0.)", slot(at))
+            };
+            load.push_str(&format!("    sheet_inputs[{i}] = {expression};\n"));
+        }
+        load.push_str("    fragColor = sheet_finish(fragColor, sheet_at, u_time, u_resolution, sheet_inputs);");
+        let mut wgsl = source.source().replace("main_1();", &load);
+        wgsl.push_str(&program.library);
+        linked = ShaderSpec::new(wgsl);
+        &linked
+    } else { source };
     let mut out = ElementShader::new(source).uniforms(uniforms).clock(speed != 0.0);
     let blank = OnceLock::new();
     for sampler in crate::glsl::samplers(&shader.fragment) {
@@ -174,7 +195,7 @@ pub fn wgsl(shader: &Shader) -> Result<String, String> {
 
 /// Writes `with` over the arguments and body of function `name`.
 #[cfg(not(target_arch = "wasm32"))]
-fn body(out: &mut String, name: &str, with: &str) -> Result<(), String> {
+pub(crate) fn body(out: &mut String, name: &str, with: &str) -> Result<(), String> {
     let missing = || format!("naga dropped {name}");
     let start = out.find(&format!("fn {name}(")).ok_or_else(missing)? + 3 + name.len();
     let end = start + out[start..].find("\n}\n").ok_or_else(missing)? + 3;

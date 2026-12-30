@@ -2025,8 +2025,8 @@ impl Shell {
     }
 }
 
-fn media_layer(frame: MediaFrame, w: f32, h: f32, radii: &Radii) -> El {
-    let layer = el().size(w, h);
+fn media_layer(node: &Styled, frame: MediaFrame, w: f32, h: f32, radii: &Radii) -> El {
+    let layer = el().size(w, h).opacity(sheet_shaders::opacity(&node.attributes));
     clipped(el().absolute(0.0, 0.0).size(w, h).child(match frame {
         MediaFrame::Pixels(px) => layer.pixels_fit(&px, rune::SurfaceFit::Fill),
         MediaFrame::Shader(shader) => layer.fill(Color::BLACK).shader(shader.hide_while_compiling()),
@@ -2306,7 +2306,6 @@ impl Paint<'_> {
         }
         let radii = corners_elliptical(s, w, h);
         let mut content = Vec::with_capacity(children.len() + 1);
-        content.extend(media.map(|px| media_layer(px, w, h, &radii)));
         if let Some(control) = control {
             content.push(control.draw(w, h));
         } else if has_svg {
@@ -2336,12 +2335,13 @@ impl Paint<'_> {
             e = e.children(content);
         } else {
             let fx = s.effects.as_deref().filter(|_| s.visible);
-            let shell = Shell {
+            let mut shell = Shell {
                 radii, fill, border: border.filter(|_| !split).map(|(widths, ink)| (widths, ink, None)), sides: split,
                 shadows: fx.filter(|_| depth == 0 && lod > 0.15).map_or(Vec::new(), |fx| record::shadows(s, fx)),
                 layers: self.layers(fx.filter(|_| has_bg_layers).map_or(Vec::new(), |fx| background_layers(s, w, h, b.padding, fx)), s, w, h, b.padding, &radii),
                 clips: clips && holds, soft: false,
             };
+            shell.layers.extend(media.map(|px| media_layer(node, px, w, h, &radii)));
             let effects = effect::Effects::new(s, true, effect::Keep::Never, || self.holds_pictures(i));
             let layered = holds || has_svg || has_bg_layers || shell.layered(w, h);
             e = effects.apply(shell.around(e, s, w, h, content), w, h, &effect::masks(self.doc, self.styled, b, self.images), layered, el);
@@ -2408,7 +2408,7 @@ impl Paint<'_> {
                 let [tx, ty, tw, th] = child.rect;
                 let text = self.text(text, run, b.children[0], tw, th);
                 let text = if let Some(px) = self.media_frame(id, node, w, h) {
-                    base().child(media_layer(px, w, h, &corners_elliptical(s, w, h))).child(text.absolute(tx - x, ty - y))
+                    base().child(media_layer(node, px, w, h, &corners_elliptical(s, w, h))).child(text.absolute(tx - x, ty - y))
                 } else {
                     text.key(id.to_owned()).absolute(tx - parent[0], ty - parent[1])
                 };
@@ -2427,7 +2427,6 @@ impl Paint<'_> {
             _ => b.children.len(),
         };
         let mut content = Vec::with_capacity(count + 1);
-        content.extend(media.map(|px| media_layer(px, w, h, &radii)));
         if s.visible {
             match group.leaf.map(|leaf| *leaf) {
                 Some(Leaf::Svg(shape)) => content.push(el().absolute(0.0, 0.0).size(w, h).shape(shape)),
@@ -2478,7 +2477,11 @@ impl Paint<'_> {
                 radii, fill: group.fill, border: group.border, sides: group.sides, shadows: group.shadows,
                 layers: self.layers(group.layers, s, w, h, b.padding, &radii), clips: group.clips, soft: false,
             };
-            let still = wrapper.is_none() && !b.unclipped_svg
+            // Shader fills belong above the CSS background and below inset
+            // shadows, borders and children. A moving fill cannot cache a blur.
+            let has_media = media.is_some();
+            shell.layers.extend(media.map(|px| media_layer(node, px, w, h, &radii)));
+            let still = !has_media && wrapper.is_none() && !b.unclipped_svg
                 && s.effects.as_deref().is_some_and(|fx| fx.filter_blur() > 0.0 && fx.backdrop_filter.is_empty())
                 && b.children.iter().all(|&child| {
                     let [left, top, right, bottom] = self.layout.boxes[child].paint_bounds;
@@ -2490,7 +2493,7 @@ impl Paint<'_> {
             let nested = effects.nested();
             shell.soft = effects.soft();
             let own = if nested { el().absolute(0.0, 0.0).size(w.max(0.0), h.max(0.0)) } else { base() };
-            let layered = layered || shell.layered(w, h);
+            let layered = layered || has_media || shell.layered(w, h);
             let e = effects.apply(shell.around(own, s, w, h, content), w, h, &effect::masks(self.doc, self.styled, b, self.images), layered, &base);
             effect::backdrop(e, s, &radii, [w, h], nested, self.blur_allowed, base)
         };
@@ -2510,7 +2513,7 @@ impl Paint<'_> {
     fn holds_live(&self, i: usize, live: &dyn Fn(&str) -> Option<El>) -> bool {
         self.layout.boxes[i].children.iter().any(|&child| {
             let id = self.styled.nodes[self.layout.boxes[child].styled].node_id();
-            id.and_then(live).is_some() || self.holds_live(child, live)
+            id.and_then(live).is_some() || id.and_then(|id| self.media.frame(id)).is_some() || self.holds_live(child, live)
         })
     }
 

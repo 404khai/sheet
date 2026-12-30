@@ -2,6 +2,7 @@
 //! blend modes.
 
 use sheet_css::Rgba;
+use sheet_css::effects::Kind;
 use sheet_css::paint::{Blend, FilterOp, Mix, Shadow};
 use sheet_css::style::{ComputedStyle, EffectsStyle};
 
@@ -101,6 +102,27 @@ impl Writer<'_> {
                         chain.last = chain.add(Element::new("feColorMatrix").with("in", chain.last.clone()).with("type", "matrix").with("values", nums(rows.as_flattened())));
                     }
                 }
+            }
+        }
+        for layer in s.effects.iter().flat_map(|fx| &fx.layers).filter(|l| !l.hidden) {
+            match layer.kind {
+                Kind::Overlay => {
+                    let Rgba { r, g, b, a } = layer.color;
+                    let k = 1. - a;
+                    let rows = [k,0.,0.,0.,r*a, 0.,k,0.,0.,g*a, 0.,0.,k,0.,b*a, 0.,0.,0.,1.,0.];
+                    chain.last = chain.add(Element::new("feColorMatrix").with("in", chain.last.clone()).with("type", "matrix").with("values", nums(&rows)));
+                }
+                Kind::Noise => {
+                    // A grain of the same size, clipped to the original alpha.
+                    let texture = chain.add(Element::new("feTurbulence").with("type", "fractalNoise").with("baseFrequency", 0.7 / layer.size));
+                    let gray = chain.add(Element::new("feColorMatrix").with("in", texture).with("type", "matrix")
+                        .with("values", "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 1"));
+                    let mask = chain.add(Element::new("feComposite").with("in", gray).with("in2", chain.last.clone()).with("operator", "in"));
+                    let weight = layer.amount / 100.;
+                    chain.last = chain.add(Element::new("feComposite").with("in", mask).with("in2", chain.last.clone())
+                        .with("operator", "arithmetic").with("k2", weight).with("k3", 1. - weight));
+                }
+                _ => {}
             }
         }
         (!chain.steps.is_empty()).then(|| self.filter(area, chain.steps))
@@ -207,7 +229,7 @@ impl Writer<'_> {
             return if isolates { g.with("style", "isolation:isolate") } else { g };
         };
         let filters: Vec<FilterOp> = fx.filter.iter().copied().filter(|op| takes(op)).collect();
-        if !filters.is_empty() {
+        if !filters.is_empty() || fx.layers.iter().any(|l| !l.hidden && matches!(l.kind, Kind::Noise | Kind::Overlay)) {
             let [x, y] = self.origin;
             let drawn = Ink::new(self.scene, self.declared, self.ratio).inside(i, Affine::translate(-x, -y));
             if let Some(filter) = self.filter_chain(s, &filters, drawn) {

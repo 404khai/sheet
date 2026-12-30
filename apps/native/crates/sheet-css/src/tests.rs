@@ -1998,3 +1998,24 @@ fn input_inside_a_list_reaches_the_page_only_when_the_page_could_match() {
         assert_eq!(list[0].input_reaches_page(page), reaches, "{selector}");
     }
 }
+
+#[test]
+fn editable_effects_keep_authored_filters_and_hidden_settings() {
+    use crate::effects::{self, Kind, Layer};
+    let mut list = Kind::ALL.map(Layer::new);
+    list[1].hidden = true;
+    list[1].x = -19.;
+    let css = effects::css(&list);
+    assert_eq!(effects::css(&effects::parse(&css).expect("round trip")), css);
+    let s = style_of(&format!("<div style='box-shadow:1px 2px red;filter:brightness(.7);backdrop-filter:saturate(2);-sheet-effects:{css}'></div>"));
+    let fx = s.effects.as_deref().expect("layers");
+    assert_eq!(fx.layers.len(), 9);
+    assert_eq!(fx.shadows.len(), 6);
+    assert_eq!(fx.shadows[0].x, 1.);
+    assert_eq!(fx.shadows.iter().filter(|s| s.inset).count(), 3);
+    assert_eq!(fx.filter.len(), 2);
+    assert_eq!(fx.backdrop_filter.len(), 2);
+    for bad in ["noise(NaN% 2px)", "blur(-2px)", "bevel(20px)", "noise(30% 0px)", "unknown(1)"] {
+        assert!(effects::parse(bad).is_none());
+    }
+}

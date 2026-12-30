@@ -9,6 +9,7 @@
 pub mod cascade;
 pub mod color;
 pub mod container;
+pub mod effects;
 pub mod length;
 pub mod paint;
 pub mod rules;
