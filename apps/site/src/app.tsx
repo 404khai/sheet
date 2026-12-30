@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Agents } from './agents'
 import { Christmas } from './christmas'
-import { detectPlatform, REPO, WEB_CAPTURE, WEB_EDITOR } from './download'
+import { detectMacChip, detectPlatform, macChipIds, macChips, macDownload, REPO, WEB_CAPTURE, WEB_EDITOR, type MacChip } from './download'
 import { Comparison } from './comparison'
 import { Credits } from './credits'
 import { DownloadDialog } from './download-dialog'
@@ -23,6 +23,9 @@ import { PaperPlane } from './sticker'
 import { chooseTheme, currentTheme, followSystem } from './theme'
 
 const platform = detectPlatform()
+const macChip = platform === 'macOS' ? detectMacChip() : null
+
+type DownloadProps = { chip: MacChip | null | undefined; onChoose: () => void }
 
 function Brand() {
   return (
@@ -101,7 +104,7 @@ const links = [
   ['faq', 'book', 'FAQ'],
 ] as const
 
-function Header({ onDownload, onTheme }: { onDownload: () => void; onTheme: () => void }) {
+function Header({ onTheme, ...download }: DownloadProps & { onTheme: () => void }) {
   const mast = useRef<HTMLElement>(null)
   const menu = useRef<HTMLDetailsElement>(null)
   useEffect(() => {
@@ -171,24 +174,37 @@ function Header({ onDownload, onTheme }: { onDownload: () => void; onTheme: () =
           <Icon name="moon" />
           <Icon name="sun" />
         </button>
-        <button className="small-download" aria-haspopup="dialog" onClick={onDownload}>
-          {t('Download')} <DownloadIcon />
-        </button>
+        <DownloadButton compact {...download} />
       </div>
     </header>
   )
 }
 
-function DownloadButton({ onClick }: { onClick: () => void }) {
+function DownloadButton({ compact, chip, onChoose }: DownloadProps & { compact?: boolean }) {
+  const className = compact ? 'small-download' : 'button primary'
+  const label = platform ? t('Download for {0}', platform === 'macOS' ? 'Mac' : platform) : t('Download Sheet')
+  const content = compact
+    ? <>{t('Download')} <DownloadIcon /></>
+    : <>{platform ? <PlatformMark target={platform} /> : <DownloadIcon />}{label}</>
+
+  if (platform !== 'macOS') {
+    return <button className={className} aria-haspopup="dialog" onClick={onChoose}>{content}</button>
+  }
+  if (chip === undefined) return <button className={className} aria-busy="true" disabled>{content}</button>
+  if (chip) return <a className={className} data-ruido="stamp" href={macDownload(chip)}>{content}</a>
+
   return (
-    <button className="button primary" aria-haspopup="dialog" onClick={onClick}>
-      {platform ? <PlatformMark target={platform} /> : <DownloadIcon />}
-      {platform ? t('Download for {0}', platform === 'macOS' ? 'Mac' : platform) : t('Download Sheet')}
-    </button>
+    <span className={`${className} mac-downloads`} role="group" aria-label={label}>
+      {macChipIds.map(key => (
+        <a key={key} href={macDownload(key)} data-ruido="stamp" aria-label={`${label} · ${t(macChips[key])}`}>
+          <DownloadIcon />{t(macChips[key])}
+        </a>
+      ))}
+    </span>
   )
 }
 
-function Closing({ onDownload }: { onDownload: () => void }) {
+function Closing(download: DownloadProps) {
   return (
     <section className="closing" id="download">
       <img className="closing-art" loading="lazy" src="/art/murmur-type.webp" alt="" />
@@ -196,9 +212,9 @@ function Closing({ onDownload }: { onDownload: () => void }) {
       <img className="closing-logo" src="/sheet.png?v=kit" width="80" height="80" alt="" />
       <h2>{t('Start with a blank Sheet.')}</h2>
       <p className="intro">{t('Free and open source. No account needed.')}</p>
-      <DownloadButton onClick={onDownload} />
+      <DownloadButton {...download} />
       <div id="platforms">
-        <button onClick={onDownload} aria-haspopup="dialog">{t('macOS, Windows & Linux')} <Icon name="next" /></button>
+        <button onClick={download.onChoose} aria-haspopup="dialog">{t('macOS, Windows & Linux')} <Icon name="next" /></button>
       </div>
     </section>
   )
@@ -207,10 +223,12 @@ function Closing({ onDownload }: { onDownload: () => void }) {
 export function App() {
   useLanguage()
   const [downloading, setDownloading] = useState(false)
+  const [chip, setChip] = useState<MacChip | null>()
   const [agent, setAgent] = useState<Agent>('Claude Code')
   const [source, setSource] = useState<ImportSource>('Figma')
   const [other, setOther] = useState<Competitor>('Figma')
   const [theme, setTheme] = useState(currentTheme)
+  useEffect(() => { macChip?.then(setChip) }, [])
   useEffect(() => followSystem(setTheme), [])
   useEffect(bindSounds, [])
 
@@ -245,12 +263,13 @@ export function App() {
     return () => window.removeEventListener('hashchange', redirectGuide)
   }, [])
 
+  const download = { chip, onChoose: open }
   return (
     <>
       <a href="#main" className="skip">{t('Skip to content')}</a>
-      <Header onDownload={open} onTheme={switchTheme} />
+      <Header {...download} onTheme={switchTheme} />
       <main id="main">
-        <Showcase download={<DownloadButton onClick={open} />} agent={agent} onCompare={compare} onTheme={switchTheme} />
+        <Showcase download={<DownloadButton {...download} />} agent={agent} onCompare={compare} onTheme={switchTheme} />
         <Comparison other={other} select={compare} />
         <div id="features">
           <ImportDesign source={source} select={setSource} />
@@ -266,9 +285,9 @@ export function App() {
         </div>
         <Questions />
         <Credits />
-        <Closing onDownload={open} />
+        <Closing {...download} />
       </main>
-      {downloading && <DownloadDialog initial={platform ?? 'macOS'} onClose={() => {
+      {downloading && <DownloadDialog initial={platform ?? 'macOS'} initialChip={chip ?? 'arm64'} onClose={() => {
         playSound('close')
         setDownloading(false)
       }} />}

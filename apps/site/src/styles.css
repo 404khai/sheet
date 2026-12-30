@@ -363,6 +363,23 @@ img, svg {
 }
 .primary .mark { font-size: 1.15em; }
 
+.mac-downloads:is(.button, .small-download) {
+  padding: 0;
+  gap: 0;
+  align-items: stretch;
+}
+.mac-downloads a {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  padding-inline: 1em;
+}
+.mac-downloads a:first-child { border-top-left-radius: inherit; border-bottom-left-radius: inherit; }
+.mac-downloads a:last-child { border-top-right-radius: inherit; border-bottom-right-radius: inherit; border-left: 1px solid #fff6; }
+.mac-downloads a:focus-visible { outline: 2px solid white; outline-offset: -4px; }
+.mac-downloads a:hover { background-color: #ffffff20; }
+.mac-downloads a:active { background-color: #00308030; }
+
 .showcase {
   position: relative;
   overflow: clip;
@@ -695,9 +712,8 @@ html:has(dialog[open]) { overflow: hidden; }
 .download-inner .build-note { margin-top: 16px; font-size: 0.84375rem; text-wrap: balance; }
 .build-note a { display: inline-flex; align-items: center; gap: 3px; }
 
-.download-inner:has(.mac-install) .install { min-height: 0; padding: 20px 0 16px; }
+.download-inner:has(.chips) .install { min-height: 0; padding: 20px 0 16px; }
 .install-options { margin-top: 18px; border-block: 1px solid var(--line); text-align: left; }
-.mac-help + .mac-help { border-top: 1px solid var(--line); }
 .mac-help summary {
   -webkit-tap-highlight-color: transparent;
   display: flex;
@@ -719,9 +735,6 @@ html:has(dialog[open]) { overflow: hidden; }
 }
 .mac-help[open] summary::after { transform: rotate(-135deg); }
 .mac-help > div { margin-bottom: 14px; }
-.mac-install { display: grid; gap: 10px; }
-.mac-install p { font-size: .875rem; }
-.mac-install a { color: var(--blue); text-decoration: underline; }
 .install-command {
   display: flex;
   align-items: center;
@@ -787,6 +800,10 @@ html:has(dialog[open]) { overflow: hidden; }
   .hero .button { min-height: 49px; }
   .showcase figure { max-width: max(804px, 127vh); }
 }
+@media (max-width: 1160px) {
+  .mast:has(.mac-downloads) nav > a[href^=https] { display: none; }
+  .mast:has(.mac-downloads) .section-links .menu-docs { display: flex; }
+}
 @media (max-width: 1100px) {
   .mast { gap: 18px; width: calc(100% - 64px); }
   .mast nav { gap: 18px; }
@@ -851,7 +868,8 @@ html:has(dialog[open]) { overflow: hidden; }
   .mast { width: calc(100% - 30px); gap: 6px; }
   .mast-actions { gap: 1px; }
   .mast .icon-button, .github { width: 34px; min-width: 34px; }
-  .hero .button { font-size: .875rem; padding: 0 13px; }
+  .hero .button { font-size: .875rem; }
+  .hero .button:not(.mac-downloads) { padding: 0 13px; }
   :lang(ja) .hero .intro { font-size: .92rem; word-break: normal; }
   .hero:lang(ja) .actions { display: grid; width: fit-content; }
   .chapters button { font-size: .6875rem; }

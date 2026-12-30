@@ -363,9 +363,6 @@ export const messages = {
   'Extract the archive and open Sheet.exe. Windows may flag the unsigned app.': ['압축을 풀고 Sheet.exe를 여세요. 서명되지 않은 앱이라 Windows에서 경고가 표시될 수 있습니다.', 'アーカイブを展開し、Sheet.exeを開きます。署名がないため、Windowsで警告が表示されることがあります。', '解压归档并打开 Sheet.exe。应用未签名，Windows 可能会发出警告。'],
   'Make the AppImage executable in its file properties, then open it to launch Sheet.': ['파일 속성에서 AppImage를 실행 가능하게 설정한 뒤 열어서 Sheet을 실행하세요.', 'ファイルのプロパティでAppImageを実行可能にしてから、開いてSheetを起動します。', '在文件属性中将 AppImage 设为可执行，然后打开以启动 Sheet。'],
   'Extract the archive and run Sheet/sheet. Requires Vulkan and Wayland or X11.': ['압축을 풀고 Sheet/sheet를 실행하세요. Vulkan과 Wayland 또는 X11이 필요합니다.', 'アーカイブを展開し、Sheet/sheetを実行します。Vulkanと、WaylandまたはX11が必要です。', '解压归档并运行 Sheet/sheet。需要 Vulkan 以及 Wayland 或 X11。'],
-  'Sheet isn’t notarized by Apple. If macOS blocks Sheet and you trust this download, run this command in Terminal to remove quarantine.': ['Sheet은 Apple의 공증을 받지 않았습니다. macOS가 Sheet을 차단하고 이 다운로드를 신뢰한다면, 터미널에서 이 명령어를 실행해 격리를 해제하세요.', 'SheetはAppleの公証を受けていません。macOSにブロックされ、このダウンロードを信頼できる場合は、ターミナルで次のコマンドを実行して隔離を解除してください。', 'Sheet 未经 Apple 公证。如果 macOS 阻止 Sheet 而你信任此下载，请在终端运行此命令以解除隔离。'],
-  'Copy quarantine command': ['격리 해제 명령어 복사', '隔離解除コマンドをコピー', '复制解除隔离命令'],
-  'Enter your administrator password if prompted. Or choose <a>Open Anyway</a> in System Settings → Privacy & Security.': ['요청이 나타나면 관리자 암호를 입력하세요. 또는 시스템 설정 → 개인정보 보호 및 보안에서 <a>그래도 열기</a>를 선택하세요.', '求められたら管理者パスワードを入力してください。または、システム設定 → プライバシーとセキュリティで<a>このまま開く</a>を選択します。', '如有提示，请输入管理员密码。也可以在“系统设置 → 隐私与安全性”中选择<a>仍要打开</a>。'],
   'Close': ['닫기', '閉じる', '关闭'],
   'Free and open source. No account required.': ['무료 오픈소스입니다. 계정이 필요 없습니다.', '無料のオープンソース。アカウントは不要です。', '免费开源，无需账户。'],
   'Operating system': ['운영체제', 'オペレーティングシステム', '操作系统'],
@@ -383,6 +380,5 @@ export const messages = {
   'The native preview may be ahead of the latest release.': ['네이티브 미리보기는 최신 릴리스보다 앞서 있을 수 있습니다.', 'ネイティブ版のプレビューは最新リリースより進んでいる場合があります。', '原生预览可能领先于最新版本。'],
   'Build from source': ['소스에서 빌드', 'ソースからビルド', '从源代码构建'],
   'Install with Homebrew': ['Homebrew로 설치하기', 'Homebrewでインストール', '用 Homebrew 安装'],
-  'If macOS blocks Sheet': ['macOS에서 Sheet을 차단하는 경우', 'macOSにブロックされた場合', '如果 macOS 阻止打开 Sheet'],
   'Copy Homebrew command': ['Homebrew 명령어 복사', 'Homebrewコマンドをコピー', '复制 Homebrew 命令'],
 } as const satisfies Record<string, readonly [ko: string, ja: string, zh: string]>

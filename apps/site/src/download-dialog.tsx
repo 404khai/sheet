@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { getRelease, macChips, platforms, RELEASES, REPO, type MacChip, type Platform } from './download'
-import { rich, t } from './i18n'
+import { getRelease, macChipIds, macChips, platforms, RELEASES, REPO, type MacChip, type Platform } from './download'
+import { t } from './i18n'
 import { DownloadIcon, Icon } from './icons'
-import { HomebrewInstall, InstallCommand } from './install-command'
-import { playSound } from './sounds'
+import { HomebrewInstall } from './install-command'
 import { PlatformMark } from './marks'
 
 function instructions(platform: Platform, file: string) {
@@ -20,30 +19,13 @@ function instructions(platform: Platform, file: string) {
     : t('Extract the archive and run Sheet/sheet. Requires Vulkan and Wayland or X11.')
 }
 
-function MacInstall() {
-  return (
-    <details className="mac-help" onToggle={event => playSound(event.currentTarget.open ? 'open' : 'close')}>
-      <summary>{t('If macOS blocks Sheet')}</summary>
-      <div className="mac-install">
-        <p>
-          {t('Sheet isn’t notarized by Apple. If macOS blocks Sheet and you trust this download, run this command in Terminal to remove quarantine.')}
-        </p>
-        <InstallCommand text="sudo xattr -d com.apple.quarantine /Applications/Sheet.app" label={t('Copy quarantine command')} />
-        <p>
-          {rich('Enter your administrator password if prompted. Or choose <a>Open Anyway</a> in System Settings → Privacy & Security.', {
-            a: (text) => <a href="https://support.apple.com/en-us/102445">{text}</a>,
-          })}
-        </p>
-      </div>
-    </details>
-  )
-}
+type DialogProps = { initial: Platform; initialChip: MacChip; onClose: () => void }
 
-export function DownloadDialog({ initial, onClose }: { initial: Platform; onClose: () => void }) {
+export function DownloadDialog({ initial, initialChip, onClose }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const [platform, setPlatform] = useState(initial)
   const [release, setRelease] = useState<Awaited<ReturnType<typeof getRelease>> | null>()
-  const [chip, setChip] = useState<MacChip>('arm64')
+  const [chip, setChip] = useState(initialChip)
   const file = release?.file(platform, chip)
   const noIntelBuild = platform === 'macOS' && chip === 'x64' && release && !file
 
@@ -80,7 +62,7 @@ export function DownloadDialog({ initial, onClose }: { initial: Platform; onClos
         </div>
         {platform === 'macOS' && (
           <div className="platforms chips" role="group" aria-label={t('Mac chip')}>
-            {(Object.keys(macChips) as MacChip[]).map((name) => (
+            {macChipIds.map((name) => (
               <button key={name} data-ruido={chip === name ? undefined : 'select'} aria-pressed={chip === name} onClick={() => setChip(name)}>{t(macChips[name])}</button>
             ))}
           </div>
@@ -105,11 +87,8 @@ export function DownloadDialog({ initial, onClose }: { initial: Platform; onClos
         ) : (
           <a className="button primary" data-ruido="stamp" href={`${RELEASES}/latest`}>{t('Find downloads on GitHub')} <Icon name="arrow" /></a>
         )}
-        {platform === 'macOS' && (
-          <div className="install-options">
-            {chip === 'arm64' && <HomebrewInstall />}
-            <MacInstall />
-          </div>
+        {platform === 'macOS' && chip === 'arm64' && (
+          <div className="install-options"><HomebrewInstall /></div>
         )}
         <p className="build-note">
           {release?.native === false && `${t('The editor shown here is newer than {0}.', release.version)} `}

@@ -8,7 +8,7 @@
     "build": "vite build",
     "deploy": "vite build && wrangler deploy",
     "deploy:sponsors": "vite build --mode sponsors && wrangler deploy -c wrangler.sponsors.jsonc",
-    "test": "node --test worker/*.test.mjs",
+    "test": "node --test src/*.test.mjs worker/*.test.mjs",
     "check": "tsc --noEmit && tsc -p worker"
   },
   "dependencies": {
