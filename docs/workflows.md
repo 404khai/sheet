@@ -170,6 +170,43 @@ A page with working controls, prototype interactions, interactive CSS or playabl
 - **UI kit controls:** Comboboxes, selects, menus, popovers, dialogs, tooltips, tabs, accordions, checkboxes, switches, radios and toggles from a UI kit work in both native and browser Play. What a closed control opens is a hidden layer beside it. Their motion comes too: opening and closing animations, transitions, loops, and what the `motion` package animates on load, hover and press. Place the **Closed** example of a dialog to open it from its button. Controls placed with an earlier version of Sheet have to be placed again.
 - **No JavaScript execution:** Imported JSX layers play through Sheet's native interaction records and CSS engine, not a JS runtime.
 
+### Try a mobile app on the canvas
+
+Choose **Live** at the top right of the canvas. Phone and tablet presets offer the switch even with the casing hidden. Tap a control directly or use the expand arrows above the screen. Return to **Design** to discard the preview state and edit the same layers.
+
+| [Watch the iPhone demo · 18 seconds](images/mobile-live-iphone.mp4) | [Watch the Pixel demo · 16 seconds](images/mobile-live-pixel.mp4) |
+| --- | --- |
+| [![Tide alerts, switches and a slider above the Liquid Glass tabs](images/mobile-live-iphone.png)](images/mobile-live-iphone.mp4) | [![A departure list with two saved trains, alerts on and a station name entered](images/mobile-live-pixel.png)](images/mobile-live-pixel.mp4) |
+| Drag across a fixed tab bar and release on a tab to select it. Release outside the bar to cancel. | Swipe a list without tapping its rows. A vertical swipe starting on a switch scrolls the list. A horizontal drag moves the switch. |
+
+Use native inputs for sliders and switches. A label can wrap its checkbox or reference it with `for`. For custom controls, use `aria-pressed` on a toggle button or `role="switch"` with `aria-checked`. A glass material gives a surface its appearance. Add a control or prototype action to define what a tap does.
+
+To try a two-tab prototype, paste this HTML inside a phone frame. Each tab names its panel with `aria-controls`. The selection moves on release and the inactive panel stays hidden.
+
+```html
+<style>
+  .modes { display:flex; padding:5px; border-radius:28px; -sheet-material:liquid-glass }
+  .modes button { flex:1; height:44px; border:0; border-radius:22px; background:transparent }
+  .modes [aria-selected=true] { background:#173653; color:white }
+  .modes button:active { background:#407598; color:white }
+</style>
+<div style="padding:80px 24px; background:#dcecff; height:100%">
+  <nav role="tablist" class="modes">
+    <button role="tab" aria-selected="true" aria-controls="today">Today</button>
+    <button role="tab" aria-selected="false" aria-controls="alerts">Alerts</button>
+  </nav>
+  <p id="today">High tide at 8:16 am</p>
+  <div id="alerts" hidden>
+    <label style="display:flex; align-items:center; gap:12px; height:64px">
+      High tide <input type="checkbox" role="switch">
+    </label>
+    <input type="range" min="15" max="120" value="45" step="5" aria-label="Minutes before high tide">
+  </div>
+</div>
+```
+
+Live runs the editable Sheet design. Use [Expo](#expo-and-react-native) to try the exported React Native code on a device.
+
 ## Import designs and HTML
 
 - **Figma clipboard:** Copy layers in Figma Design and paste directly on the Sheet canvas. If image fills are missing from clipboard data, import a local `.fig` file or a Figma link instead.
@@ -269,6 +306,8 @@ Select a visible top-level phone or tablet frame and open [**Export → Code →
 Edit the screen functions and React Native styles in `App.tsx`. They use measured positions scaled to the device width, native scrolling, safe areas, inputs and supported prototype actions. The [same design running in Expo Go on Android](./images/export-expo-android.png) uses the device’s own status bar. Sheet’s simulated clock, camera, battery and signal indicators stay on the canvas. Imported status-bar groups explicitly named at the top of a screen are omitted too. Review text wrapping with the device fonts. Icons and pictures become PNGs. Add remote images to Assets before exporting.
 
 Timed actions start when a screen opens. Changing the visible content keeps the original deadlines. An interaction that changes another screen’s layers needs shared state in your app. Sheet flags these interactions and missing artwork in `export-notes.json` and in comments above the copied TSX.
+
+For long settings lists, prefer native inputs such as `<input type="checkbox" role="switch">`. Each one keeps its own value on the device. Custom ARIA toggles can require a separate layout for every combination. If they exceed the export budget of 24 states per screen or 4,096 layers per project, Sheet retries with those inferred toggles static and reports a warning. They still work in Live.
 
 Sheet generates this code on request. Changes to exported files stay in the Expo project.
 
