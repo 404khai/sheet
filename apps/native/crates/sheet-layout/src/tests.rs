@@ -688,6 +688,6 @@ fn identical_style_and_box_indices_share_storage_without_aliasing_anonymous_rows
 #[test]
 fn capitalize_starts_each_word_after_punctuation() {
     use sheet_css::style::TextTransform;
-    let got = crate::text::transform("hello-world foo.bar (baz) 'qux' foo's 3d a_b", TextTransform::Capitalize);
-    assert_eq!(got, "Hello-World Foo.Bar (Baz) 'Qux' Foo's 3d A_b");
+    let got = crate::text::transform("hello-world foo.bar (baz) 'qux' foo's can\u{2019}t cafe\u{301}ine co\u{00AD}op 3d a_b", TextTransform::Capitalize);
+    assert_eq!(got, "Hello-World Foo.Bar (Baz) 'Qux' Foo's Can\u{2019}t Cafe\u{301}ine Co\u{00AD}op 3d A_b");
 }

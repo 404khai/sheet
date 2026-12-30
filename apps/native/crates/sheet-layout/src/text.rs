@@ -191,6 +191,21 @@ pub fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
+fn stays_in_word(c: char) -> bool {
+    is_bidi_control(c)
+        || matches!(
+            c,
+            '_' | '\'' | '\u{2019}'
+                | '\u{00AD}' | '\u{061C}' | '\u{200C}'..='\u{200F}' | '\u{2060}'..='\u{2065}' | '\u{FEFF}'
+                | '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0489}'
+                | '\u{0591}'..='\u{05BD}' | '\u{05BF}' | '\u{05C1}'..='\u{05C2}' | '\u{05C4}'..='\u{05C5}' | '\u{05C7}'
+                | '\u{0610}'..='\u{061A}' | '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{06D6}'..='\u{06DC}' | '\u{06DF}'..='\u{06E4}' | '\u{06E7}'..='\u{06E8}' | '\u{06EA}'..='\u{06ED}'
+                | '\u{0900}'..='\u{0903}' | '\u{093A}'..='\u{094F}' | '\u{0951}'..='\u{0957}' | '\u{0962}'..='\u{0963}'
+                | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}'
+                | '\u{FE00}'..='\u{FE0F}' | '\u{FE20}'..='\u{FE2F}' | '\u{E0100}'..='\u{E01EF}'
+        )
+}
+
 pub fn transform(text: &str, t: TextTransform) -> String {
     match t {
         TextTransform::None => text.to_owned(),
@@ -207,7 +222,7 @@ pub fn transform(text: &str, t: TextTransform) -> String {
                     out.push(c);
                     if c.is_alphanumeric() {
                         start = false;
-                    } else if c != '_' && c != '\'' {
+                    } else if !stays_in_word(c) {
                         start = true;
                     }
                 }
