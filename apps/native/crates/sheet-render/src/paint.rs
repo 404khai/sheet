@@ -172,6 +172,11 @@ pub enum Skip<'a> {
 pub trait Media {
     fn frame(&self, node: &str) -> Option<MediaFrame>;
 
+    /// Whether a frame returned by [`frame`](Self::frame) is a shader fill rather than scene media.
+    fn is_shader(&self, _node: &str) -> bool {
+        true
+    }
+
     /// Captures can cull and budget a still before it is built.
     fn three_still(&self, _node: &str, images: &crate::Images, data: &str, size: [u32; 2]) -> Result<Option<rune::Pixels>, &'static str> {
         images.three.get_or_init(Default::default).get(data, size).map(Some)
@@ -2060,8 +2065,7 @@ enum Children<'a> {
 impl Paint<'_> {
     fn media_frame(&self, id: &str, node: &Styled, w: f32, h: f32) -> Option<(MediaFrame, bool)> {
         if !node.style.visible { return None; }
-        let is_shader = node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE);
-        self.media.frame(id).map(|frame| (frame, is_shader)).or_else(|| {
+        self.media.frame(id).map(|frame| (frame, self.media.is_shader(id))).or_else(|| {
             let data = node.attributes.get(sheet_model::three::ATTRIBUTE)?;
             // Supersample silhouettes on a 1x display. The still cache caps large layers.
             let size = crate::three::still_size(w, h, self.scale.max(2.));

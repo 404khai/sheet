@@ -128,9 +128,17 @@ impl Custom {
         {
             return Err("Use only WGSL functions, constants and small local arrays".into());
         }
-        // Private names are isolated from the generated Paper program.
+        // Private names are isolated from the generated Paper program and ABI entry.
         for (_, f) in module.functions.iter_mut() {
-            if let Some(name) = &mut f.name && name != "sheet_finish" { name.insert_str(0, "sheet_user_"); }
+            if f.name.as_deref() != Some("sheet_finish") {
+                if let Some(name) = &mut f.name { name.insert_str(0, "sheet_user_"); }
+                for arg in &mut f.arguments {
+                    if let Some(name) = &mut arg.name { name.insert_str(0, "sheet_user_"); }
+                }
+                for (_, local) in f.local_variables.iter_mut() {
+                    if let Some(name) = &mut local.name { name.insert_str(0, "sheet_user_"); }
+                }
+            }
         }
         for (_, c) in module.constants.iter_mut() {
             if let Some(name) = &mut c.name { name.insert_str(0, "sheet_user_"); }
@@ -159,7 +167,11 @@ impl Custom {
         let library = naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty()).map_err(|e| e.to_string())?;
         // Naga lowers for/while to loop. Budget all loops together per fragment,
         // including nested loops and loops in helpers, even in imported designs.
-        let library = format!("var<private> sheet_fuel: u32 = 4096u;\n{}", guard_loops(&library));
+        let mut fuel = String::from("sheet_fuel");
+        while library.contains(&fuel) {
+            fuel.push('_');
+        }
+        let library = format!("var<private> {fuel}: u32 = 4096u;\n{}", guard_loops(&library, &fuel));
         let checked = naga::front::wgsl::parse_str(&library).map_err(|e| e.emit_to_string(&library))?;
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&checked)
@@ -180,16 +192,16 @@ impl Custom {
     }
 }
 
-fn guard_loops(wgsl: &str) -> String {
+fn guard_loops(wgsl: &str, fuel: &str) -> String {
     const NEEDLE: &str = "loop {";
-    const GUARD: &str = "loop { if sheet_fuel == 0u { break; } sheet_fuel -= 1u;";
+    let guard = format!("loop {{ if {fuel} == 0u {{ break; }} {fuel} -= 1u;");
     let mut out = String::with_capacity(wgsl.len() + 64);
     let mut rest = wgsl;
     while let Some(at) = rest.find(NEEDLE) {
         let prev = rest[..at].bytes().next_back();
         let is_ident = prev.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
         out.push_str(&rest[..at]);
-        out.push_str(if is_ident { NEEDLE } else { GUARD });
+        out.push_str(if is_ident { NEEDLE } else { &guard });
         rest = &rest[at + NEEDLE.len()..];
     }
     out.push_str(rest);

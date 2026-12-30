@@ -531,6 +531,19 @@ struct sheet_user_A { c: vec4f }
 fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { return A(base).c + sheet_user_A(base).c; }";
     let colliding_program = custom::Custom::parse(colliding).expect("colliding user struct names");
     gpu::fragment(shader, Some(&colliding_program)).expect("linked colliding structs");
+
+    let fuel_shadow = "fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { var sheet_fuel: u32 = 1u; loop { sheet_fuel = 1u; if uv.x < 0.0 { break; } } return base; }";
+    let fuel_program = custom::Custom::parse(fuel_shadow).expect("fuel shadow");
+    let shared_decl = fuel_program.library.lines().next().expect("fuel decl");
+    let fuel_name = shared_decl.strip_prefix("var<private> ").and_then(|s| s.split(':').next()).expect("fuel name");
+    assert!(fuel_program.library.contains(&format!("if {fuel_name} == 0u {{ break; }} {fuel_name} -= 1u;")));
+    assert!(!fuel_program.library.contains(&format!("var {fuel_name}:")));
+    gpu::fragment(shader, Some(&fuel_program)).expect("linked fuel shadow");
+
+    let finish_local = "fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f { var sheet_finish: vec4f = base; return sheet_finish; }";
+    let finish_program = custom::Custom::parse(finish_local).expect("finish local");
+    assert!(finish_program.library.contains("fn sheet_finish("));
+    gpu::fragment(shader, Some(&finish_program)).expect("linked finish local");
 }
 
 #[test]
