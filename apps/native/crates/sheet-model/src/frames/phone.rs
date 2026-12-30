@@ -20,6 +20,19 @@ impl FramePreset {
 }
 
 impl DeviceFrame {
+    /// Identify an uncased mobile preset for Live and Expo. A landscape
+    /// screen also needs its preset marker (older files kept only the name)
+    /// because its dimensions alone can describe a desktop.
+    pub fn mobile_preset(attrs: &crate::Props, width: f32, height: f32) -> Option<Self> {
+        let name = attrs.get(super::SCREEN_PRESET_ATTRIBUTE).or_else(|| attrs.get(crate::NAME_ATTRIBUTE));
+        super::FRAME_PRESET_GROUPS.iter()
+            .filter(|group| matches!(group.id, "phone" | "tablet"))
+            .flat_map(|group| group.presets)
+            .find(|p| p.width as f32 == width && p.height as f32 == height
+                && (height > width || name.is_some_and(|n| n == p.name)))
+            .and_then(|p| p.mockup())
+    }
+
     #[inline]
     pub fn is_mobile(self) -> bool {
         self.is_phone() || matches!(self.kind, IPad | IPadMini | PixelTablet | Surface)

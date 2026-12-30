@@ -105,19 +105,16 @@ impl Editor {
 
     /// A frame in a phone or tablet casing, or one of their shape. These are
     /// app screens, so Live is offered before anything in them responds.
-    fn is_mobile_screen(&self, frame: &str) -> bool {
-        use sheet_model::frames::{DeviceFrame, phone_shaped};
+    pub(super) fn is_mobile_screen(&self, frame: &str) -> bool {
         let Some(&i) = self.layout.by_node.get(frame) else { return false };
         let b = &self.layout.boxes[i];
         let style = &self.styled.nodes[b.styled].style;
         if !style.visible || style.opacity <= 0.001 { return false; }
-        if let Some(device) = self.doc.nodes.get(frame).and_then(DeviceFrame::of) {
-            return device.is_mobile();
-        }
         let [_, _, w, h] = b.rect;
-        // A phone's content can run past its screen. Without a limit, any tall section
-        // of a tablet's width would count.
-        phone_shaped(w, h)
+        if !(w > 0. && h > 0.) { return false; }
+        if let Some(device) = super::screen_preset(&self.doc, frame, w, h) { return device.is_mobile(); }
+        // Live also supports custom portrait tablets between the preset sizes.
+        sheet_model::frames::phone_shaped(w, h)
             || Device::of(w, h) == Some(Device::Tablet) && (1.2..=1.7).contains(&(h / w))
     }
 
@@ -134,7 +131,7 @@ impl Editor {
     /// The selection's frame, if it responds in place on the Live canvas.
     pub(super) fn selected_live_frame(&self) -> Option<NodeId> {
         let (selected, frame) = self.selected_frame()?;
-        self.can_play_live(selected, &frame).then_some(frame)
+        (self.is_mobile_screen(&frame) || self.can_play_live(selected, &frame)).then_some(frame)
     }
 
     fn selected_frame(&self) -> Option<(&NodeId, NodeId)> {
@@ -207,6 +204,7 @@ impl Editor {
             !node.style.visible || node.style.opacity <= 0.001
                 || node.style.display == Display::None
                 || ["disabled", "hidden", "inert"].iter().any(|name| node.attributes.contains_key(*name))
+                || ["aria-disabled", "data-disabled"].iter().any(|name| node.attributes.get(*name).is_some_and(|v| v == "true"))
         };
         let path = parent_chain(doc, Some(selected), frame);
         if path.iter().any(|id| blocked(id)) {
@@ -219,14 +217,15 @@ impl Editor {
             if let Some(&i) = layout.by_node.get(id) {
                 let b = &layout.boxes[i];
                 let style = &styled.nodes[b.styled].style;
-                let phone = id == frame && self.screen_device(frame) == Some(Device::Phone);
-                if phone || style.overflow_x == Overflow::Scroll || style.overflow_y == Overflow::Scroll {
+                let screen = id == frame && self.scrolls_as_screen(frame);
+                if screen || style.overflow_x == Overflow::Scroll || style.overflow_y == Overflow::Scroll {
                     let [width, height] = content_extent(layout, i);
                     // Live keeps the authored height. Maximized, a tall screen scrolls in the phone.
-                    let screen = if live { h } else { h.min(phone_size(doc, frame, w).1) };
-                    if (phone && height > screen) || (!phone &&
-                        ((style.overflow_x == Overflow::Scroll && width > b.rect[2])
-                        || (style.overflow_y == Overflow::Scroll && height > b.rect[3]))) {
+                    let limit = if screen && !live && self.screen_device(frame) == Some(Device::Phone) {
+                        h.min(phone_size(doc, frame, w, h).1)
+                    } else { b.rect[3] };
+                    if (style.overflow_x == Overflow::Scroll && width > b.rect[2])
+                        || ((screen || style.overflow_y == Overflow::Scroll) && height > limit) {
                         return true;
                     }
                 }
@@ -330,9 +329,17 @@ impl Editor {
         found
     }
 
+    pub(super) fn scrolls_as_screen(&self, id: &str) -> bool {
+        match self.screen_device(id) {
+            Some(Device::Phone) => true,
+            Some(Device::Tablet) => self.is_mobile_screen(id),
+            _ => false,
+        }
+    }
+
     pub(super) fn screen_device(&self, id: &str) -> Option<Device> {
         let [_, _, w, h] = self.layout.boxes[*self.layout.by_node.get(id)?].rect;
-        if let Some(device) = self.doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of) {
+        if let Some(device) = super::screen_preset(&self.doc, id, w, h) {
             use sheet_model::frames::DeviceKind::*;
             return match device.kind {
                 IPad | IPadMini | PixelTablet | Surface => Some(Device::Tablet),

@@ -555,3 +555,27 @@ fn a_delay_first_seen_in_a_later_scene_has_transitions_for_earlier_scenes() {
     assert!(scenes[0].timers[&children[1]].next.is_some());
     assert_eq!(prepared.source().expect("code").code.matches("setTimeout(").count(), 1);
 }
+
+#[test]
+fn expo_uses_the_same_aria_tab_states_as_live() {
+    let doc = imported("<main style='width:402px;height:874px'><div role='tablist'>
+        <button role='tab' aria-selected='true' aria-controls='one'>Today</button>
+        <button role='tab' aria-selected='false' aria-controls='two'>Week</button>
+        </div><div id='one'>Morning</div><div id='two' hidden>Monday</div></main>");
+    let out = source(&doc, None, &Images::default()).expect("tabs");
+    assert_eq!(out.report.states, 2);
+    for text in ["Morning", "Monday", "setVariant(0)", "setVariant(1)"] {
+        assert!(out.code.contains(text), "{text}");
+    }
+}
+
+#[test]
+fn independent_aria_toggles_cannot_make_an_existing_mobile_project_unexportable() {
+    let rows = "<button role='switch' aria-checked='false'>Save train</button>".repeat(11);
+    let doc = imported(&format!("<main style='width:402px;height:874px'>
+        <input type='checkbox' switch><button data-state='off' aria-pressed='false'>Lock</button>{rows}</main>"));
+    let out = source(&doc, None, &Images::default()).expect("bounded export");
+    assert_eq!(out.report.states, 2, "the kit toggle still works");
+    assert!(out.code.contains("<Switch ") && out.code.contains("setVariant(1)"));
+    assert!(out.report.warnings.iter().any(|w| w.contains("ARIA toggles")));
+}

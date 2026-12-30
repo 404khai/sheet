@@ -117,6 +117,15 @@ impl Canvas<'_> {
             handler.link.clone_from(href);
         }
         if !bound && controls::is_control(node) {
+            if !node.attributes.contains_key("data-state") && !node.attributes.contains_key("aria-controls")
+                && (node.attributes.contains_key("aria-pressed") || node.attributes.contains_key("aria-checked"))
+            {
+                if matches!(builder.toggles, super::Toggles::Static) {
+                    builder.warnings.insert("Too many combinations of custom ARIA toggles. These toggles are static in Expo. Use native inputs or add handlers in your app.");
+                    return Ok(());
+                }
+                builder.toggles = super::Toggles::Used;
+            }
             for change in Controls::new(self.doc, self.frame).press(Some(id)) {
                 match change {
                     Change::Attribute { id, name, value } => next.set(original, &id, &name, value),
@@ -135,7 +144,7 @@ impl Canvas<'_> {
             let index = match self.states.iter().position(|s| *s == next) {
                 Some(index) => index,
                 None if self.states.len() >= MAX_STATES => {
-                    return Err("One mobile screen has more than 24 visual states. Split the flow into separate frames or use native switches.".into());
+                    return Err(super::STATE_LIMIT.into());
                 }
                 None => {
                     self.states.push(next);

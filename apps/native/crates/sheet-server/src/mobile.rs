@@ -27,6 +27,8 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 const MAX_SCREENS: usize = 24;
 const MAX_STATES: usize = 24;
 const MAX_LAYERS: usize = 4096;
+const STATE_LIMIT: &str = "One mobile screen has more than 24 visual states. Split the flow into separate frames or use native switches.";
+const LAYER_LIMIT: &str = "The mobile project exceeds 4,096 laid-out layers across its states. Export a smaller flow.";
 const MAX_CODE: usize = 3 * 1024 * 1024;
 const MAX_ART: usize = 6 * 1024 * 1024;
 const MAX_ART_PIXELS: u64 = 2_500_000;
@@ -57,7 +59,10 @@ pub(crate) struct Prepared {
     art: BTreeMap<String, Vec<u8>>,
 }
 
+enum Toggles { Infer, Used, Static }
+
 struct Builder<'a> {
+    toggles: Toggles,
     source: &'a Arc<Document>,
     images: Images,
     measure: Images,
@@ -117,19 +122,23 @@ pub(crate) fn prepare(
         return Err("Select a top-level phone or tablet frame, or a page with mobile frames.".into());
     }
     let chooser = frames.len() > 1;
-    let mut builder = Builder {
-        source: doc, page, images, measure, eligible: &eligible, frames,
+    let build = |toggles| Builder {
+        source: doc, page: page.clone(), images: images.clone(), measure: measure.clone(),
+        eligible: &eligible, frames: frames.clone(), toggles,
         keys: HashMap::new(), pictures: HashMap::new(), art: BTreeMap::new(),
         pixels: 0, bytes: 0, layers: 0, controls: HashSet::new(), warnings: BTreeSet::new(),
     };
-    let mut screens = Vec::new();
-    while screens.len() < builder.frames.len() {
-        if builder.frames.len() > MAX_SCREENS {
-            return Err("The project has more than 24 screens. Export one mobile flow at a time.".into());
+    let mut builder = build(Toggles::Infer);
+    // Independent buttons can multiply a screen's layouts. Keep projects
+    // exportable without increasing either limit. Retry once from clean
+    // state, preserving native controls, explicit bindings and kit states.
+    let screens = match builder.screens(styled, layout) {
+        Err(e) if matches!(builder.toggles, Toggles::Used) && matches!(e.as_str(), STATE_LIMIT | LAYER_LIMIT) => {
+            builder = build(Toggles::Static);
+            builder.screens(styled, layout)?
         }
-        let id = builder.frames[screens.len()].clone();
-        screens.push(builder.screen(&id, styled, layout)?);
-    }
+        result => result?,
+    };
     let report = Report {
         screens: screens.len(), controls: builder.controls.len(), artwork: builder.art.len(),
         states: screens.iter().map(|s| s.scenes.len()).sum(), warnings: builder.warnings,
@@ -138,6 +147,18 @@ pub(crate) fn prepare(
 }
 
 impl Builder<'_> {
+    fn screens(&mut self, styled: &StyledTree, layout: &Layout) -> Result<Vec<Screen>, String> {
+        let mut screens = Vec::new();
+        while screens.len() < self.frames.len() {
+            if self.frames.len() > MAX_SCREENS {
+                return Err("The project has more than 24 screens. Export one mobile flow at a time.".into());
+            }
+            let id = self.frames[screens.len()].clone();
+            screens.push(self.screen(&id, styled, layout)?);
+        }
+        Ok(screens)
+    }
+
     fn layer_key(&mut self, id: &str) -> String {
         let at = self.keys.len();
         self.keys.entry(id.into()).or_insert_with(|| format!("n{at}")).clone()

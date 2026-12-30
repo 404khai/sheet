@@ -1237,3 +1237,48 @@ fn live_screens() {
 }
 
 mod scale;
+
+/// Identical device and pointer path. A selector that reads the range value
+/// forces the full cascade even though it never matches during this drag.
+#[test]
+#[ignore = "mobile pointer-to-frame benchmark"]
+fn mobile_range_drag() {
+    for (name, css) in [("range", ""), ("range_with_selector", "input[value='-1']{display:none}")] {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        let mut range = String::new();
+        app.with_editor(|ed, db| {
+            ed.add_preset_frame(db, sheet_model::frames::IPHONE_18_PRO, true);
+            let frame = ed.selected.clone().expect("phone");
+            let rows = "<div style='height:48px'><span>Alarm</span><input type='checkbox' switch></div>".repeat(60);
+            let html = format!("<style>{css}</style><input type='range' step='any' style='position:absolute;top:125px;left:40px;width:320px'>
+                <div style='position:absolute;top:190px;height:560px;width:402px;overflow:auto'>{rows}</div>");
+            assert!(ed.paste_html(db, &html));
+            range = ed.index.children(&frame)[0].clone();
+            ed.select(Some(frame));
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1280., 960.), rune::Env::default());
+        rt.poll = Some(crate::poll);
+        rt.frame(0.);
+        rt.click("canvas/mode/live");
+        rt.frame(0.35);
+        let ed = rt.state.editor().expect("editor");
+        let [left, top, _, h] = ed.displayed_rect(&range).expect("range");
+        let zoom = ed.zoom;
+        let x = ed.viewport[0] + ed.pan[0] + (left + 20.) * zoom;
+        let y = ed.viewport[1] + ed.pan[1] + (top + h / 2.) * zoom;
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        let mut times = Vec::new();
+        for i in 1..=140 {
+            let start = Instant::now();
+            rt.pointer_move(x + 2. * i as f32 * zoom, y);
+            rt.frame(1. / 120.);
+            times.push(start.elapsed().as_micros());
+        }
+        let play = rt.state.editor().unwrap().prototype.as_ref().unwrap();
+        let node = play.render.as_ref().unwrap().0.element(&range).unwrap();
+        assert!(node.attributes["value"].parse::<f32>().unwrap() > 95.);
+        report_navigation(name, times);
+    }
+}

@@ -14,6 +14,13 @@ pub(crate) const THUMB_SHADOW: f32 = 0.20;
 pub(crate) const THUMB_LINE: f32 = 0.5;
 pub(crate) const THUMB_EDGE: f32 = 0.09;
 
+/// Only the editor supplies a drag. A range can move both its fill and
+/// its thumb with the same live value between view commits.
+pub enum Tracking {
+    Range(rune::Live<[f32; 2]>),
+    Switch(f32),
+}
+
 pub(crate) struct Part {
     pub rect: [f32; 4],
     pub radius: f32,
@@ -37,6 +44,12 @@ pub fn tint(node: &Styled, kind: Input) -> Rgba {
 /// The thumb centre runs from one semicircle centre to the other.
 pub fn range_thumb(w: f32, h: f32) -> f32 { (h * 0.84).min(w).min(28.).max(0.) }
 
+pub fn range_center(node: &Styled, w: f32, h: f32) -> f32 {
+    let fraction = RangeInput::from_attributes(&node.attributes).fraction();
+    let d = range_thumb(w, h);
+    d * 0.5 + (w - d) * if node.style.direction == Direction::Rtl { 1. - fraction } else { fraction }
+}
+
 pub(crate) fn control(node: &Styled, w: f32, h: f32) -> Option<Control> {
     if node.style.appearance_none || w <= 0. || h <= 0. { return None; }
     let kind = Input::of(node.tag()?, &node.attributes)?;
@@ -59,9 +72,8 @@ pub(crate) fn control(node: &Styled, w: f32, h: f32) -> Option<Control> {
             part([left, (h - d) / 2., d, d], d / 2., white, true);
         }
         Input::Range => {
-            let fraction = RangeInput::from_attributes(&node.attributes).fraction();
             let d = range_thumb(w, h);
-            let center = d * 0.5 + (w - d) * if rtl { 1. - fraction } else { fraction };
+            let center = range_center(node, w, h);
             let thick = (h * 0.17).min(6.);
             let y = (h - thick) * 0.5;
             part([0., y, w, thick], thick / 2., muted, false);
@@ -86,17 +98,34 @@ pub(crate) fn control(node: &Styled, w: f32, h: f32) -> Option<Control> {
 }
 
 impl Control {
-    pub fn draw(self, w: f32, h: f32) -> El {
+    pub fn draw(self, w: f32, h: f32, tracking: Option<&Tracking>) -> El {
         let mut group = el().absolute(0., 0.).size(w, h).opacity(self.opacity);
-        for part in self.parts {
+        for (index, part) in self.parts.into_iter().enumerate() {
             let [x, y, width, height] = part.rect;
-            let mut item = el().absolute(x, y).size(width, height).radius(part.radius).fill(color(part.fill));
+            let item = el().size(width, height).radius(part.radius).fill(color(part.fill));
+            let mut item = match (self.kind, tracking) {
+                (Input::Switch, Some(Tracking::Switch(f))) if part.thumb => {
+                    let track = h.min(w);
+                    item.absolute((track - width) * 0.5 + (w - track) * f, y)
+                }
+                (Input::Range, Some(Tracking::Range(center))) if part.thumb => {
+                    center.set([x + width * 0.5, 0.]);
+                    item.absolute(-width * 0.5, y).live_offset(center)
+                }
+                // Slide a full-width accent under the rounded track clip.
+                // The moving end stays behind the thumb, including in RTL.
+                (Input::Range, Some(Tracking::Range(center))) if index == 1 => {
+                    el().absolute(0., y).size(w, height).clip_rounded(part.radius)
+                        .child(item.w(w).absolute(if x == 0. { -w } else { 0. }, 0.).live_offset(center))
+                }
+                _ => item.absolute(x, y),
+            };
             if part.thumb {
                 item = item.key("form/thumb")
                     .box_shadow(Shadow { x: 0., y: THUMB_DROP, blur: THUMB_BLUR, spread: 0., color: Color::BLACK.alpha(THUMB_SHADOW), inset: false })
                     .border(THUMB_LINE, Color::BLACK.alpha(THUMB_EDGE));
             }
-            if self.kind == Input::Switch {
+            if self.kind == Input::Switch && !(part.thumb && tracking.is_some()) {
                 item = item.animated_changes().motion(rune::Spring::new(0.21, 0.04));
             }
             group = group.child(item);

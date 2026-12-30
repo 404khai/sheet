@@ -137,7 +137,7 @@ impl Canvas<'_> {
             return Ok(None);
         }
         let index = scene.layers.len();
-        if builder.layers >= MAX_LAYERS { return Err("The mobile project exceeds 4,096 laid-out layers across its states. Export a smaller flow.".into()); }
+        if builder.layers >= MAX_LAYERS { return Err(super::LAYER_LIMIT.into()); }
         builder.layers += 1;
         let key = id.map_or_else(|| format!("t{index}"), |id| builder.layer_key(id));
         let attrs = &node.attributes;

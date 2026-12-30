@@ -99,11 +99,18 @@ function mountSheetPrototype(
   const pairs = [["open", "closed"], ["checked", "unchecked"], ["on", "off"], ["active", "inactive"]];
   const get = (node = items[0], name = "") => node.getAttribute(name) ?? "";
   const pairOf = (node = items[0]) => pairs.find(pair => pair.includes(get(node, "data-state")));
-  const isOn = (node = items[0]) => pairOf(node)?.[0] === get(node, "data-state");
+  function ariaState(node = items[0]) {
+    if (node instanceof HTMLInputElement) return "";
+    const role = get(node, "role");
+    const name = /^(switch|checkbox|radio|menuitemcheckbox|menuitemradio)$/.test(role) ? "aria-checked"
+      : /^(tab|option)$/.test(role) ? "aria-selected" : "aria-pressed";
+    return /^(true|false|mixed)$/.test(get(node, name)) ? name : "";
+  }
+  const isOn = (node = items[0]) => pairOf(node) ? pairOf(node)?.[0] === get(node, "data-state") : get(node, ariaState(node)) === "true";
   const isShut = (node = items[0]) => node.hasAttribute("hidden") || get(node, "data-state") === "closed";
   const within = (node = items[0], selector = "") => Array.from(node.querySelectorAll(selector));
-  const isControl = (node = items[0]) => get(node, "aria-controls") !== "" || (!!pairOf(node)
-    && (/^(checkbox|switch|radio|option|menuitemcheckbox|menuitemradio)$/.test(get(node, "role")) || node.hasAttribute("aria-pressed")));
+  const isControl = (node = items[0]) => get(node, "aria-controls") !== "" || ((!!pairOf(node) || !!ariaState(node))
+    && (/^(checkbox|switch|radio|option|tab|menuitemcheckbox|menuitemradio)$/.test(get(node, "role")) || node.hasAttribute("aria-pressed")));
   const around = (node = items[0], test = "") => node.parentElement?.closest(test) ?? null;
   // The nearest element so named, since a copied layer keeps its names.
   function targetOf(trigger = items[0]) {
@@ -121,6 +128,8 @@ function mountSheetPrototype(
   function turn(node = items[0], to = false) {
     const pair = pairOf(node);
     if (!pair) {
+      const state = ariaState(node);
+      if (state) node.setAttribute(state, String(to));
       if (node.hasAttribute("aria-expanded")) node.setAttribute("aria-expanded", String(to));
       return;
     }
@@ -206,9 +215,9 @@ function mountSheetPrototype(
   function press(hit = items[0]) {
     const chain = [];
     for (let at = hit.closest("[" + id + "]"); at; at = at.parentElement) if (at.hasAttribute(id)) chain.push(at);
-    if (chain.some(node => node.hasAttribute("disabled") || node.hasAttribute("inert") || get(node, "data-disabled") === "true")) return;
+    if (chain.some(node => node.hasAttribute("disabled") || node.hasAttribute("inert") || get(node, "data-disabled") === "true" || get(node, "aria-disabled") === "true")) return;
     for (const node of chain) {
-      const role = get(node, "role"), stateful = !!pairOf(node);
+      const role = get(node, "role"), stateful = !!pairOf(node) || !!ariaState(node);
       if (/^(checkbox|switch|menuitemcheckbox)$/.test(role) && stateful) turn(node, !isOn(node));
       else if (/^(radio|menuitemradio)$/.test(role) && stateful) {
         const group = around(node, "[role=radiogroup],[role=group]");

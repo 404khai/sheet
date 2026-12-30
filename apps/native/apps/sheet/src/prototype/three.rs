@@ -222,6 +222,11 @@ impl Scenes {
 }
 
 impl Media for Editor {
+    fn tracking(&self, id: &str) -> Option<&sheet_render::form::Tracking> {
+        let super::touch::Touch::Adjust { id: active, thumb, .. } = self.prototype.as_ref()?.touch.as_ref()? else { return None };
+        if active == id { thumb.as_ref() } else { None }
+    }
+
     fn frame(&self, id: &str) -> Option<MediaFrame> {
         if let Some(layer) = self.prototype.as_ref().and_then(|p| p.scenes.layers.get(id)) {
             return Some(MediaFrame::Pixels(layer.frames.pixels.clone()));

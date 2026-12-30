@@ -94,15 +94,32 @@ fn other(state: &str) -> Option<(&'static str, &'static str)> {
         .into_iter().find(|(on, off)| *on == state || *off == state)
 }
 
+/// Custom controls can describe their state entirely with ARIA. Native
+/// inputs already have a checked property and their own activation path.
+fn aria_state(e: &ElementNode) -> Option<&'static str> {
+    if e.tag == "input" { return None; }
+    let name = match attr(e, "role") {
+        "switch" | "checkbox" | "radio" | "menuitemcheckbox" | "menuitemradio" => "aria-checked",
+        "tab" | "option" => "aria-selected",
+        _ => "aria-pressed",
+    };
+    matches!(attr(e, name), "true" | "false" | "mixed").then_some(name)
+}
+
+fn stateful(e: &ElementNode) -> bool {
+    other(attr(e, "data-state")).is_some() || aria_state(e).is_some()
+}
+
 fn on(e: &ElementNode) -> bool {
-    other(attr(e, "data-state")).is_some_and(|(on, _)| on == attr(e, "data-state"))
+    if let Some((yes, _)) = other(attr(e, "data-state")) { return yes == attr(e, "data-state"); }
+    aria_state(e).is_some_and(|name| attr(e, name) == "true")
 }
 
 /// Whether a press on `e` does something without an authored interaction.
 pub fn is_control(e: &ElementNode) -> bool {
     !attr(e, "aria-controls").is_empty()
-        || (other(attr(e, "data-state")).is_some()
-            && (matches!(attr(e, "role"), "checkbox" | "switch" | "radio" | "option" | "menuitemcheckbox" | "menuitemradio") || e.attributes.contains_key("aria-pressed")))
+        || (stateful(e)
+            && (matches!(attr(e, "role"), "checkbox" | "switch" | "radio" | "option" | "tab" | "menuitemcheckbox" | "menuitemradio") || e.attributes.contains_key("aria-pressed")))
 }
 
 /// Whether `e` floats over the design and closes when the pointer goes elsewhere.
@@ -168,6 +185,7 @@ impl<'a> Controls<'a> {
     /// Turns `e` on or off, with the parts that show its state, such as a switch's thumb.
     fn turn(&mut self, e: &ElementNode, to: bool) {
         let Some(pair) = other(attr(e, "data-state")) else {
+            if let Some(name) = aria_state(e) { self.set(&e.id, name, Some(to.to_string())); }
             if e.attributes.contains_key("aria-expanded") { self.set(&e.id, "aria-expanded", Some(to.to_string())); }
             return;
         };
@@ -243,13 +261,14 @@ impl<'a> Controls<'a> {
     /// The changes a press on `hit` makes, or one on nothing.
     pub fn press(mut self, hit: Option<&str>) -> Vec<Change> {
         let chain = self.chain(hit);
-        if chain.iter().any(|e| ["disabled", "inert"].iter().any(|name| e.attributes.contains_key(*name)) || attr(e, "data-disabled") == "true") {
+        if chain.iter().any(|e| ["disabled", "inert"].iter().any(|name| e.attributes.contains_key(*name))
+            || attr(e, "data-disabled") == "true" || attr(e, "aria-disabled") == "true") {
             return Vec::new();
         }
         for (i, &e) in chain.iter().enumerate() {
             let around = &chain[i + 1..];
             let near = |test: &dyn Fn(&ElementNode) -> bool| around.iter().copied().find(|e| test(e));
-            let stateful = other(attr(e, "data-state")).is_some();
+            let stateful = stateful(e);
             let role = attr(e, "role");
             match role {
                 "checkbox" | "switch" | "menuitemcheckbox" if stateful => self.turn(e, !on(e)),
