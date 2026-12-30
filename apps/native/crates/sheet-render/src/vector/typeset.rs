@@ -65,8 +65,8 @@ pub(crate) struct Mark {
     /// filled.
     pub ring: Option<[f32; 4]>,
     pub pattern: Option<DecoPattern>,
-    /// Which line of the text it is on.
-    pub line: usize,
+    /// True for line-through decorations painted after glyphs; false for underlines and overlines.
+    pub over: bool,
 }
 
 /// What one glyph draws.
@@ -148,10 +148,10 @@ impl Paragraph {
         let mut out = text_host::with_scaled_text(&self.run, self.length, ratio, |layout, visible| {
             let mut found = Vec::new();
             rune::text::span_box_decorations_in_lines(layout, 0..visible, &boxes, self.run.base.size, ratio, origin.map(|v| v * ratio), &mut found);
-            found.iter().flat_map(|deco| marks(deco, ratio)).collect::<Vec<_>>()
+            found.iter().flat_map(|deco| marks(deco, false, ratio)).collect::<Vec<_>>()
         });
         out.extend(text_host::nested_borders(&self.run, self.length).into_iter().map(|([x, y, w, h], radii, ink, widths)| Mark {
-            rect: [origin[0] + x, origin[1] + y, w, h], radii: radii.map(|r| [r; 2]), ink: css(ink), ring: Some(widths), pattern: None, line: 0,
+            rect: [origin[0] + x, origin[1] + y, w, h], radii: radii.map(|r| [r; 2]), ink: css(ink), ring: Some(widths), pattern: None, over: false,
         }));
         out
     }
@@ -159,7 +159,7 @@ impl Paragraph {
     /// The lines under and through the text, measured like [`Self::boxes`].
     pub fn rules(&self, origin: [f32; 2]) -> Vec<Mark> {
         let ratio = self.ratio;
-        text_host::rules(&self.run, self.length, origin.map(|v| v * ratio), ratio).iter().flat_map(|deco| marks(deco, ratio)).collect()
+        text_host::rules(&self.run, self.length, origin.map(|v| v * ratio), ratio).iter().flat_map(|(deco, over)| marks(deco, *over, ratio)).collect()
     }
 
     /// What `cluster` draws, its line starting at `origin`.
@@ -194,13 +194,12 @@ pub(super) fn css(c: rune::Color) -> Rgba {
     Rgba { r, g, b, a: c.a }
 }
 
-fn marks(deco: &PaintedDeco, ratio: f32) -> Vec<Mark> {
+fn marks(deco: &PaintedDeco, over: bool, ratio: f32) -> Vec<Mark> {
     let rect = deco.deco.rect.map(|v| v / ratio);
     let radii = deco.corners.unwrap_or([deco.deco.radius; 4]).map(|r| [r / ratio; 2]);
     let pattern = deco.pattern.map(|p| DecoPattern { thickness: p.thickness / ratio, period: p.period / ratio, aux: p.aux / ratio, phase: p.phase / ratio, ..p });
-    let line = deco.line_index as usize;
-    let fill = (deco.deco.color.a > 0.0).then(|| Mark { rect, radii, ink: css(deco.deco.color), ring: None, pattern, line });
-    let ring = deco.ring.map(|(ink, width)| Mark { rect, radii, ink: css(ink), ring: Some([width / ratio; 4]), pattern: None, line });
+    let fill = (deco.deco.color.a > 0.0).then(|| Mark { rect, radii, ink: css(deco.deco.color), ring: None, pattern, over });
+    let ring = deco.ring.map(|(ink, width)| Mark { rect, radii, ink: css(ink), ring: Some([width / ratio; 4]), pattern: None, over });
     fill.into_iter().chain(ring).collect()
 }
 

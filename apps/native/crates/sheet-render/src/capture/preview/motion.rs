@@ -21,7 +21,7 @@ pub(super) fn surfaces(scene: &Scene) -> (Vec<ShaderSurface>, f32) {
     let mut out = Vec::new();
     for b in scene.layout.boxes.iter().filter(|b| !b.anonymous) {
         let node = &scene.styled.nodes[b.styled];
-        if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) { continue; }
+        if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) || node.attributes.contains_key(sheet_shaders::HIDDEN_ATTRIBUTE) { continue; }
         let Some(id) = node.node_id() else { continue };
         let Some((program, params)) = sheet_shaders::info(scene.doc.nodes.get(id)) else { continue };
         let [x, y, w, h] = b.rect;
@@ -29,7 +29,7 @@ pub(super) fn surfaces(scene: &Scene) -> (Vec<ShaderSurface>, f32) {
         pixels += w * h;
         // A guest gets no pictures of its own, so a shader over one stays the still of the page.
         let pictured = params.image().is_some() || program.placeholder().is_some();
-        if !program.animates(&params) || pictured || !in_frame(scene, b.styled, b.rect) { continue; }
+        if params.custom.is_some() || !program.animates(&params) || pictured || !in_frame(scene, b.styled, b.rect) { continue; }
         let mut points = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
         for i in std::iter::successors(Some(b.styled), |&i| scene.styled.nodes[i].parent) {
             let ancestor = &scene.styled.nodes[i];

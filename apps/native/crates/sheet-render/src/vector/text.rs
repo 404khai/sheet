@@ -348,10 +348,8 @@ impl Writer<'_> {
         let filled = s.clips_to_text() || run.spans.iter().any(|span| span.clip_text);
         let rules = self.rules(&placed, filled || self.outline_text);
         let lines = rules.is_none();
-        // What goes through letters is drawn over them, and the rest under them.
-        let (below, above): (Vec<Mark>, Vec<Mark>) = rules.into_iter().flatten().partition(|rule| {
-            placed.text.lines.get(rule.line).is_none_or(|line| rule.rect[1] + rule.rect[3] / 2.0 > placed.origin[1] + line.baseline)
-        });
+        // Line-through is drawn over letters; underlines and overlines are drawn under them.
+        let (above, below): (Vec<Mark>, Vec<Mark>) = rules.into_iter().flatten().partition(|rule| rule.over);
         let words = |writer: &mut Self, outline: bool| {
             let mut out: Vec<Element> = below.iter().filter_map(|mark| writer.drawn(mark)).collect();
             out.extend(writer.letters(&placed, &whole, lines, &|span| Coat { fill: Some(Paint::Color(color_of(run, span))), stroke: outlined(span, false).filter(|_| outline), over: false }));

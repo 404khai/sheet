@@ -1,29 +1,93 @@
-//! Local undo must never replay an old value over a newer edit from another client.
+//! Undo must never replay an old value over a newer edit it didn't make.
+
+mod components;
 
 use sheet_model::{Document, Node, Operation, Transaction, ops::NodePatch};
 
 /// Keep a marker so one press of Undo cannot silently skip to an earlier edit.
 pub enum Step {
     Edit(Transaction, Option<crate::guides::PageChange>),
+    /// An agent's edit. The steps below it are only safe once it is taken back.
+    Agent(Transaction),
     Superseded,
 }
 
 impl Step {
-    pub fn rebase(&mut self, before: &Document, after: &Document) {
-        if let Self::Edit(tx, _) = self
-            && !can_rebase(tx, before, after)
-        {
-            *self = Self::Superseded;
+    fn transaction(&self) -> Option<&Transaction> {
+        match self {
+            Self::Edit(tx, _) | Self::Agent(tx) => Some(tx),
+            Self::Superseded => None,
         }
     }
+}
 
-    /// Rebases a step that sits below newer local steps on the stack, deferring move-cycle
-    /// checks until replay because undoing a newer step can break a temporary cycle.
-    pub fn rebase_stacked(&mut self, before: &Document, after: &Document) {
-        if let Self::Edit(tx, _) = self
-            && !can_rebase_inner(tx, before, after, false)
-        {
-            *self = Self::Superseded;
+/// Marks the steps that outside edits, from `before` to `after`, made unsafe to replay. Steps
+/// below the top leave move-cycle checks until replay, because undoing a newer step can break
+/// a temporary cycle.
+pub fn rebase(stack: &mut [Step], before: &Document, after: &Document) {
+    let top = stack.len().saturating_sub(1);
+    let components = components::touched(before, after);
+    let mut stale: Vec<bool> = stack.iter().enumerate()
+        .map(|(i, step)| step.transaction().is_some_and(|tx| !can_rebase_inner(tx, before, after, i == top, components)))
+        .collect();
+    recheck(stack, &mut stale, before, after, components);
+    for (step, stale) in stack.iter_mut().zip(stale) {
+        if stale { *step = Step::Superseded; }
+    }
+}
+
+/// Looks again at stale steps in the design they would replay on, with the newer steps taken
+/// back. One that only needed those is kept.
+///
+/// An agent's edit that can't be taken back stays in the design, whole. An older step that
+/// writes any of the same content would replace it, so that step is stale too.
+fn recheck(stack: &[Step], stale: &mut [bool], before: &Document, after: &Document, components: bool) {
+    let mut replaced = vec![false; stack.len()];
+    let mut taken = TakenBack { from: [before, after], steps: Vec::new(), docs: [before.clone(), after.clone()] };
+    for i in (0..stack.len()).rev() {
+        if !stale[..=i].contains(&true) { return; }
+        let Some(tx) = stack[i].transaction() else { continue };
+        if stale[i] && !replaced[i] {
+            let [before, after] = &taken.docs;
+            stale[i] = !can_rebase_inner(tx, before, after, true, components);
+        }
+        if !stale[i] {
+            taken.step(tx);
+            continue;
+        }
+        if !matches!(stack[i], Step::Agent(_)) { continue; }
+        let before = &taken.docs[0];
+        let undone = before.apply(tx).map(|result| result.document);
+        let components = undone.as_ref().is_ok_and(|undone| components::touched(before, undone));
+        for (k, older) in stack[..i].iter().enumerate() {
+            replaced[k] |= older.transaction().is_some_and(|tx| {
+                undone.as_ref().map_or(true, |undone| !can_rebase_inner(tx, before, undone, false, components))
+            });
+            stale[k] |= replaced[k];
+        }
+    }
+}
+
+/// The design before and after an outside edit, with steps taken back in both. Each step
+/// applies in place, so a long history copies a large design once.
+struct TakenBack<'a> {
+    from: [&'a Document; 2],
+    steps: Vec<&'a Transaction>,
+    docs: [Document; 2],
+}
+
+impl<'a> TakenBack<'a> {
+    fn step(&mut self, tx: &'a Transaction) {
+        let docs = std::mem::replace(&mut self.docs, [Document::empty("", "", 0.), Document::empty("", "", 0.)]);
+        let applied = docs.map(|doc| doc.apply_owned(tx).ok().map(|result| result.document));
+        if let [Some(before), Some(after)] = applied {
+            self.steps.push(tx);
+            self.docs = [before, after];
+        } else {
+            // A failed step loses its document, so take the others back again.
+            self.docs = self.from.map(|from| self.steps.iter().fold(from.clone(), |doc, tx| {
+                doc.apply(tx).map(|result| result.document).unwrap_or(doc)
+            }));
         }
     }
 }
@@ -56,10 +120,11 @@ fn keeps_destination(before: &Document, after: &Document, parent: Option<&str>, 
 /// Compare just the fields that would be replaced, and where layers would go. This runs on
 /// external writes, never on every pointer preview, and retains no copies of previous documents.
 pub fn can_rebase(tx: &Transaction, before: &Document, after: &Document) -> bool {
-    can_rebase_inner(tx, before, after, true)
+    can_rebase_inner(tx, before, after, true, components::touched(before, after))
 }
 
-fn can_rebase_inner(tx: &Transaction, before: &Document, after: &Document, check_cycle: bool) -> bool {
+fn can_rebase_inner(tx: &Transaction, before: &Document, after: &Document, check_cycle: bool, components: bool) -> bool {
+    if components && !components::kept(tx, before, after) { return false; }
     for op in &tx.operations {
         let unchanged = match op {
             Operation::NodePatch { id, patch: NodePatch::Text { .. } } => {
@@ -101,6 +166,7 @@ fn can_rebase_inner(tx: &Transaction, before: &Document, after: &Document, check
                     && children == after.descendants(&after.index(), id)
                     && children.iter().all(|k| before.nodes.get(k) == after.nodes.get(k))
             }
+            Operation::InstanceDelete { id } if components::stands_alone(before, id) => components::same_instance(before, after, id),
             // For compound operations the model already knows exactly what a
             // write replaces. Compare the inverse payloads, ignoring their ids.
             _ => {
@@ -116,6 +182,9 @@ fn can_rebase_inner(tx: &Transaction, before: &Document, after: &Document, check
     }
     true
 }
+
+#[cfg(test)]
+mod pairs;
 
 #[cfg(test)]
 mod tests {
@@ -227,8 +296,7 @@ mod tests {
         // (home -> box -> card) that disappears once undo_box moves box back to root.
         let (after, _) = edit(&before, vec![put("home", "box")]);
         let mut stack = [Step::Edit(undo_card, None), Step::Edit(undo_box, None)];
-        stack[0].rebase_stacked(&before, &after);
-        stack[1].rebase(&before, &after);
+        rebase(&mut stack, &before, &after);
         let [Step::Edit(undo_card, _), Step::Edit(undo_box, _)] = stack else {
             panic!("neither move should be superseded while the newer undo breaks the cycle");
         };

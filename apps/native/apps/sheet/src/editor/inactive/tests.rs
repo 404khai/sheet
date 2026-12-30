@@ -56,7 +56,7 @@ fn old_tabs_keep_their_own_camera_page_selection_fields_and_undo() {
 }
 
 #[test]
-fn restoring_an_inactive_tab_rebases_undo_and_observes_an_agent_edit() {
+fn an_agent_edit_to_an_inactive_tab_is_seen_and_undone_when_it_returns() {
     let dir = tempfile::tempdir().expect("catalog");
     let path = dir.path().join("sheet.db");
     let mut app = App::init_at(path.clone(), true);
@@ -98,7 +98,7 @@ fn restoring_an_inactive_tab_rebases_undo_and_observes_an_agent_edit() {
         assert_eq!(ed.doc.name, "External name");
         assert_eq!(ed.displayed_rect(&frame).expect("updated frame")[2], 410.);
         ed.undo(db);
-        assert_eq!(ed.doc.element(&frame).expect("frame").styles["width"], "410px");
+        assert_eq!(ed.doc.element(&frame).expect("frame").styles["width"], "334px", "the agent's edit undoes");
     });
 }
 

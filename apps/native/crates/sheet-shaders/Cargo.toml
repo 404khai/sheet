@@ -5,6 +5,7 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+naga = { version = "27", features = ["wgsl-in", "wgsl-out"] }
 sheet-model = { workspace = true }
 sheet-css = { workspace = true }
 serde = { workspace = true }
@@ -16,11 +17,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 rune = { workspace = true, features = ["default"] }
 rune-staging = { workspace = true }
 # naga turns Paper's GLSL into WGSL; GPU types come from rune::wgpu (rune-gpu).
-naga = { version = "27", features = ["glsl-in", "wgsl-out"] }
+naga = { version = "27", features = ["glsl-in"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rune-host = { workspace = true }
 sheet-appkit = { workspace = true }
-
-[dev-dependencies]
-naga = { version = "27", features = ["wgsl-in"] }

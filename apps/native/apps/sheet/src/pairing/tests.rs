@@ -126,7 +126,7 @@ fn a_paired_browser_is_listed_until_it_is_removed() {
 }
 
 #[test]
-fn the_web_version_comes_back_at_launch_for_a_paired_browser_or_a_public_design() {
+fn only_the_local_relay_resumes_for_a_paired_browser_or_a_public_design() {
     let dir = tempfile::tempdir().expect("data");
     let (mut app, _) = app(&dir);
     let resumes = |app: &mut App| {
@@ -136,18 +136,20 @@ fn the_web_version_comes_back_at_launch_for_a_paired_browser_or_a_public_design(
     };
     assert!(!resumes(&mut app), "nothing is paired");
     let paired = app.db.as_ref().expect("db").pair_browser("Chrome on macOS", &[7; 32]).expect("paired");
-    assert!(resumes(&mut app) && !app.pairing.shown);
+    assert_eq!(resumes(&mut app), Web::relay_enabled());
+    assert!(!app.pairing.shown);
     let db = app.db.as_ref().expect("db");
     db.unpair_browser(&paired.id).expect("remove");
     let id = db.create("Poster").expect("create").id;
     db.set_public(&id, true).expect("publish");
-    assert!(resumes(&mut app) && !app.pairing.shown);
+    assert_eq!(resumes(&mut app), Web::relay_enabled());
+    assert!(!app.pairing.shown);
     app.db.as_ref().expect("db").set_public(&id, false).expect("private");
     assert!(!resumes(&mut app));
 }
 
 #[test]
-fn a_dropped_connection_is_tried_again_without_the_panel() {
+fn only_the_local_relay_schedules_a_retry_after_a_dropped_connection() {
     let dir = tempfile::tempdir().expect("data");
     let (mut app, _) = app(&dir);
     app.db.as_ref().expect("db").pair_browser("Chrome on macOS", &[7; 32]).expect("paired");
@@ -157,6 +159,23 @@ fn a_dropped_connection_is_tried_again_without_the_panel() {
     let mut tx = rune::Tx::default();
     assert!(poll(&mut app, 5., &mut tx));
     assert!(matches!(&app.pairing.phase, Phase::Failed(reason) if reason == "offline"));
-    assert_eq!(app.pairing.retry_at, Some(5. + RETRY));
+    assert_eq!(app.pairing.retry_at, Web::relay_enabled().then_some(5. + RETRY));
     assert!(!app.pairing.shown);
+}
+
+#[test]
+fn offline_pair_panel_removes_old_browsers_without_connecting() {
+    if Web::relay_enabled() { return; }
+    let dir = tempfile::tempdir().expect("data");
+    let (mut app, _) = app(&dir);
+    let id = app.db.as_ref().expect("db").pair_browser("Browser", &[1; 32]).expect("pair").id;
+    Pairing::open(&mut app);
+    assert!(matches!(app.pairing.phase, Phase::Offline(_)));
+    let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+    rt.frame(0.);
+    assert!(rt.find("pair/code").is_none() && rt.find("pair/retry").is_none());
+    rt.click(&format!("pair/remove/{id}"));
+    rt.frame(0.1);
+    assert!(rt.state.db.as_ref().expect("db").paired_browsers().expect("list").is_empty());
+    assert!(rt.state.pairing.retry_at.is_none());
 }

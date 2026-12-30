@@ -58,6 +58,29 @@ Let the background reach the screen edges and keep controls inside the dashed sa
 - **Assets:** Drag and drop images onto the canvas or manage uploads in the **Assets** tab. Agents can add a still PNG, JPEG or WebP with `uploadAsset` and place the returned URL separately. Enable **Shared assets** in **Settings → General** to show uploads from every design in the Assets tab without changing design ownership. Agents can retry a lost upload response by repeating the original `idempotencyKey`, design, name and image bytes.
 - **Artwork placement:** Newly inserted icons, SVGs, and assets without an explicit target land clear of existing designs and the camera follows to reveal them; intentional canvas drops and explicit slot or paste targets are respected.
 
+### Editing a shader fill
+
+Select a shader and click its name under [**Fill**](images/shader-inspector.png) to open the [preset picker](images/shader-fill.png). You can also use the sparkle button beside **Fill** on a box. Try **Liquid metal**, choose a picture from Assets or upload one, then adjust the tint, scale and speed. Drag a slider or type a value. The canvas previews your changes. **Apply** saves them together in one undo step. **Cancel** or Escape discards the draft. Uploaded pictures stay in Assets.
+
+Drag the percentage beside the shader name to fade just that fill. The eye hides it and the minus removes it. Both leave the box, its other backgrounds and its children in place. **Blend** sets the layer’s CSS blend mode.
+
+Choose **Edit shader** or **Edit WGSL** for the [code editor](images/shader-code.png). The editable `shade(uv, t, res)` function receives coordinates from 0 to 1, the shader clock in seconds and the resolution in pixels. Use `base` for the preset’s straight-alpha sRGB colour or return your own `vec4f`. For example, this function fades a preset along its horizontal axis.
+
+```wgsl
+// @param name="amount" label="Fade" type="float" default=0.5 min=0 max=1
+fn shade(uv: vec2f, t: f32, res: vec2f) -> vec4f {
+    return vec4f(base.rgb, base.a * (1.0 - uv.x * u_params[0].x));
+}
+```
+
+**Preview** checks the WGSL and updates the controls. Define up to eight `@param` lines. They map to `u_params` in order, starting at zero. Read a `color` as RGBA and a `float` or `bool` from `.x` (0 or 1 for a boolean). Fix any errors before applying. **Back to fill** keeps the draft open.
+
+### Layer effects
+
+Use the [plus beside Effects](images/shader-effects-menu.png) to add a drop or inner shadow, outer or inner glow, bevel and emboss, colour overlay, layer blur, background blur or noise. Click a row to [edit its settings](images/shader-effects.png). You can hide, show or remove each effect independently. Background blur needs visible artwork behind the layer.
+
+Sheet stores the stack in `-sheet-effects`, separate from existing CSS filters and shadows. For a still that includes the shader and effects, export a PNG, JPG or WebP. Browser CSS alone cannot reproduce Sheet’s WGSL and named effect stack.
+
 ## Three.js scenes
 
 Ask a connected agent to [build a scene](mcp-and-agents.md#build-a-threejs-scene). Resize and arrange the resulting layer like an image. In **Live**, drag across the scene to orbit the camera. Click or drag the scene first to activate its frame, then scroll over it to zoom; until then, scrolling pans the canvas. Switch to **Design** to restore the authored view. Automatic rotation respects reduced motion.
@@ -168,7 +191,7 @@ A page with working controls, prototype interactions, interactive CSS or playabl
 - Press **C** (or right-click a layer → **Comment**) to pin a thread: click a layer or canvas point, drag a region, or `Shift`-drag a text range.
 - Attach **Markup** drawings (Arrow, Box, Highlight, Freehand) or image attachments to comments and replies.
 - Assign individual threads with an `@agent` mention, or use **Select for batch → Send … to agent** to group multiple pins into one request.
-- Agents claim a thread, fix the design and resolve it. Undo works on their edits as on yours; reopen a thread from **Resolved** if it needs more.
+- Agents claim a thread, fix the design and resolve it. Undo works on their edits as on yours, newest first, while the design is open in the desktop app; reopen a thread from **Resolved** if it needs more.
 
 ### History
 

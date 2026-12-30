@@ -104,7 +104,6 @@ pub(super) struct Font {
     pub spans: Vec<Inline>,
     pub lines: Option<u32>,
     pub underline: bool,
-    pub overline: bool,
     pub strike: bool,
     pub rtl: bool,
 }

@@ -723,6 +723,20 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
             dot(u_rune.params[at + 2], v),
         ), vec3<f32>(0.0), vec3<f32>(1.0));
     }
+    // A negative fourth component denotes noise. The grain is anchored
+    // in local CSS pixels, stable across animation frames and captures.
+    for (var i = 0; i < i32(settings.w); i++) {
+        let layer = u_rune.params[1 + 3 * steps + i];
+        if (layer.w < 0.0) {
+            let xy = floor(in.uv * u_rune.pixel_size / (u_rune.scale * layer.y));
+            var p = fract(vec3f(xy.xyx) * 0.1031);
+            p += dot(p, p.yzx + 33.33);
+            let n = fract((p.x + p.y) * p.z);
+            c = mix(c, vec3f(n), layer.x);
+        } else {
+            c = mix(c, layer.rgb, layer.a);
+        }
+    }
     var keep = settings.z;
     if (settings.x > 0.5) {
         keep *= rune_tex0(in.uv).a;
@@ -735,6 +749,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
 /// the shadow of both, so a filter in another order takes an element for each part.
 #[derive(Default)]
 struct Pass {
+    surface: Vec<[f32; 4]>,
     colors: Vec<ColorMatrix>,
     blur: f32,
     shadow: Option<sheet_css::paint::Shadow>,
@@ -815,6 +830,21 @@ impl<'a> Effects<'a> {
         let rest = passes(fx.filter.iter().filter(|op| !plain && !colors(op)), apart);
         let brightness = Some(fx.brightness()).filter(|b| lit && !blur_before_color && rest.len() == 1 && (b - 1.0).abs() > 0.001 && !pictures());
         let mut passes = if brightness.is_some() { rest } else { passes(fx.filter.iter().filter(|op| !plain || colors(op)), apart) };
+        // Surface effects share the existing straight-alpha recolour pass.
+        // Leave enough uniform space for the settings and each colour matrix.
+        for layer in fx.layers.iter().filter(|l| !l.hidden) {
+            use sheet_css::effects::Kind;
+            let data = match layer.kind {
+                Kind::Noise => [layer.amount / 100., layer.size, 0., -1.],
+                Kind::Overlay => [layer.color.r, layer.color.g, layer.color.b, layer.color.a],
+                _ => continue,
+            };
+            let last = &passes[passes.len() - 1];
+            if last.colors.len() * 3 + last.surface.len() >= 15 {
+                passes.push(Pass::default());
+            }
+            if let Some(pass) = passes.last_mut() { pass.surface.push(data); }
+        }
         // A clip and a mask cut what the filter drew, and a blend mode takes its shadow along.
         let masked = fx.clip.is_some() || !fx.mask_images.is_empty();
         let last = &passes[passes.len() - 1];
@@ -853,11 +883,11 @@ impl<'a> Effects<'a> {
                 }
             }
             if let Some(fx) = fx {
-                e = recolor(e, s, fx, &pass.colors, i == last, [w, h], masks);
+                e = recolor(e, s, fx, &pass, i == last, [w, h], masks);
             }
             if pass.blur > 0.0 {
                 e = e.blur(pass.blur);
-                if keep != Keep::Never && pass.colors.is_empty() {
+                if keep != Keep::Never && pass.colors.is_empty() && pass.surface.is_empty() {
                     e = e.cache();
                 }
             }
@@ -879,9 +909,10 @@ impl<'a> Effects<'a> {
 
 /// Applies color filters to a finished subtree, and the box's `clip-path` and `mask` when it is
 /// `cut` here.
-fn recolor(e: El, s: &ComputedStyle, fx: &EffectsStyle, steps: &[ColorMatrix], cut: bool, [w, h]: [f32; 2], masks: &[Option<Picture>]) -> El {
+fn recolor(e: El, s: &ComputedStyle, fx: &EffectsStyle, pass: &Pass, cut: bool, [w, h]: [f32; 2], masks: &[Option<Picture>]) -> El {
+    let steps = &pass.colors;
     let masked = cut && (fx.clip.is_some() || !fx.mask_images.is_empty());
-    if !masked && steps.is_empty() {
+    if !masked && steps.is_empty() && pass.surface.is_empty() {
         return e;
     }
     thread_local! {
@@ -891,10 +922,11 @@ fn recolor(e: El, s: &ComputedStyle, fx: &EffectsStyle, steps: &[ColorMatrix], c
     // Opacity is the one filter that changes alpha, and it changes nothing else.
     let alpha = steps.iter().map(|step| step.to_rows()[3][3]).product::<f32>();
     let mut shader = ElementShader::new(&SPEC.with(ShaderSpec::clone))
-        .uniform_vec4([if mask.is_some() { 1.0 } else { 0.0 }, steps.len() as f32, alpha, 0.0]);
+        .uniform_vec4([if mask.is_some() { 1.0 } else { 0.0 }, steps.len() as f32, alpha, pass.surface.len() as f32]);
     for [r, g, b, _, offset] in steps.iter().flat_map(|step| step.to_rows().into_iter().take(3)) {
         shader = shader.uniform_vec4([r, g, b, offset]);
     }
+    for &data in &pass.surface { shader = shader.uniform_vec4(data); }
     if let Some(mask) = &mask {
         shader = shader.texture(mask);
     }
