@@ -95,15 +95,59 @@ fn conflict_id(scope: Scope, target: &str, path: &str) -> String {
     format!("{}:{target}:{}", scope.name(), if path.is_empty() { "$" } else { path })
 }
 
+/// The fields with declarations, where a later shorthand overrides an earlier longhand.
+const DECLARATIONS: [&str; 2] = ["styles", "declarations"];
+
+/// Whether the values of the field `key` are the same. JSON objects are equal in any order, and
+/// declarations are not.
+fn same(key: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (Some(Value::Object(a)), Some(Value::Object(b))) => {
+            a.len() == b.len() && a.iter().all(|(key, value)| same(key, Some(value), b.get(key))) && (!DECLARATIONS.contains(&key) || a.keys().eq(b.keys()))
+        }
+        _ => a == b,
+    }
+}
+
+/// The names of both sides in the order to write them. Setting a declaration moves it to the end so
+/// that it wins, and what the branch set comes after what Main did, as if it was set last.
+fn written_order<'a>(base: &Entries, main: &'a Entries, branch: &'a Entries) -> Vec<&'a String> {
+    // What a side added or moved.
+    let placed = |side: &'a Entries| {
+        let mut placed: HashSet<&String> = side.keys().collect();
+        let mut left = side.keys().filter(|key| base.contains_key(*key)).peekable();
+        for key in base.keys().filter(|key| side.contains_key(*key)) {
+            if left.next_if(|next| *next == key).is_some() {
+                placed.remove(key);
+            }
+        }
+        placed
+    };
+    let (on_main, on_branch) = (placed(main), placed(branch));
+    let mut keys: Vec<&String> = main.keys().filter(|key| on_main.contains(*key) || !on_branch.contains(*key)).collect();
+    let mut at = 0;
+    for key in branch.keys().filter(|key| !on_main.contains(*key)) {
+        if let Some(there) = keys.iter().position(|other| *other == key) {
+            at = there + 1;
+            continue;
+        }
+        at += keys[at..].iter().take_while(|other| on_main.contains(**other)).count();
+        keys.insert(at, key);
+        at += 1;
+    }
+    keys
+}
+
 /// `None` is a missing value (absent key or deleted entry).
 fn merge_value(base: Option<&Value>, left: Option<&Value>, right: Option<&Value>, scope: Scope, target: &str, path: &str, cx: &mut Ctx<'_>) -> Option<Value> {
-    if left == right {
+    let field = path.rsplit('.').next().unwrap_or_default();
+    if same(field, left, right) {
         return left.cloned();
     }
-    if base == left {
+    if same(field, base, left) {
         return right.cloned();
     }
-    if base == right {
+    if same(field, base, right) {
         return left.cloned();
     }
     if let (Some(Value::Object(l)), Some(Value::Object(r))) = (left, right)
@@ -116,7 +160,11 @@ fn merge_value(base: Option<&Value>, left: Option<&Value>, right: Option<&Value>
             Some(Value::Object(b)) => b,
             _ => &empty,
         };
-        let keys: BTreeSet<&String> = b.keys().chain(l.keys()).chain(r.keys()).collect();
+        let keys = if DECLARATIONS.contains(&field) || field == "attributes" {
+            written_order(b, l, r)
+        } else {
+            l.keys().chain(r.keys()).collect::<BTreeSet<_>>().into_iter().collect()
+        };
         let mut out = Map::new();
         for k in keys {
             let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
@@ -209,7 +257,7 @@ impl Collection {
     /// Whether one side deleted the entry and the other never changed it. It is nobody's
     /// conflict, so it goes or stays with whatever holds it.
     fn untouched(&self, id: &str) -> bool {
-        self.deleted(id).is_some_and(|kept| self.base.get(id) == Some(kept))
+        self.deleted(id).is_some_and(|kept| same("", self.base.get(id), Some(kept)))
     }
 
     /// Whether the merge kept the entry against a deletion, or a frame against text in its place,

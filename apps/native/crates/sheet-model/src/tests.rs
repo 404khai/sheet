@@ -2654,6 +2654,45 @@ mod merges {
         assert_eq!(reached, reopened.node_count(), "every layer hangs off a root: {}", doc.to_json());
     }
 
+    /// `card` with these declarations inline and in a rule.
+    fn declared(declarations: &[(&str, &str)]) -> Document {
+        let mut doc = board();
+        let props: crate::Props = declarations.iter().map(|(name, value)| ((*name).into(), (*value).to_owned())).collect();
+        if let Some(Node::Element(card)) = doc.nodes.get_mut("card") {
+            card.styles = props.clone();
+        }
+        let rule = StyleRule { id: "rule".into(), selector: ".card".into(), declarations: props, conditions: Vec::new(), order: 1.0 };
+        let sheet = StyleSheet { id: "sheet".into(), name: "Sheet".into(), order: 1.0, rules: [("rule".into(), rule)].into(), rule_order: vec!["rule".into()] };
+        doc.stylesheets.insert("sheet".into(), sheet);
+        doc.sync_orders();
+        doc
+    }
+
+    /// A later shorthand overrides an earlier longhand, so the order is part of what was written.
+    #[test]
+    fn declarations_keep_the_order_they_were_written_in() {
+        let base = [("margin-left", "10px"), ("margin", "0"), ("color", "red")];
+        let moved = [("margin", "0"), ("color", "red"), ("margin-left", "10px")];
+        for (what, main, branch, expected) in [
+            ("both edit", &[("margin-left", "10px"), ("margin", "0"), ("color", "blue")][..], &[("margin-left", "20px"), ("margin", "0"), ("color", "red")][..], "margin-left:20px margin:0 color:blue"),
+            ("both add at the end", &[base[0], base[1], base[2], ("width", "1px")], &[base[0], base[1], base[2], ("height", "2px")], "margin-left:10px margin:0 color:red width:1px height:2px"),
+            ("the branch adds in between", &[base[0], base[1], ("color", "blue")], &[base[0], ("top", "1px"), base[1], base[2]], "margin-left:10px top:1px margin:0 color:blue"),
+            ("main only moves one", &moved, &[base[0], base[1], ("color", "blue")], "margin:0 color:blue margin-left:10px"),
+            ("the branch only moves one", &[base[0], base[1], ("color", "blue")], &moved, "margin:0 color:blue margin-left:10px"),
+            ("the branch moves one and nothing else happens", &base, &moved, "margin:0 color:red margin-left:10px"),
+            ("both take one out", &[base[1], base[2]], &[base[0], base[1]], "margin:0"),
+            // As an edit in Sheet leaves them: what was set is at the end, where it wins.
+            ("each sets another one", &[base[1], base[2], ("margin-left", "8px")], &[base[0], base[2], ("margin", "1px")], "color:red margin-left:8px margin:1px"),
+            ("the branch adds before one that main sets", &[base[1], base[2], ("margin-left", "8px")], &[base[0], ("top", "1px"), base[1], base[2]], "top:1px margin:0 color:red margin-left:8px"),
+        ] {
+            let result = merge(&declared(&base), &declared(main), &declared(branch), &BTreeMap::new()).expect("merge");
+            assert!(result.conflicts.is_empty(), "{what}: {:?}", result.conflicts);
+            let written = |props: &crate::Props| props.iter().map(|(name, value)| format!("{name}:{value}")).collect::<Vec<_>>().join(" ");
+            assert_eq!(written(&result.document.element("card").expect("card").styles), expected, "{what}, inline");
+            assert_eq!(written(&result.document.stylesheets["sheet"].rules["rule"].declarations), expected, "{what}, in a rule");
+        }
+    }
+
     /// The merge as reviewed (Main wins by default) and with the branch picked for everything.
     fn both_ways(base: &Document, main: &Document, branch: &Document) -> (Merged, Merged) {
         let review = merge(base, main, branch, &BTreeMap::new()).expect("review merges");
