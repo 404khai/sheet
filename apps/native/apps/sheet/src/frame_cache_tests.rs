@@ -22,6 +22,24 @@ fn frame(root_style: &str, content: &str) -> (Document, StyledTree, Layout) {
     (doc, styled, layout)
 }
 
+#[test]
+fn only_moving_shader_layers_keep_the_canvas_frame_live() {
+    for (content, live) in [
+        ("", false),
+        (r#"<div data-shader="not-a-shader"></div>"#, false),
+        (r#"<div data-shader="water" data-shader-params='{"speed":0}'></div>"#, false),
+        (r#"<div><div data-shader="water" data-shader-params='{"speed":2}'></div></div>"#, true),
+    ] {
+        let (doc, styled, layout) = frame("", content);
+        let images = Images::default();
+        let paint = Paint {
+            blur_allowed: true, doc: &doc, styled: &styled, layout: &layout, images: &images,
+            media: &sheet_render::Frames::default(), skip: None, scale: 1.0,
+        };
+        assert_eq!(holds_live_shader(&paint, layout.boxes[0].children[0]), live, "{content}");
+    }
+}
+
 fn fixture(root_style: &str, content: &str, media: bool) -> bool {
     let (doc, styled, layout) = frame(root_style, content);
     let images = Images::default();

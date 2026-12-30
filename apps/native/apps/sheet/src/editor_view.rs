@@ -2311,7 +2311,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                     });
                     if awaits { paint_awaits.set(true); }
                     let painted = painted.unwrap_or_else(el).key(key);
-                    return if cache_frame && live_layout.boxes[i].paints_inside() {
+                    return if cache_frame && live_layout.boxes[i].paints_inside() && !frame_cache::holds_live_shader(&paint, i) {
                         frame_cache::cache_if_independent(painted)
                     } else { painted };
                 }
@@ -2345,7 +2345,9 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                 let painted = painted.unwrap_or_else(el).key(key);
                 // Settled frames rasterize once and composite as a texture while the camera pans,
                 // zooms or another frame resizes; the frame being dragged draws live.
-                if cache_frame && live_gen == 0 && motion_gen == 0 && paint.layout.boxes[r].paints_inside() {
+                if cache_frame && live_gen == 0 && motion_gen == 0 && paint.layout.boxes[r].paints_inside()
+                    && !frame_cache::holds_live_shader(paint, r)
+                {
                     frame_cache::cache_if_independent(painted)
                 } else {
                     painted
