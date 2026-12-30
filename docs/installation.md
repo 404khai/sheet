@@ -101,8 +101,6 @@ The script needs Python 3.11 or newer (`brew install python`) and network access
 
 Output lands in `apps/native/target/bundle/` (`Sheet.app` and `Sheet.dmg`, which holds Sheet.app and an Applications link). The bundle registers the `sheet://` URL scheme (`CFBundleIdentifier` `design.sheet.desktop`) and declares `LSMinimumSystemVersion` `13.0`.
 
-The local command above uses an ad hoc signature. For distribution, follow [Signing and notarizing Sheet for macOS](./macos-notarization.md) to set up Apple credentials and test both architectures before tagging a release.
-
 ## In-app updates
 
 Use **Settings → About**, or **Sheet → Check for Updates…** on macOS:

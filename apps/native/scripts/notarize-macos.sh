@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package a release on a Mac with Xcode and jq. See docs/macos-notarization.md.
+# Package a release on a Mac with Xcode and jq.
 set -euo pipefail
 set +x
 
@@ -14,7 +14,7 @@ fi
 # Never fall back to ad hoc signing or pass the secret values to the bundler.
 for name in APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
   if [[ -z "${!name:-}" ]]; then
-    echo "Missing $name. Check the macos-signing secrets in docs/macos-notarization.md." >&2
+    echo "Missing $name. Check the macos-signing environment secrets." >&2
     exit 1
   fi
   export -n "${name?}"
