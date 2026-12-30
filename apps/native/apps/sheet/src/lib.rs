@@ -486,26 +486,44 @@ impl App {
         }
     }
 
-    /// An external link may select a live design, never restore a file or edit it.
+    /// An external link may select a live design (and optionally a page, node, or frame), never restore a file or edit it.
     fn open_design_link(&mut self, url: &str, tx: &mut Tx) {
-        let Some(id) = url.strip_prefix(sheet_server::DESIGN_URL_PREFIX) else { return };
-        let message = if id.is_empty() || id.len() > 128 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) {
-            "This design link is invalid. Open the design by name with the search palette.".to_owned()
-        } else {
-            let Ok(db) = &self.db else { return };
-            match db.current_design(id) {
-                Ok((summary, _)) if summary.archived_at.is_some() =>
-                    format!("“{}” is archived. Choose another design from Home.", summary.name),
-                Err(sheet_db::DbError::NotFound { .. }) =>
-                    "This design is missing from the local library. Check the link or open it on the Mac where it was created.".to_owned(),
-                Err(error) => format!("Could not open this design ({error}). Your current tab is unchanged."),
-                Ok(_) => {
-                    self.onboarding = None;
-                    self.settings = None;
-                    inspector::close_paint_picker(self, false);
-                    self.open(id);
-                    tabs::reveal_active(self, tx);
-                    return;
+        if !url.starts_with(sheet_server::DESIGN_URL_PREFIX) { return }
+        let message = match sheet_server::DesignLink::parse(url) {
+            None => "This design link is invalid. Open the design by name with the search palette.".to_owned(),
+            Some(link) => {
+                let Ok(db) = &self.db else { return };
+                match db.current_design(&link.design_id) {
+                    Ok((summary, _)) if summary.archived_at.is_some() =>
+                        format!("“{}” is archived. Choose another design from Home.", summary.name),
+                    Err(sheet_db::DbError::NotFound { .. }) =>
+                        "This design is missing from the local library. Check the link or open it on the Mac where it was created.".to_owned(),
+                    Err(error) => format!("Could not open this design ({error}). Your current tab is unchanged."),
+                    Ok(_) => {
+                        if self.figma_import.is_importing() { return; }
+                        self.onboarding = None;
+                        self.settings = None;
+                        inspector::close_paint_picker(self, false);
+                        let has_target = link.page.is_some() || link.node.is_some();
+                        if has_target {
+                            if let Screen::Editor(e) = &mut self.screen && e.design.id == link.design_id {
+                                e.set_notice(None);
+                            } else if let Some(e) = self.background.iter_mut().find(|e| e.design.id == link.design_id) {
+                                e.set_notice(None);
+                            }
+                        }
+                        self.open(&link.design_id);
+                        if has_target
+                            && let Screen::Editor(e) = &mut self.screen
+                            && e.design.id == link.design_id
+                            && let Some(warning) = e.focus_target(link.page, link.node.as_deref())
+                        {
+                            e.status = Some(warning);
+                            e.status_seen = None;
+                        }
+                        tabs::reveal_active(self, tx);
+                        return;
+                    }
                 }
             }
         };
