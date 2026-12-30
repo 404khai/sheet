@@ -46,6 +46,8 @@ pub enum Pseudo {
     OnlyChild,
     FirstOfType,
     LastOfType,
+    OnlyOfType,
+    NthOfType { a: i32, b: i32, from_end: bool },
     Empty,
     NthChild { a: i32, b: i32, from_end: bool, of: Option<Vec<Selector>> },
     Not(Vec<Selector>),
@@ -181,7 +183,8 @@ impl Compound {
     fn uses_siblings(&self) -> bool {
         self.pseudos.iter().any(|pseudo| match pseudo {
             Pseudo::FirstChild | Pseudo::LastChild | Pseudo::OnlyChild
-            | Pseudo::FirstOfType | Pseudo::LastOfType | Pseudo::NthChild { .. } => true,
+            | Pseudo::FirstOfType | Pseudo::LastOfType | Pseudo::OnlyOfType | Pseudo::NthOfType { .. }
+            | Pseudo::NthChild { .. } => true,
             Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => list.iter().any(Selector::uses_siblings),
             _ => false,
         })
@@ -622,6 +625,55 @@ fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp, bool)> {
     }, insensitive))
 }
 
+fn parse_anb(anb: &str) -> Option<(i32, i32)> {
+    let t = anb.trim();
+    match t {
+        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0)),
+        _ => {}
+    }
+    let unsigned_int = |s: &str| -> Option<i32> {
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
+    };
+    let signed_int = |s: &str| -> Option<i32> {
+        let (neg, digits) = if let Some(rest) = s.strip_prefix('+') {
+            (false, rest)
+        } else if let Some(rest) = s.strip_prefix('-') {
+            (true, rest)
+        } else {
+            (false, s)
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if neg { format!("-{digits}").parse().ok() } else { digits.parse().ok() }
+    };
+    if let Some(n) = t.find('n') {
+        let a = match &t[..n] {
+            "" | "+" => 1,
+            "-" => -1,
+            x => signed_int(x)?,
+        };
+        let tail = t[n + 1..].trim_start();
+        let b = if tail.is_empty() {
+            0
+        } else if let Some(rest) = tail.strip_prefix('+') {
+            unsigned_int(rest.trim_start())?
+        } else if let Some(rest) = tail.strip_prefix('-') {
+            let digits = rest.trim_start();
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            format!("-{digits}").parse().ok()?
+        } else {
+            return None;
+        };
+        Some((a, b))
+    } else {
+        Some((0, signed_int(t)?))
+    }
+}
+
 fn parse_nth(arg: &str) -> Option<(i32, i32, Option<Vec<Selector>>)> {
     let lower = arg.to_ascii_lowercase();
     let bytes = lower.as_bytes();
@@ -632,22 +684,7 @@ fn parse_nth(arg: &str) -> Option<(i32, i32, Option<Vec<Selector>>)> {
         Some(i) => (&lower[..i], Some(parse_list(&arg[i + 2..])?)),
         None => (lower.as_str(), None),
     };
-    let s: String = anb.chars().filter(|c| !c.is_whitespace()).collect();
-    let (a, b) = match s.as_str() {
-        "odd" => (2, 1),
-        "even" => (2, 0),
-        s => if let Some(n) = s.find('n') {
-            let a = match &s[..n] {
-                "" | "+" => 1,
-                "-" => -1,
-                x => x.parse().ok()?,
-            };
-            let b = if s[n + 1..].is_empty() { 0 } else { s[n + 1..].parse().ok()? };
-            (a, b)
-        } else {
-            (0, s.parse().ok()?)
-        },
-    };
+    let (a, b) = parse_anb(anb)?;
     Some((a, b, of))
 }
 
@@ -659,6 +696,17 @@ fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
         ("only-child", None) => Pseudo::OnlyChild,
         ("first-of-type", None) => Pseudo::FirstOfType,
         ("last-of-type", None) => Pseudo::LastOfType,
+        ("only-of-type", None) => Pseudo::OnlyOfType,
+        ("nth-of-type", Some(a)) => {
+            let (a, b, of) = parse_nth(a)?;
+            if of.is_some() { return None; }
+            Pseudo::NthOfType { a, b, from_end: false }
+        }
+        ("nth-last-of-type", Some(a)) => {
+            let (a, b, of) = parse_nth(a)?;
+            if of.is_some() { return None; }
+            Pseudo::NthOfType { a, b, from_end: true }
+        }
         ("empty", None) => Pseudo::Empty,
         ("nth-child", Some(a)) => {
             let (a, b, of) = parse_nth(a)?;
@@ -755,6 +803,8 @@ fn pseudo_matches<E: Element>(p: &Pseudo, e: E, budget: &mut usize) -> bool {
         Pseudo::OnlyChild => e.prev_sibling().is_none() && e.next_sibling().is_none(),
         Pseudo::FirstOfType => e.is_first_of_type().unwrap_or_else(|| position(e, false, true) == 1),
         Pseudo::LastOfType => e.is_last_of_type().unwrap_or_else(|| position(e, true, true) == 1),
+        Pseudo::OnlyOfType => position(e, false, true) == 1 && position(e, true, true) == 1,
+        Pseudo::NthOfType { a, b, from_end } => nth_matches(*a, *b, position(e, *from_end, true)),
         Pseudo::Empty => !e.has_children(),
         Pseudo::NthChild { a, b, from_end, of: None } => {
             let pos = if *from_end {
