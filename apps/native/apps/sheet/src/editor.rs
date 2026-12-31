@@ -273,6 +273,8 @@ pub struct Editor {
     pub agent_motion: crate::agent_motion::AgentMotion,
     /// What the left panel shows.
     pub left: LeftTab,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) chat: crate::chat::Chat,
     pub pages_expanded: bool,
     pub components_collapsed: bool,
     pub icon_query: TextEdit,
@@ -697,6 +699,8 @@ pub const GALLERY_TILE: (f32, f32) = (104.0, 78.0);
 /// The left panel's tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeftTab {
+    #[cfg(not(target_arch = "wasm32"))]
+    Chat,
     Layers,
     Assets,
     Icons,
@@ -926,6 +930,8 @@ impl Editor {
             agents: Vec::new(),
             agent_motion: Default::default(),
             left: LeftTab::Layers,
+            #[cfg(not(target_arch = "wasm32"))]
+            chat: Default::default(),
             pages_expanded: false,
             components_collapsed: false,
             icon_query: TextEdit::new(""),

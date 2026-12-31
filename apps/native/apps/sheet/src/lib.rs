@@ -11,6 +11,8 @@ mod i18n;
 mod benchmarks;
 #[cfg(test)]
 mod workflow_tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod chat;
 mod agent_motion;
 mod app_icon;
 mod breadcrumb;
@@ -116,6 +118,8 @@ impl ThemeChoice {
 }
 
 pub struct App {
+    #[cfg(not(target_arch = "wasm32"))]
+    providers: chat::Providers,
     pub db: Result<Db, String>,
     /// Agents' presence, shared with the MCP server threads.
     pub presence: sheet_server::Presence,
@@ -324,6 +328,8 @@ impl App {
             .then(|| onboarding::Onboarding::new(prefs.agent_transport.endpoint(&server, &db)));
         let git_tour = (!headless && db.is_ok() && onboarding.is_none() && git_tour::due(&prefs)).then(git_tour::Tour::new);
         App {
+            #[cfg(not(target_arch = "wasm32"))]
+            providers: Default::default(),
             db,
             presence,
             server,
@@ -587,6 +593,8 @@ impl App {
                     *last_db_stamp = None;
                 }
                 ed.refresh_files(db);
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.prefs.agent_chat { ed.show_chat(); }
                 ed.load_cameras(db);
                 ed.load_frame_grids(db);
                 ed.load_canvas_guides(db);
@@ -610,6 +618,8 @@ impl App {
                     ed.frame_cache.connect(wake.clone());
                 }
                 ed.global_assets = self.prefs.global_assets;
+                #[cfg(not(target_arch = "wasm32"))]
+                if !self.prefs.agent_chat && ed.left == editor::LeftTab::Chat { ed.set_left(editor::LeftTab::Layers); }
                 // A parked tab can miss uploads while another design consumes the database change.
                 if ed.left == editor::LeftTab::Assets && !ed.refresh_assets(db) { *last_db_stamp = None; }
                 ed.publish_focus(db);
@@ -934,6 +944,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     { changed |= pairing::poll(s, clock, tx); }
+    #[cfg(not(target_arch = "wasm32"))]
+    { changed |= chat::poll(s, tx); }
     let App { db, screen, last_home_poll, refresh_pending, last_db_stamp, external_edits, background, .. } = s;
     let Ok(db) = db else { return changed };
     for ed in background.iter_mut() {

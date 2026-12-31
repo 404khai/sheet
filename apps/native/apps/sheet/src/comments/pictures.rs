@@ -81,7 +81,7 @@ fn encode(img: &DynamicImage) -> Result<Vec<u8>, String> {
     Ok(bytes.into_inner())
 }
 
-fn prepare(name: String, bytes: &[u8]) -> Result<NewImage, String> {
+pub(crate) fn prepare(name: String, bytes: &[u8]) -> Result<NewImage, String> {
     if bytes.len() > MAX_BYTES {
         return Err(format!("{name} is too large. Choose a picture under 20 MB."));
     }
@@ -125,7 +125,7 @@ fn load(source: Source) -> Loaded {
     }
 }
 
-fn pixels(bytes: &[u8]) -> Result<Pixels, String> {
+pub(crate) fn pixels(bytes: &[u8]) -> Result<Pixels, String> {
     let img = image::load_from_memory_with_format(bytes, ImageFormat::Png)
         .map_err(|e| format!("Could not preview the picture ({e}). Reattach the original."))?
         .into_rgba8();

@@ -3822,6 +3822,7 @@ dependencies = [
 name = "sheet"
 version = "1.8.0"
 dependencies = [
+ "base64 0.22.1",
  "embed-resource",
  "flate2",
  "futures-channel",
@@ -3838,6 +3839,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sheet-acp",
  "sheet-appkit",
  "sheet-css",
  "sheet-db",

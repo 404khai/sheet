@@ -212,7 +212,7 @@ fn toggle_layers(s: &mut App, tx: &mut Tx, open: bool) {
     ed.prefer_layers = !open;
     if open {
         ed.sync_shaders();
-    } else {
+    } else if ed.left != LeftTab::Chat {
         ed.set_left(LeftTab::Layers);
         if let Some(id) = ed.selected.clone() { super::navigation::reveal_row(ed, &id, tx); }
     }

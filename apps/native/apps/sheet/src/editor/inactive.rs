@@ -87,7 +87,8 @@ pub(crate) struct Tab {
 
 impl Tab {
     fn eligible(ed: &Editor) -> bool {
-        ed.gesture.is_idle()
+        !ed.chat.busy()
+            && ed.gesture.is_idle()
             && ed.canvas_text.is_none()
             && ed.scrub.is_none()
             && ed.live_base.is_none()
@@ -183,6 +184,7 @@ impl Tab {
                 next.additional_selection = ed.additional_selection;
                 next.hovered = ed.hovered;
                 next.sync_selection_vars();
+                next.chat = ed.chat;
                 next.left = ed.left;
                 next.right = ed.right;
                 next.left_open = ed.left_open;

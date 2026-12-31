@@ -75,7 +75,8 @@ impl Layout {
         });
         let layers = layers.then(|| {
             let limit = budget - inspector.unwrap_or_default();
-            prefs.layers_w.clamp(MIN_LAYERS, limit.clamp(MIN_LAYERS, MAX_WIDTH))
+            let preferred = if prefs.agent_chat { prefs.chat_w } else { prefs.layers_w };
+            preferred.clamp(MIN_LAYERS, limit.clamp(MIN_LAYERS, MAX_WIDTH))
         });
         let canvas = inner - layers.unwrap_or_default() - inspector.unwrap_or_default();
         Self {
@@ -97,6 +98,7 @@ pub(super) enum Sidebar {
 impl Sidebar {
     fn preference(self, prefs: &mut Prefs) -> &mut f32 {
         match self {
+            Self::Layers if prefs.agent_chat => &mut prefs.chat_w,
             Self::Layers => &mut prefs.layers_w,
             Self::Inspector => &mut prefs.inspector_w,
         }
