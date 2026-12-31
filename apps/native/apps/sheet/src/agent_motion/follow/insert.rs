@@ -5,11 +5,23 @@ use crate::editor::camera_fitting_rect;
 const FAR_OUT: f32 = 0.5;
 /// How long a click waits for a second one, so a double click lands where it was aimed.
 const DOUBLE_CLICK: f64 = 0.3;
+/// Going to a frame can open the inspector beside it, which the canvas is laid out for a frame or
+/// two later. A flight stays this long at least, to land where the frame ends up.
+const SETTLE: f64 = 0.1;
 
 pub(crate) struct InsertReveal {
-    id: String,
+    /// The selection this flight shows; selecting something else ends it. Flights between
+    /// frames have none, as Live and the whole page go without a selection.
+    id: Option<String>,
     target: Target,
-    flight: Option<(f64, [f32; 2], Glide)>,
+    flight: Option<(f64, Extent, Glide)>,
+}
+
+/// The canvas a flight was planned for, and how much of it nothing covers.
+#[derive(Clone, Copy, PartialEq)]
+struct Extent {
+    canvas: [f32; 2],
+    clear: [f32; 2],
 }
 
 enum Target {
@@ -17,14 +29,49 @@ enum Target {
     Selection { delay: f64, others: Vec<String> },
     #[cfg(target_os = "macos")]
     BesideInspector,
+    /// A top-level frame, from the frame navigator or its shortcuts.
+    Frame(String),
+    /// The whole page, as Zoom to fit shows it.
+    Overview,
+}
+
+impl Target {
+    fn navigates(&self) -> bool {
+        matches!(self, Self::Frame(_) | Self::Overview)
+    }
 }
 
 impl Editor {
     pub(crate) fn reveal_insert(&mut self, rect: [f32; 4]) {
         let Some(id) = self.selected.clone() else { return };
         self.agent_motion.pause_follow();
-        self.agent_motion.insert = Some(InsertReveal { id, target: Target::Artwork(rect), flight: None });
+        self.agent_motion.insert = Some(InsertReveal { id: Some(id), target: Target::Artwork(rect), flight: None });
         self.fitted = true;
+    }
+
+    /// Flies to a top-level frame. This is not `camera_input`, which would hold the flight.
+    pub(crate) fn fly_to_frame(&mut self, id: String) {
+        self.fly(Target::Frame(id));
+    }
+
+    /// Pulls back to the whole page.
+    pub(crate) fn fly_to_overview(&mut self) {
+        self.fly(Target::Overview);
+    }
+
+    fn fly(&mut self, target: Target) {
+        self.agent_motion.pause_follow();
+        self.agent_motion.insert = Some(InsertReveal { id: None, target, flight: None });
+        self.fitted = true;
+    }
+
+    /// Exactly where a flight between frames lands.
+    fn destination(&self, target: &Target) -> Option<([f32; 2], f32)> {
+        match target {
+            Target::Frame(id) => self.frame_camera(id),
+            Target::Overview => self.fit_camera(),
+            _ => None,
+        }
     }
 
     /// Where the camera goes to show the selection at a workable size.
@@ -42,7 +89,7 @@ impl Editor {
 
     fn approach_selection(&mut self, delay: f64) -> bool {
         let Some(id) = self.selected.clone().filter(|_| self.selection_is_far()) else { return false };
-        self.agent_motion.insert = Some(InsertReveal { id, target: Target::Selection { delay, others: self.additional_selection.clone() }, flight: None });
+        self.agent_motion.insert = Some(InsertReveal { id: Some(id), target: Target::Selection { delay, others: self.additional_selection.clone() }, flight: None });
         true
     }
 
@@ -72,11 +119,13 @@ impl Editor {
         let Some([x, ..]) = self.selection_area() else { return };
         if x * self.zoom + self.pan[0] < self.viewport[2] { return; }
         let Some(id) = self.selected.clone() else { return };
-        self.agent_motion.insert = Some(InsertReveal { id, target: Target::BesideInspector, flight: None });
+        self.agent_motion.insert = Some(InsertReveal { id: Some(id), target: Target::BesideInspector, flight: None });
     }
 
     pub(super) fn step_insert(&mut self, mut insert: InsertReveal, tx: &mut Tx) -> bool {
-        if self.prototype.is_some() || self.canvas_text.is_some() || self.selected.as_ref() != Some(&insert.id)
+        let navigates = insert.target.navigates();
+        let away = if navigates { self.presenting() } else { self.prototype.is_some() || self.selected != insert.id };
+        if away || self.canvas_text.is_some()
             || matches!(&insert.target, Target::Selection { others, .. } if *others != self.additional_selection)
         {
             return false;
@@ -97,15 +146,28 @@ impl Editor {
         }
         let [_, _, vw, vh] = self.viewport;
         let size = [vw, vh];
+        let extent = Extent { canvas: size, clear: if navigates { self.clear_canvas() } else { size } };
         if vw < 1. || vh < 1. {
             self.agent_motion.insert = Some(insert);
             return false;
         }
         #[cfg(target_os = "macos")]
         if matches!(insert.target, Target::BesideInspector) && !self.inspector_open() { return false; }
-        if insert.flight.is_none_or(|(_, previous, _)| previous != size) {
+        if insert.flight.is_none_or(|(_, previous, _)| previous != extent) {
             let from = (self.to_page([vw * 0.5, vh * 0.5]), self.zoom);
+            // Resized on the way: go on from here, in the time that was left.
+            let retimed = |glide: Glide| match insert.flight {
+                Some((started, _, old)) if tx.clock() > started => {
+                    Glide { length: (old.length - (tx.clock() - started) as f32).max(0.1), ..glide }
+                }
+                _ => glide,
+            };
             let glide = match insert.target {
+                Target::Frame(_) | Target::Overview => {
+                    let Some((pan, zoom)) = self.destination(&insert.target) else { return false };
+                    let to = ([(vw * 0.5 - pan[0]) / zoom, (vh * 0.5 - pan[1]) / zoom], zoom);
+                    retimed(Glide::new(from, to, size))
+                }
                 Target::Artwork([x, y, w, h]) => {
                     let fit = ((vw - 2. * MARGIN) / w.max(1.)).min((vh - 2. * MARGIN) / h.max(1.)).clamp(MIN_ZOOM, MAX_ZOOM);
                     let to = ([x + w * 0.5, y + h * 0.5], self.zoom.max(1.).min(fit));
@@ -113,14 +175,7 @@ impl Editor {
                 }
                 Target::Selection { .. } => {
                     let Some(to) = self.selection_camera() else { return false };
-                    let glide = Glide::approach(from, to, size);
-                    match insert.flight {
-                        // Resized on the way: go on from here, in the time that was left.
-                        Some((started, _, old)) if tx.clock() > started => {
-                            Glide { length: (old.length - (tx.clock() - started) as f32).max(0.1), ..glide }
-                        }
-                        _ => glide,
-                    }
+                    retimed(Glide::approach(from, to, size))
                 }
                 #[cfg(target_os = "macos")]
                 Target::BesideInspector => {
@@ -142,7 +197,7 @@ impl Editor {
                 (Target::Selection { delay, .. }, None) => tx.clock() + delay,
                 _ => tx.clock(),
             };
-            insert.flight = Some((started, size, glide));
+            insert.flight = Some((started, extent, glide));
         }
         let Some((started, _, glide)) = insert.flight else { return false };
         if tx.clock() < started {
@@ -150,14 +205,23 @@ impl Editor {
             tx.wake_at(started);
             return false;
         }
-        let age = if self.agent_motion.reduced.get() { glide.length } else { (tx.clock() - started) as f32 };
-        let (pan, zoom, landed) = glide.at(age, size);
+        let reduced = self.agent_motion.reduced.get();
+        let age = if reduced { glide.length } else { (tx.clock() - started) as f32 };
+        let (mut pan, mut zoom, mut landed) = glide.at(age, size);
+        // Rounding on the way must not leave a fitted page a hair off its fit.
+        if landed && let Some(exact) = self.destination(&insert.target) {
+            (pan, zoom) = exact;
+        }
+        let held = landed && navigates && tx.clock() < started + SETTLE;
+        landed &= !held;
+        let still = (self.pan, self.zoom) == (pan, zoom);
         self.set_camera(pan, zoom);
         if !landed {
             self.agent_motion.insert = Some(insert);
             tx.wake_after(Duration::ZERO);
         }
-        true
+        // Waiting where it already is draws nothing again.
+        !(held && still)
     }
 }
 

@@ -110,6 +110,28 @@ impl FrameCache {
         self.generation += 1;
     }
 
+    /// Rasters asked for that have not arrived.
+    pub fn pending(&self) -> usize {
+        self.state.borrow().pending.len()
+    }
+
+    /// The newest raster of a frame, whatever version of it: what to show until its next one.
+    pub fn latest(&self, frame: &FrameKey) -> Option<Pixels> {
+        self.state.borrow().rasters.iter().rev()
+            .find(|(key, pixels)| key.frame.same_frame(frame) && key.frame.dark == frame.dark && pixels.is_some())
+            .and_then(|(_, pixels)| pixels.clone())
+    }
+
+    /// Waits for everything asked for. Captures have no window for a raster to wake.
+    pub fn finish(&mut self) -> bool {
+        let began = rune::time::Instant::now();
+        let mut changed = false;
+        while self.pending() > 0 && began.elapsed().as_secs() < 20 {
+            if self.poll() { changed = true } else { std::thread::sleep(std::time::Duration::from_millis(2)) }
+        }
+        changed
+    }
+
     pub fn get(&self, frame: &FrameKey, scale: f32) -> Option<Pixels> {
         let mut state = self.state.borrow_mut();
         // A tier that failed is found here too, so the frame draws live instead of blurred.

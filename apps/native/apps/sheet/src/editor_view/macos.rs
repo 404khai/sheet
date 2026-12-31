@@ -15,6 +15,8 @@ pub(super) const CONTROL: f32 = 34.;
 const INSET: f32 = 10.;
 const GAP: f32 = 8.;
 const PILL: f32 = 30.;
+/// Height of the Design and Live switch.
+const MODE: f32 = 32.;
 pub(super) const SLIDE: rune::Curve = rune::Curve::tween(0.23, rune::Easing::cubic(0.22, 0.72, 0.22, 1.));
 
 /// Focus already compensates for the sidebar offset in window coordinates.
@@ -120,11 +122,16 @@ fn inspector_button(t: &Theme, ed: &Editor, open: bool) -> El {
         })
 }
 
+/// The Design and Live switch drops to a row of its own where the title and zoom need the first.
+fn mode_stacks(ed: &Editor, layout: &Layout) -> bool {
+    (ed.live_canvas || ed.has_playable_frames())
+        && layout.canvas < (if layout.layers.is_none() { 350. } else { 210. }) + super::preview::MODE_WIDTH + crate::agent_motion::badges_width(ed)
+}
+
 pub(super) fn canvas_controls(t: &Theme, s: &App, ed: &Editor, layout: &Layout, center: El) -> El {
     let top = (HEADER - CONTROL) * 0.5 + if ed.rulers { RULER } else { 0. };
     let mode = super::preview::mode_switch(t, ed);
-    let agents = crate::agent_motion::badges_width(ed);
-    let stack = mode.is_some() && layout.canvas < (if layout.layers.is_none() { 350. } else { 210. }) + super::preview::MODE_WIDTH + agents;
+    let stack = mode_stacks(ed, layout);
     let available = layout.canvas - 190. - if mode.is_some() && !stack { super::preview::MODE_WIDTH + GAP } else { 0. }
         - if layout.layers.is_none() { 120. } else { 0. };
     let mut tools = row().key("canvas/controls").pin(None, Some(top), Some(INSET), None).frame_motion(SLIDE)
@@ -140,7 +147,7 @@ pub(super) fn canvas_controls(t: &Theme, s: &App, ed: &Editor, layout: &Layout, 
         .child(super::zoom_pill(t, ed, &s.prefs.shortcuts))
         .children(layout.inspector.is_none().then(|| inspector_button(t, ed, layout.floating.is_some())));
     center.child(tools)
-        .children(layout.floating.map(|width| inspector_card(t, s, ed, width, layout.canvas, top + CONTROL + GAP)))
+        .children(layout.floating.map(|width| inspector_card(t, s, ed, width, layout.canvas, top + CONTROL + GAP + if stack { MODE + GAP } else { 0. })))
 }
 
 /// Keep the tool strip centred on the window until a sidebar would cover it.
@@ -218,6 +225,54 @@ fn toggle_layers(s: &mut App, tx: &mut Tx, open: bool) {
     }
 }
 
+/// Where the sidebar toggle and the path go, in window points.
+struct Corner {
+    fullscreen: bool,
+    /// Top of the traffic lights and the path beside them.
+    top: f32,
+    button: [f32; 2],
+    path: [f32; 2],
+    /// Room for the path.
+    available: f32,
+    /// The path has a row of its own under the traffic lights.
+    wrap: bool,
+}
+
+impl Corner {
+    fn new(ed: &Editor, cx: &Cx<App>, layout: &Layout, scale: f32) -> Self {
+        let origin = window_material::LIGHT_CENTER_X - PILL / 2.;
+        let open = layout.layers.is_some();
+        let fullscreen = cx.is_full_screen();
+        let top = GUTTER + (HEADER - PILL) * 0.5;
+        let top = if open { top } else { top.max(cx.full_screen_top_inset() + GAP) };
+        // The tab picker follows the corner onto the canvas when Layers is open.
+        // Wrap beneath the traffic lights if the zoom controls would crowd it.
+        let lights = PILL + 2. * rune::Chrome::TRAFFIC_PITCH / scale;
+        let button_x = if fullscreen { origin } else { origin + lights + GAP };
+        let canvas_x = GUTTER + layout.layers.map_or(0., |w| w + GUTTER);
+        let leading = if open { canvas_x + GAP } else { button_x + CONTROL + GAP };
+        let agents = crate::agent_motion::badges_width(ed);
+        let available = canvas_x + layout.canvas - leading - 182. - if ed.live_canvas || ed.has_playable_frames() { super::preview::MODE_WIDTH + GAP } else { 0. }
+            - if agents > 0. { agents + GAP } else { 0. };
+        let wrap = available < 156.;
+        // The switch between Design and Live can be on that row too.
+        let row = if mode_stacks(ed, layout) { layout.canvas - INSET - super::preview::MODE_WIDTH - 2. * GAP } else { f32::INFINITY };
+        Self {
+            fullscreen, top, wrap,
+            button: [button_x, top + (PILL - CONTROL) * 0.5],
+            path: if wrap { [canvas_x + GAP, top + PILL + GAP + 4.] } else { [leading, top] },
+            available: if wrap { row.min(176.) } else { available },
+        }
+    }
+}
+
+/// How far down the canvas its top controls reach, the path included while it is hidden.
+pub(super) fn controls_bottom(ed: &Editor, cx: &Cx<App>, layout: &Layout, scale: f32) -> f32 {
+    let tools = (HEADER - CONTROL) * 0.5 + CONTROL + if ed.rulers { RULER } else { 0. }
+        + if mode_stacks(ed, layout) { GAP + MODE } else { 0. };
+    tools.max(Corner::new(ed, cx, layout, scale).path[1] + PILL - GUTTER)
+}
+
 /// The hot area stays mounted over the corner without capturing canvas presses.
 /// AppKit owns the traffic lights, including their hit targets and fullscreen behaviour.
 fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &Layout) -> El {
@@ -225,27 +280,13 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let playing = ed.presenting();
     let scale = s.prefs.ui_scale;
     let origin = window_material::LIGHT_CENTER_X - PILL / 2.;
-    let fullscreen = cx.is_full_screen();
-    let top = GUTTER + (HEADER - PILL) * 0.5;
-    let top = if open { top } else { top.max(cx.full_screen_top_inset() + GAP) };
+    let Corner { fullscreen, top, button: [button_x, button_y], path: [tab_x, tab_y], available, wrap } = Corner::new(ed, cx, layout, scale);
     let picking = s.prefs.always_show_title_bar || s.editor_corner_hovered || crate::breadcrumb::picking(s) || ed.name_edit.is_some();
     let show = open || picking || playing;
     let width = PILL + 2. * rune::Chrome::TRAFFIC_PITCH / scale;
     cx.set_titlebar(window_material::titlebar(scale, top + PILL / 2.).controls(show || fullscreen));
 
-    // The tab picker follows the corner onto the canvas when Layers is open.
-    // Wrap beneath the traffic lights if the zoom controls would crowd it.
-    let button_x = if fullscreen { origin } else { origin + width + GAP };
-    let button_y = top + (PILL - CONTROL) * 0.5;
-    let canvas_x = GUTTER + layout.layers.map_or(0., |w| w + GUTTER);
-    let leading = if open { canvas_x + GAP } else { button_x + CONTROL + GAP };
-    let agents = crate::agent_motion::badges_width(ed);
-    let available = canvas_x + layout.canvas - leading - 182. - if ed.live_canvas || ed.has_playable_frames() { super::preview::MODE_WIDTH + GAP } else { 0. }
-        - if agents > 0. { agents + GAP } else { 0. };
-    let wrap = available < 156.;
-    let tab_x = if wrap { canvas_x + GAP } else { leading };
-    let tab_y = if wrap { top + PILL + GAP + 4. } else { top };
-    let path = crate::breadcrumb::Fit::new(ed, if wrap { 176. } else { available });
+    let path = crate::breadcrumb::Fit::new(s, ed, available);
     // Cover the entire top-left control strip (traffic lights, sidebar button, and tab picker)
     // so hovering any control's resting position reveals the strip without reaching deep into
     // the canvas. When narrow windows wrap the tab picker onto a second row, keep the resting

@@ -286,6 +286,7 @@ pub struct Editor {
     pub player: sheet_shaders::Player,
     pub shader_frames: sheet_render::Frames,
     pub(crate) frame_cache: crate::frame_cache::FrameCache,
+    pub(crate) nav: crate::frame_nav::FrameNav,
     /// Decoded images, shared with the app; `images_seen` is the generation laid out last.
     pub images: sheet_render::Images,
     pub images_seen: u64,
@@ -940,6 +941,7 @@ impl Editor {
             player,
             shader_frames: sheet_render::Frames::default(),
             frame_cache: Default::default(),
+            nav: Default::default(),
             images_seen,
             layout_awaits,
             paint_awaits: std::cell::Cell::new(false),
@@ -1287,6 +1289,7 @@ impl Editor {
             Ok(c) => {
                 if c != self.comments {
                     self.refresh_comment_pictures(db, &c);
+                    self.nav.comments_changed();
                 }
                 self.comments = c;
                 self.comment_ui.reconcile(&self.comments);
@@ -2100,6 +2103,22 @@ impl Editor {
         if !self.fitted { self.fit_or_restore(); }
     }
 
+    /// Switches to `page` and fits it whole. When clearing the selection will close a docked
+    /// inspector on the next layout pass, wait for that wider viewport to do the final fit.
+    pub(crate) fn switch_page_overview(&mut self, page: PageId) {
+        #[cfg(target_os = "macos")]
+        let docked = |e: &Self| e.inspector_open() && e.docked_inspector();
+        #[cfg(not(target_os = "macos"))]
+        let docked = |e: &Self| e.inspector_open();
+        let had_docked = docked(self);
+        self.switch_page(page);
+        self.fit();
+        if had_docked && !docked(self) {
+            self.page_cameras.remove(&self.page);
+            self.fitted = false;
+        }
+    }
+
     fn target_rect(&self, id: &str) -> Option<[f32; 4]> {
         self.displayed_rect(id).or_else(|| {
             if self.doc.hidden_by(id).is_some() { return None; }
@@ -2211,6 +2230,7 @@ impl Editor {
             self.restore_pen(&page);
         }
         self.page = page;
+        self.nav.leave_page();
         self.selected = None;
         self.additional_selection.clear();
         self.sync_stage_fields();
@@ -2330,6 +2350,8 @@ impl Editor {
     pub fn zoom_about(&mut self, about: [f32; 2], factor: f32) {
         if !factor.is_finite() { return; }
         self.agent_motion.pause_follow();
+        // Even at a zoom limit, where nothing else happens.
+        self.agent_motion.cancel_insert();
         let before = self.to_page(about);
         let mut zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         if zoom > self.zoom && zoom > 1. {
@@ -2342,15 +2364,23 @@ impl Editor {
 
     /// The camera that fits the page's content (or the page box) into the canvas.
     pub fn fit_camera(&self) -> Option<([f32; 2], f32)> {
+        self.camera_around(self.whole_page())
+    }
+
+    /// What Zoom to fit shows, and whether devices stand on it.
+    pub(crate) fn whole_page(&self) -> ([f32; 4], bool) {
+        let open_page_content = if self.doc.is_bounded_page(&self.page) { None } else { self.page_artwork() };
+        open_page_content.unwrap_or_else(|| {
+            let rect = sheet_render::content_bounds(&self.layout).unwrap_or([0.0, 0.0, self.layout.size.0, self.layout.size.1]);
+            (rect, false)
+        })
+    }
+
+    pub(crate) fn camera_around(&self, (bounds, has_device): ([f32; 4], bool)) -> Option<([f32; 2], f32)> {
         let [_, _, vw, vh] = self.viewport;
         if vw <= 0.0 || vh <= 0.0 {
             return None;
         }
-        let open_page_content = if self.doc.is_bounded_page(&self.page) { None } else { self.page_artwork() };
-        let (bounds, has_device) = open_page_content.unwrap_or_else(|| {
-            let rect = sheet_render::content_bounds(&self.layout).unwrap_or([0.0, 0.0, self.layout.size.0, self.layout.size.1]);
-            (rect, false)
-        });
         let vertical = if has_device { 84. } else { 64. };
         let zoom = ((vw - 128.) / bounds[2].max(1.0)).min((vh - vertical * 2.) / bounds[3].max(1.0)).clamp(MIN_ZOOM, 1.0);
         let pan = [(vw - bounds[2] * zoom) / 2.0 - bounds[0] * zoom, (vh - bounds[3] * zoom) / 2.0 - bounds[1] * zoom];
@@ -2644,6 +2674,7 @@ impl Editor {
         self.park_exports();
         self.text_field_focused = false;
         self.frame_cache.clear();
+        self.nav.park();
         self.display_lists.take();
         self.page_layouts.clear();
         self.agent_motion.clear();

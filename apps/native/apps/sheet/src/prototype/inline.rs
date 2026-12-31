@@ -30,6 +30,11 @@ impl Editor {
         self.prototype.as_ref().is_some_and(|p| !p.inline)
     }
 
+    /// The frame the pointer or navigation last entered in Live, which is the one in use.
+    pub(crate) fn live_frame_entered(&self) -> Option<&NodeId> {
+        self.prototype.as_ref().filter(|p| p.inline)?.entered.as_ref()
+    }
+
     pub(crate) fn enter_live_canvas(&mut self, db: &sheet_db::Db, tx: &mut Tx) {
         if self.live_canvas || self.presenting() || !self.gesture.is_idle() || self.scrub.is_some() {
             return;
@@ -64,6 +69,11 @@ impl Editor {
     }
 
     pub(crate) fn activate_inline(&mut self, frame: NodeId, tx: &mut Tx) {
+        self.nav.clear_live();
+        self.mount_inline(frame, tx);
+    }
+
+    fn mount_inline(&mut self, frame: NodeId, tx: &mut Tx) {
         if let Some(play) = self.prototype.as_mut().filter(|p| p.current == frame) {
             play.entered = Some(frame);
             return;
@@ -96,7 +106,7 @@ impl Editor {
         self.hovered = over;
         if let Some(frame) = &self.hovered && self.prototype.as_ref().is_none_or(|p| p.current != *frame && p.yields()) {
             let entered = self.prototype.as_ref().and_then(|p| p.entered.clone());
-            self.activate_inline(frame.clone(), tx);
+            self.mount_inline(frame.clone(), tx);
             if let Some(play) = &mut self.prototype { play.entered = entered; }
         }
         if let Some(play) = &self.prototype {

@@ -103,12 +103,11 @@ impl Command {
                     if self == Fit { e.fit(); } else { e.zoom_to_selection(); }
                 }
             }
-            NextFrame | PrevFrame => {
-                if let Some(e) = s.editor_mut() {
-                    e.agent_motion.camera_input(tx);
-                    e.cycle_frame(self == PrevFrame);
-                }
-            }
+            // The flight pauses following itself. `camera_input` would also hold it back.
+            NextFrame | PrevFrame => s.with_editor(|e, db| {
+                e.commit_canvas_text(db);
+                e.step_frame(self == PrevFrame, tx);
+            }),
             Rulers => (menu::RULERS.2)(s, tx),
             LayoutGrids => (menu::LAYOUT_GRIDS.2)(s, tx),
             PixelGrid => (menu::PIXEL_GRID.2)(s, tx),

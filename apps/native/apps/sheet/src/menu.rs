@@ -476,9 +476,9 @@ fn picker_rows(theme: Theme, count: usize, version: u64) -> El {
 
 /// Menus can sit over detailed artwork. Blur the canvas under the panel once,
 /// keeping the type and glyphs fully opaque even on a vibrant window.
-fn surface(t: &Theme, panel: El) -> El {
+pub(crate) fn surface(t: &Theme, panel: El, radius: f32) -> El {
     let [highlight, contact, ambient] = elevation(t);
-    let panel = panel.radius(RADIUS).continuous_corners()
+    let panel = panel.radius(radius).continuous_corners()
         .border(0.5, if t.dark { Color::WHITE.alpha(0.14) } else { Color::BLACK.alpha(0.11) })
         .box_shadow(highlight).box_shadow(contact).box_shadow(ambient);
     if t.vibrancy {
@@ -553,7 +553,7 @@ pub fn view(t: &Theme, menu: &Menu, app: &App, window: f32) -> El {
     } else {
         (Side::Bottom, Align::Start, GAP)
     };
-    let panel = surface(t, panel)
+    let panel = surface(t, panel, RADIUS)
         .child(col().key("menu/scroll").w_full().shrink().min_h(0.0).max_h(MAX_HEIGHT).scroll(rune::ScrollSpec::default()).child(list))
         .anchored_fit(anchor_key, side, align, gap)
         .animated_changes()
@@ -573,7 +573,7 @@ pub fn view(t: &Theme, menu: &Menu, app: &App, window: f32) -> El {
 fn submenu(t: &Theme, parent: &Item, key: String, menu: &Menu, app: &App) -> El {
     let items = parent.children.iter().enumerate().map(|(n, item)| item_row(t, item, n, menu, app));
     let panel = surface(t, col().clip_rounded(RADIUS).key(SUBMENU).role("menu").label(parent.label.clone()).focus_group()
-        .w(154.0).padding(INSET).children(items))
+        .w(154.0).padding(INSET).children(items), RADIUS)
         .anchored(key.clone(), Side::Right, Align::Center, INSET + 3.0);
     let close = move |s: &mut App, tx: &mut Tx| {
         if let Some(m) = &mut s.menu { m.expanded = None; }
@@ -666,6 +666,7 @@ impl App {
     /// Opens `menu`, closing any other.
     pub fn open_menu(&mut self, mut menu: Menu) {
         menu.long = long_picker(&menu);
+        if let Some(ed) = self.editor_mut() { ed.nav.close(); }
         self.menu = Some(menu);
     }
 }

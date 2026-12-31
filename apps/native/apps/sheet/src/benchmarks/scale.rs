@@ -197,6 +197,11 @@ fn canvas() {
         step(&mut rt, "next_frame", |app, tx| {
             assert!(crate::Command::NextFrame.run(app, tx))
         });
+        // The camera flies there, over many frames.
+        for _ in 0..200 {
+            if !rt.state.editor().expect("flight").agent_motion.moving_camera() { break; }
+            rt.frame(0.03);
+        }
         let ed = rt.state.editor().expect("next frame");
         assert_eq!(ed.selected, Some(frame((at + 1) % TOTAL)));
         let [_, _, w, h] = ed.viewport;
