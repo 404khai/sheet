@@ -37,7 +37,7 @@ pub(super) struct Header {
 pub struct Snapshot {
     pub document: Document,
     pub assets: BTreeMap<String, (String, Arc<[u8]>)>,
-    /// Where its files have the images.
+    /// The image files it was read from.
     pub(super) images: BTreeSet<String>,
     /// The version of its files.
     pub(super) format: u32,
@@ -116,6 +116,7 @@ impl Snapshot {
         let (document, entries, format) = read_document(dir, &mut files)?;
         let mut assets = BTreeMap::new();
         let mut checked: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
+        let mut left = MAX_BYTES;
         for id in assets::references(&document) {
             let entry = entries.get(&*id).ok_or_else(|| unlisted(&id))?;
             let path = asset_path(&id, entry)?;
@@ -124,7 +125,11 @@ impl Snapshot {
                 None => {
                     let bytes = match (files.remove(&path), image_digest(entry)) {
                         (Some(bytes), _) => Some(bytes),
-                        (None, Some(digest)) => lost(digest)?,
+                        (None, Some(digest)) => {
+                            let found = lost(digest)?;
+                            left = left.checked_sub(found.as_ref().map_or(0, Vec::len) as u64).ok_or_else(|| error("Design exceeds 512 MiB."))?;
+                            found
+                        }
                         (None, None) => None,
                     };
                     let bytes = image_bytes(&path, entry, bytes.ok_or_else(|| missing(&path, dir))?)?;

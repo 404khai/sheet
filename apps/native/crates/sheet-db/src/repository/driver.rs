@@ -57,29 +57,32 @@ fn merge_text(base: &Path, ours: &Path, theirs: &Path) -> Result<bool> {
 fn merge_file(path: &str, versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
     let (folder, name) = path.rsplit_once('/').unwrap_or_default();
     match name {
-        _ if folder.ends_with("/frames") => merge_frame(name, versions),
         "document.json" => merge_header(versions),
         "styles.json" => {
             let docs = read(name, versions)?.map(|sheets| Document { stylesheets: sheets, ..blank() });
             merge_documents(docs)?.map(|doc| json(&doc.stylesheets)).transpose()
         }
         // Both sides can have linked the same code or the same layer, each in a record of its own.
-        "components.json" => merge_map(read(name, versions)?, Scope::Component, |component: &Component| {
-            let code = component.source().map(|code| vec![code.repository.as_deref(), Some(&code.path), Some(&code.symbol)]);
-            Some(code.into_iter().chain(component.template_root_ids.iter().map(|id| vec![Some(id.as_str())])).collect())
-        }),
+        "components.json" => {
+            let merged = merge_map(&read(name, versions)?, Scope::Component, |component: &Component| {
+                let code = component.source().map(|code| vec![code.repository.as_deref(), Some(&code.path), Some(&code.symbol)]);
+                code.into_iter().chain(component.template_root_ids.iter().map(|id| vec![Some(id.as_str())])).collect()
+            })?;
+            merged.map(|components| json(&components)).transpose()
+        }
         "instances.json" => {
             let records = read(name, versions)?;
-            if linked_twice(&records) {
-                return Ok(None);
-            }
-            merge_map(records, Scope::Instance, |instance: &Instance| {
+            let merged = merge_map(&records, Scope::Instance, |instance: &Instance| {
                 let code = instance.source.as_ref().map(|code| vec![code.repository.as_deref(), Some(&code.path), Some(&code.owner), Some(&code.tag), code.key.as_deref()]);
-                // One side can have an override of a layer that the other gave to another instance.
-                let whole = instance.overrides.keys().all(|live| instance.bindings.contains_key(live));
-                whole.then(|| code.into_iter().chain([vec![Some(instance.root_id.as_str())]]).collect())
-            })
+                code.into_iter().chain([vec![Some(instance.root_id.as_str())]]).collect()
+            })?;
+            let [_, ours, theirs] = &records;
+            // Sheet leaves an override behind when its layer goes. Only one that the merge put astray is lost.
+            let kept = |instances: &BTreeMap<String, Instance>| astray(instances).is_subset(&(&astray(ours) | &astray(theirs)));
+            merged.filter(|instances| !linked_twice(&records) && kept(instances) && !cut_off(instances, ours, theirs)).map(|instances| json(&instances)).transpose()
         }
+        // After the others, because a design can be named Frames.
+        _ if folder.ends_with("/frames") => merge_frame(name, versions),
         _ => Err(error("It is not a design file.")),
     }
 }
@@ -90,6 +93,22 @@ fn linked_twice([base, ours, theirs]: &[BTreeMap<String, Instance>; 3]) -> bool 
         side.iter().filter(|(id, _)| !base.contains_key(*id) && !other.contains_key(*id)).flat_map(|(_, instance)| instance.bindings.keys().cloned()).collect::<BTreeSet<_>>()
     };
     !new(ours, theirs).is_disjoint(&new(theirs, ours))
+}
+
+/// Whether one side linked a layer inside an instance that the other side deleted.
+fn cut_off(merged: &BTreeMap<String, Instance>, ours: &BTreeMap<String, Instance>, theirs: &BTreeMap<String, Instance>) -> bool {
+    [(ours, theirs), (theirs, ours)].into_iter().any(|(side, other)| {
+        let gone: BTreeSet<_> = side.iter().filter(|(id, _)| !merged.contains_key(*id)).flat_map(|(_, instance)| instance.bindings.keys()).collect();
+        side.iter().any(|(id, instance)| merged.contains_key(id) && !other.contains_key(id) && gone.contains(&instance.root_id))
+    })
+}
+
+/// Overrides that nothing applies, as instance and layer: of a layer the instance doesn't have, or
+/// that is the root of another instance, which has its own.
+fn astray(instances: &BTreeMap<String, Instance>) -> BTreeSet<(String, String)> {
+    let roots: BTreeSet<_> = instances.values().map(|instance| &instance.root_id).collect();
+    let of = |instance: &Instance, live: &String| !instance.bindings.contains_key(live) || (*live != instance.root_id && roots.contains(live));
+    instances.iter().flat_map(|(id, instance)| instance.overrides.keys().filter(|live| of(instance, live)).map(|live| (id.clone(), live.clone()))).collect()
 }
 
 /// The three versions of a file. The base is empty when both sides added it.
@@ -192,11 +211,11 @@ fn merge_header(versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
     json(&Header { format, name: doc.name, metadata: doc.metadata, assets: images, ..ours }).map(Some)
 }
 
-/// `once` gives what no two records can both have, or `None` for one that is not valid.
-fn merge_map<T: Serialize + DeserializeOwned>(records: [BTreeMap<String, T>; 3], scope: Scope, once: for<'a> fn(&'a T) -> Option<Vec<Vec<Option<&'a str>>>>) -> Result<Option<Vec<u8>>> {
+/// `once` gives what no two records can both have.
+fn merge_map<T: Serialize + DeserializeOwned>(records: &[BTreeMap<String, T>; 3], scope: Scope, once: for<'a> fn(&'a T) -> Vec<Vec<Option<&'a str>>>) -> Result<Option<BTreeMap<String, T>>> {
     let Some(merged) = merge_records(scope, &values(records.each_ref())?) else { return Ok(None) };
     let Ok(merged) = serde_json::from_value::<BTreeMap<String, T>>(merged) else { return Ok(None) };
     let mut seen = BTreeSet::new();
-    let fits = merged.values().all(|record| once(record).is_some_and(|own| own.into_iter().all(|one| seen.insert(one))));
-    if fits { json(&merged).map(Some) } else { Ok(None) }
+    let fits = merged.values().flat_map(once).all(|own| seen.insert(own));
+    Ok(fits.then_some(merged))
 }

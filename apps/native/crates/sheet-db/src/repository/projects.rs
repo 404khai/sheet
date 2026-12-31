@@ -1020,7 +1020,7 @@ impl Db {
     }
 
     /// Replaces a design's conflicted files with `outcome`. Of `folders`, only the linked one stays.
-    pub(super) fn settle_files(&self, id: &str, outcome: &Snapshot, folders: &[String]) -> Result<()> {
+    pub(super) fn settle_files(&self, id: &str, outcome: &Snapshot, folders: &[(String, BTreeSet<String>)]) -> Result<()> {
         let _lock = self.project_lock()?;
         let mut link = self.link(id, false)?.ok_or_else(|| error("This design is not in a project."))?;
         if git_busy(&link.root) {
@@ -1032,7 +1032,7 @@ impl Db {
         }
         let mut disk = scan(&dir)?.unwrap_or_default();
         // A conflicted header lists no images, but both sides' are here.
-        for path in &outcome.images {
+        for path in folders.iter().filter(|(folder, _)| Some(folder) == link.folder.as_ref()).flat_map(|(_, images)| images) {
             if is_file(&dir.join(path)) {
                 disk.insert(path.clone(), hash_file(&dir.join(path))?);
             }
@@ -1043,12 +1043,12 @@ impl Db {
         let kept = link.folder.clone();
         let parent = link.root.join(FOLDER);
         self.write_design(link, disk, Some(outcome.format))?;
-        for dir in folders.iter().filter(|f| Some(*f) != kept.as_ref()).map(|f| parent.join(f)) {
+        for (dir, images) in folders.iter().filter(|(f, _)| Some(f) != kept.as_ref()).map(|(f, images)| (parent.join(f), images)) {
             if header_id(&dir).as_deref() != Some(id) {
                 continue;
             }
             let mut files: BTreeSet<_> = scan(&dir)?.unwrap_or_default().into_keys().collect();
-            files.extend(outcome.images.iter().cloned());
+            files.extend(images.iter().cloned());
             remove_files(&dir, files.iter().filter(|f| is_file(&dir.join(f))))?;
         }
         Ok(())

@@ -104,20 +104,23 @@ pub(super) fn lost_image(root: &Path, rev: &str, digest: &str) -> Result<Option<
     let output = super::command(root).args(["-c", "log.showSignature=false", "-c", "log.showRoot=true", "log", rev, "--all", "--no-follow", "--no-relative", "--no-renames", "--full-history", "--diff-merges=separate", "--diff-filter=A", "-z", "--format=%H", "--name-only", "--", &file]).output().map_err(error)?;
     let found = String::from_utf8_lossy(&output.stdout);
     let parts: Vec<_> = found.split(['\0', '\n']).filter(|part| !part.is_empty()).collect();
-    let mut commit = "";
-    for part in parts {
-        if !part.contains('/') {
-            commit = part;
-            continue;
+    batch(root, |blobs| {
+        let mut commit = "";
+        for part in parts {
+            if !part.contains('/') {
+                commit = part;
+                continue;
+            }
+            // A merge can have put other bytes there.
+            let is = |bytes: &[u8]| snapshot::digest(bytes) == digest;
+            if let Some(bytes) = blobs.read(&format!("{commit}:{part}"))?
+                && (is(&bytes) || is(&snapshot::file_bytes(snapshot::FORMAT, "image/svg+xml", bytes.clone())))
+            {
+                return Ok(Some(bytes));
+            }
         }
-        let output = super::command(root).args(["cat-file", "blob", &format!("{commit}:{part}")]).output().map_err(error)?;
-        // A merge can have put other bytes there.
-        let is = |bytes: &[u8]| snapshot::digest(bytes) == digest;
-        if output.status.success() && (is(&output.stdout) || is(&snapshot::file_bytes(snapshot::FORMAT, "image/svg+xml", output.stdout.clone()))) {
-            return Ok(Some(output.stdout));
-        }
-    }
-    Ok(None)
+        Ok(None)
+    })
 }
 
 fn visit(root: &Path, rev: &str, path: &str, wanted: impl Fn(&str) -> bool, mut file: impl FnMut(&str, Vec<u8>) -> Result<()>) -> Result<bool> {

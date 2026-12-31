@@ -462,20 +462,63 @@ fn two_records_for_the_same_layers_are_a_choice() {
     repo.diverge(|| link("b", "card"), || link("inner", "part"));
     conflicts(&repo, "instances.json");
 
-    // An override of a copy that the other side gave to an instance of its own.
-    let repo = Repo::new();
-    repo.edit(json!([define("card", &["one", "two", "three"]), define("part", &["four", "five"]),
-        { "type": "instance.create", "id": "use", "rootId": "use-root", "componentId": "card", "parentId": "frame", "order": 9 }]));
-    repo.commit("Use the card");
-    let copy = repo.doc().instances["use"].bindings.iter().find(|(_, template)| *template == "three").expect("copy").0.clone();
+    // An override of a copy that the other side gave to an instance of its own, as its root or inside.
+    let set = |repo: &Repo, copy: &str, color: &str| repo.edit(json!([{ "type": "instance.setOverride", "instanceId": "use", "id": copy,
+        "override": { "kind": "attributes", "attributes": {}, "properties": { "color": color } } }]));
+    let used = || {
+        let repo = Repo::new();
+        repo.edit(json!([define("card", &["one", "two", "three"]), define("part", &["four", "five"]),
+            { "type": "instance.create", "id": "use", "rootId": "use-root", "componentId": "card", "parentId": "frame", "order": 9 }]));
+        repo.commit("Use the card");
+        repo
+    };
+    let copy = |repo: &Repo, layer: &str| repo.doc().instances["use"].bindings.iter().find(|(_, template)| *template == layer).expect("copy").0.clone();
+    for layer in ["two", "three"] {
+        let repo = used();
+        let copy = copy(&repo, layer);
+        let link = || {
+            let doc = repo.doc();
+            repo.edit(json!([sheet_model::relink::LayerIndex::new(&doc).plan(&doc, "two", "part").expect("link")]));
+        };
+        repo.diverge(link, || set(&repo, &copy, "blue"));
+        conflicts(&repo, "instances.json");
+        assert_eq!(repo.style(&copy, "color").as_deref(), Some("blue"));
+    }
+
+    // A copy that one side links, in an instance that the other side deletes.
+    let repo = used();
+    repo.edit(json!([define("dot", &["six"])]));
+    repo.commit("Add a dot");
     let link = || {
         let doc = repo.doc();
-        repo.edit(json!([sheet_model::relink::LayerIndex::new(&doc).plan(&doc, "two", "part").expect("link")]));
+        repo.edit(json!([sheet_model::relink::LayerIndex::new(&doc).plan(&doc, "three", "dot").expect("link")]));
     };
-    repo.diverge(link, || repo.edit(json!([{ "type": "instance.setOverride", "instanceId": "use", "id": copy,
-        "override": { "kind": "attributes", "attributes": {}, "properties": { "color": "blue" } } }])));
+    repo.diverge(link, || repo.edit(json!([{ "type": "instance.delete", "id": "use" }])));
     conflicts(&repo, "instances.json");
-    assert_eq!(repo.style(&copy, "color").as_deref(), Some("blue"));
+
+    // One that Sheet left behind with a deleted layer is in nobody's way.
+    let repo = used();
+    set(&repo, &copy(&repo, "three"), "blue");
+    repo.edit(json!([delete("three")]));
+    repo.commit("Delete the layer");
+    let place = |id: &str| repo.edit(json!([{ "type": "instance.create", "id": id, "rootId": format!("{id}-root"), "componentId": "part", "parentId": "frame", "order": 10 }]));
+    repo.diverge(|| place("ours"), || place("theirs"));
+    done(&git(&repo.root, &["merge", "-q", "--no-edit", "try"]));
+    assert_eq!(repo.doc().instances.len(), 2, "not loaded yet");
+    repo.settled();
+    assert_eq!(repo.doc().instances.len(), 3);
+}
+
+#[test]
+fn a_design_named_frames_merges_like_any_other() {
+    let define = |id: &str, root: &str| json!({ "type": "component.define", "component": { "id": id, "name": id, "templateRootIds": [root] }, "template": [layer(root, None, 1.)["node"]] });
+    let repo = Repo::new();
+    repo.db.rename(&repo.id, "Frames").expect("rename");
+    repo.edit(json!([define("b", "root")]));
+    repo.commit("Name it");
+    assert!(repo.root.join("designs/frames/components.json").is_file());
+    repo.diverge(|| repo.edit(json!([define("a", "same")])), || repo.edit(json!([define("c", "same")])));
+    assert_eq!(git(&repo.root, &["merge", "-q", "--no-edit", "try"]).status.code(), Some(1));
 }
 
 /// Git calls the driver with a new frame's path and the other side's version of the old frame.

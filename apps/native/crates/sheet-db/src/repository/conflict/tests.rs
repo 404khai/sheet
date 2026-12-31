@@ -292,3 +292,19 @@ fn resolving_leaves_a_file_that_neither_side_lists() {
     sync(&db);
     assert_eq!((error_of(&db, &id), fs::read_to_string(&mine).expect("file")), (None, "mine".into()));
 }
+
+#[test]
+fn resolving_after_two_renames_leaves_a_file_named_like_the_other_sides_image() {
+    let (_tmp, root, db, id) = diverged();
+    let mine = root.join(format!("designs/checkout-page/assets/sha256-{}", snapshot::digest(b"theirs")));
+    fs::write(&mine, "mine").expect("write");
+    fails(&root, &["merge", "-q", "try"]);
+    sync(&db);
+    let conflict = db.conflict(&id).expect("conflict");
+    assert!(db.resolve_conflict(&id, &conflict, 0).expect_err("the name is taken").to_string().contains("Move it out"));
+    assert_eq!(fs::read_to_string(&mine).expect("file"), "mine");
+    fs::remove_file(&mine).expect("move");
+    db.resolve_conflict(&id, &db.conflict(&id).expect("conflict"), 0).expect("resolve");
+    sync(&db);
+    assert_eq!(error_of(&db, &id), None);
+}
