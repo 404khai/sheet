@@ -1,4 +1,13 @@
 {
+  "1 file changed": "1 个文件已更改",
+  "Canvas changes": "画布更改",
+  "Drag to compare changes": "拖动以对比更改",
+  "Follow up": "追问",
+  "Preparing comparison…": "正在准备对比…",
+  "Undo these canvas edits. Files are unchanged.": "撤销这些画布编辑。文件保持不变。",
+  "Undone": "已撤销",
+  "{{0}} files changed": "{{0}} 个文件已更改",
+  "{{0}} more": "还有 {{0}} 项",
   "1 step": "1 个步骤",
   "Ask for a design change…": "描述想修改的设计…",
   "Attach files": "附加文件",

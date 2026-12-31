@@ -107,6 +107,7 @@ pub struct AgentEdit {
 
 /// A saved edit as its writer sent it, and whether that writer is an agent.
 pub struct LoggedEdit {
+    pub author: String,
     pub agent: bool,
     pub transaction: sheet_model::Transaction,
 }
@@ -1208,16 +1209,16 @@ impl Db {
     pub fn edits_between(&self, design: &str, after: i64, through: i64) -> Result<Option<Vec<LoggedEdit>>, DbError> {
         // A receipt for a request that changed nothing keeps its revision.
         let edits = self.conn.prepare_cached(
-            "SELECT revision, coalesce(author_user_id <> 'editor' AND author_user_id NOT LIKE 'guest:%', 0), \"transaction\"
+            "SELECT revision, coalesce(author_user_id <> 'editor' AND author_user_id NOT LIKE 'guest:%', 0), coalesce(author_user_id, ''), \"transaction\"
              FROM canvas_transaction WHERE user_id = ?1 AND design_id = ?2 AND target_key = ?3
              AND revision > ?4 AND revision <= ?5 AND base_revision < revision ORDER BY revision",
         ).and_then(|mut stmt| stmt.query_map(
             params![LOCAL_USER, design, MAIN, after, through],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?.collect::<Result<Vec<(i64, bool, String)>, _>>()).map_err(sql("read the edits since a revision"))?;
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?.collect::<Result<Vec<(i64, bool, String, String)>, _>>()).map_err(sql("read the edits since a revision"))?;
         if !edits.iter().map(|(revision, ..)| *revision).eq(after + 1..=through) { return Ok(None); }
-        Ok(edits.into_iter().map(|(_, agent, body)| {
-            Some(LoggedEdit { agent, transaction: serde_json::from_str(&body).ok()? })
+        Ok(edits.into_iter().map(|(_, agent, author, body)| {
+            Some(LoggedEdit { agent, author, transaction: serde_json::from_str(&body).ok()? })
         }).collect())
     }
 

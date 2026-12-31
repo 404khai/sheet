@@ -75,3 +75,33 @@ echo '{"id":4,"result":{"stopReason":"cancelled"}}'
     s.cancel();
     assert!(matches!(next(), Event::Finished(reason) if reason=="cancelled"));
 }
+
+/// Live smoke check. Only initializes a local session, never sends a prompt.
+#[test]
+#[ignore = "requires an installed, signed-in ACP provider and a running Sheet MCP endpoint"]
+fn installed_agent_opens_a_real_session() {
+    let name = std::env::var("SHEET_TEST_AGENT").expect("SHEET_TEST_AGENT");
+    let endpoint = std::env::var("SHEET_TEST_MCP").expect("SHEET_TEST_MCP");
+    let home = std::env::home_dir().expect("home");
+    let provider = discover(&home)
+        .into_iter()
+        .find(|p| p.agent.id() == name)
+        .expect("agent");
+    let session =
+        Session::start(provider, None, "sheet-dev", Endpoint::Http(endpoint)).expect("process");
+    loop {
+        match session
+            .events
+            .recv_timeout(std::time::Duration::from_secs(65))
+            .expect("event")
+        {
+            Event::Ready { images } => {
+                eprintln!("Session ready, image support = {images}");
+                break;
+            }
+            Event::Models(m) => eprintln!("{} models", m.choices.len()),
+            Event::Failed(error) => panic!("Session failed: {error}"),
+            _ => {}
+        }
+    }
+}

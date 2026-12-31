@@ -3444,6 +3444,27 @@ impl Editor {
         self.design.revision
     }
 
+    /// Undo exactly the displayed set of agent transactions as one CAS.
+    /// No rebasing and no falling through to an older manual edit.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn undo_chat(&mut self, db: &Db, from: i64, through: i64) -> bool {
+        if self.revision() != through || !self.gesture.is_idle() || self.live_base.is_some() { return false; }
+        let Ok(count) = usize::try_from(through - from) else { return false };
+        if count == 0 || count > self.undo.len() { return false; }
+        let keep = self.undo.len() - count;
+        let mut operations = Vec::new();
+        for step in self.undo[keep..].iter().rev() {
+            let Step::Agent(tx) = step else { return false };
+            operations.extend(tx.operations.iter().cloned());
+        }
+        let tx = Transaction::new("Undo canvas changes", operations);
+        let Some(inverse) = self.commit_with_assets(db, &tx, &[], false) else { return false };
+        self.undo.truncate(keep);
+        self.redo.push(Step::Agent(inverse));
+        self.refresh_text_after_replay();
+        true
+    }
+
     pub fn undo(&mut self, db: &Db) {
         self.replay(db, true);
     }

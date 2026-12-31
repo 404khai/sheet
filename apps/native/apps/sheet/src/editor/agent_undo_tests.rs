@@ -500,3 +500,25 @@ fn undoing_an_agents_template_layer_keeps_a_browsers_override_on_its_copy() {
         assert_eq!(ed.doc.instances["chip"].overrides.contains_key(&copy), browser);
     }
 }
+
+#[test]
+fn chat_undo_is_one_reversible_edit_and_refuses_a_later_revision() {
+    let (db, mut ed, id) = poster();
+    let from = ed.revision();
+    write(&db, &id, "Claude", vec![title("Summer")]);
+    write(&db, &id, "Claude", vec![title("Autumn")]);
+    ed.reload(&db);
+    let to = ed.revision();
+    assert!(ed.undo_chat(&db, from, to));
+    assert_eq!(saved(&db, &ed), "Spring");
+    ed.redo(&db);
+    assert_eq!(saved(&db, &ed), "Autumn");
+    assert!(!ed.undo_chat(&db, from, to));
+    let from = ed.revision();
+    write(&db, &id, "Claude", vec![title("Winter")]);
+    ed.reload(&db);
+    let to = ed.revision();
+    write(&db, &id, "Codex", vec![title("Next year")]);
+    assert!(!ed.undo_chat(&db, from, to));
+    assert_eq!(saved(&db, &ed), "Next year");
+}

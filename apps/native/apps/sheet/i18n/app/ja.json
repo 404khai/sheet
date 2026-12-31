@@ -1,4 +1,13 @@
 {
+  "1 file changed": "1ファイルを変更",
+  "Canvas changes": "キャンバスの変更",
+  "Drag to compare changes": "ドラッグして変更を比較",
+  "Follow up": "続けて質問",
+  "Preparing comparison…": "比較を準備中…",
+  "Undo these canvas edits. Files are unchanged.": "キャンバスの編集を取り消します。ファイルは変更されません。",
+  "Undone": "取り消し済み",
+  "{{0}} files changed": "{{0}}ファイルを変更",
+  "{{0}} more": "ほか{{0}}件",
   "1 step": "1 ステップ",
   "Ask for a design change…": "デザインの変更を依頼…",
   "Attach files": "ファイルを添付",

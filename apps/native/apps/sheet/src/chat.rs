@@ -2,6 +2,7 @@
 //! the design is the regular Sheet MCP server and its transaction log.
 mod attachments;
 mod panel;
+mod review;
 pub(crate) use panel::{preference, view};
 
 use std::collections::VecDeque;
@@ -50,6 +51,7 @@ pub(crate) struct Chat {
     permissions: VecDeque<Permission>,
     error: Option<String>,
     draft: TextEdit,
+    follow: Option<usize>,
     attachments: Vec<Attachment>,
     loading: Option<Receiver<Result<Vec<Attachment>, String>>>,
     started: Option<Instant>,
@@ -58,6 +60,7 @@ pub(crate) struct Chat {
 }
 
 struct Turn {
+    review: review::Review,
     question: String,
     selection: String,
     attachments: Vec<Attachment>,
@@ -110,12 +113,21 @@ impl Chat {
         self.stopping = false;
     }
 
-    fn poll(&mut self, shown: bool, tx: &mut Tx) -> bool {
+    fn poll(&mut self, shown: bool, tx: &mut Tx, db: &sheet_db::Db, images: &sheet_render::Images) -> bool {
         let mut changed = self.poll_attachments();
+        for turn in self.turns.iter_mut().filter(|t| t.review.waiting()) {
+            changed |= turn.review.poll();
+            if turn.review.waiting() { tx.wake_after(Duration::from_millis(60)); }
+        }
         let events: Vec<_> = self.session.iter().flat_map(Session::events).take(256).collect();
         for event in events {
             changed = true;
             self.unread = !shown;
+            if matches!(event, Event::Failed(_) | Event::Finished(_)) && self.started.is_some()
+                && let Some(turn) = self.turns.last_mut() {
+                turn.review(db, images);
+                tx.wake_after(Duration::from_millis(50));
+            }
             match event {
                 Event::Ready { images } => {
                     self.ready = true;
@@ -155,12 +167,16 @@ impl Editor {
         self.set_left(LeftTab::Chat);
     }
 
-    fn ask(&mut self, tx: &mut Tx) {
+    fn ask(&mut self, db: &sheet_db::Db, tx: &mut Tx) {
         if !self.chat.can_send() { return; }
         let selected: Vec<_> = self.selection().cloned().collect();
         let selection = selected.iter().map(|id| self.doc.layer_name(id)).collect::<Vec<_>>().join(", ");
-        let context = json!({"designId":self.design.id, "name":self.design.name, "pageId":self.page, "selectedNodeIds":selected});
+        let mut context = json!({"designId":self.design.id, "name":self.design.name, "pageId":self.page, "selectedNodeIds":selected});
+        let review = review::Review::start(self, db);
         let chat = &mut self.chat;
+        if let Some(turn) = chat.follow.take().and_then(|i| chat.turns.get(i)) {
+            context["followUpTo"] = json!(turn.question);
+        }
         let Some(session) = chat.session.as_ref() else { return };
         let question = chat.draft.text.trim().to_owned();
         let mut blocks = vec![json!({"type":"text","text":format!(
@@ -168,7 +184,7 @@ impl Editor {
         )})];
         let mut attachments = std::mem::take(&mut chat.attachments);
         for attachment in &mut attachments { blocks.push(attachment.block.take()); }
-        chat.turns.push(Turn { question, selection, attachments, reply: String::new(), steps: vec![], expanded: false, seconds: 0, stop: None });
+        chat.turns.push(Turn { review, question, selection, attachments, reply: String::new(), steps: vec![], expanded: false, seconds: 0, stop: None });
         chat.draft = TextEdit::new("");
         chat.error = None;
         chat.started = Some(Instant::now());
@@ -227,10 +243,11 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
     let settings = app.settings.is_some();
-    if let Some(ed) = app.editor_mut() {
-        changed |= ed.chat.poll(ed.left == LeftTab::Chat && ed.left_open && !settings, tx);
+    let Ok(db) = &app.db else { return changed };
+    if let Screen::Editor(ed) = &mut app.screen {
+        changed |= ed.chat.poll(ed.left == LeftTab::Chat && ed.left_open && !settings, tx, db, &ed.images);
     }
-    for ed in &mut app.background { changed |= ed.chat.poll(false, tx); }
+    for ed in &mut app.background { changed |= ed.chat.poll(false, tx, db, &ed.images); }
     changed
 }
 

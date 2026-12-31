@@ -38,6 +38,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 flate2 = "1"
 sheet-acp.workspace = true
 base64 = "0.22"
+similar = "3.2"
 rune = { workspace = true, features = ["native-file-dialog"] }
 
 rune-update = { workspace = true }
