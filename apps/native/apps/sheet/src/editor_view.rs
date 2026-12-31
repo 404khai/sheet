@@ -1123,6 +1123,10 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     } else {
         center = center.child(crate::prototype::play_bar(t, ed));
     }
+    // Keep a growing pin composer above the floating toolbar and zoom controls.
+    if ed.comment_ui.pending.is_some() {
+        center = center.overlay_target("comment-composer");
+    }
     #[cfg(target_os = "macos")]
     let mut root = macos::workspace(t, s, ed, cx, &layout, center);
     #[cfg(not(target_os = "macos"))]

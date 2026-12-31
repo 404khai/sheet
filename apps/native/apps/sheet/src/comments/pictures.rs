@@ -18,7 +18,7 @@ use super::{App, Editor, Theme, label, mo, ty};
 use crate::files::DropFiles;
 use crate::i18n::Message;
 use crate::icons::icon;
-use crate::widgets::{icon_button, modal};
+use crate::widgets::{field_well, icon_button, modal};
 
 const TYPES: &[&str] = &["png", "jpeg", "jpg", "gif", "webp"];
 const MAX_BYTES: usize = 20 * 1024 * 1024;
@@ -137,7 +137,7 @@ impl Draft {
         if self.loading.is_some() { Err(WAIT) } else { Ok(&self.images) }
     }
 
-    pub(super) fn has_row(&self) -> bool {
+    fn has_row(&self) -> bool {
         self.loading.is_some() || !self.images.is_empty()
     }
 
@@ -306,7 +306,7 @@ fn choose(s: &mut App, slot: Composer, tx: &mut Tx) {
     }, |s, send, files, _| fill(s, send, Source::Files(files)));
 }
 
-pub(super) fn paste(s: &mut App, slot: Composer, content: &ClipboardContent, tx: &mut Tx) -> bool {
+fn paste(s: &mut App, slot: Composer, content: &ClipboardContent, tx: &mut Tx) -> bool {
     if let Some(image) = content.image() {
         attach(s, slot, Source::Paste(image.clone()), tx);
     } else if !content.files().is_empty() {
@@ -333,7 +333,7 @@ fn tile(t: &Theme, key: String, image: &Pixels, help: String) -> El {
         .motion(mo::HOVER)
 }
 
-pub(super) fn composer(t: &Theme, ed: &Editor, slot: Composer, field: El, send: El) -> El {
+pub(super) fn composer(t: &Theme, ed: &Editor, slot: Composer, input: El, send: El) -> El {
     let pics = &ed.comment_ui.pictures;
     let draft = match slot {
         Composer::Pin => &pics.pin,
@@ -348,7 +348,7 @@ pub(super) fn composer(t: &Theme, ed: &Editor, slot: Composer, field: El, send: 
         })
         .accepts_extensions(TYPES);
     if draft.has_row() {
-        let mut strip = row().w_full().gap(6.).items_center();
+        let mut strip = row().key(format!("{key}/pictures")).w_full().gap(6.).items_center();
         for (i, (img, px)) in draft.images.iter().zip(&draft.thumbs).enumerate() {
             strip = strip.child(
                 tile(t, format!("{key}/remove/{i}"), px, tr!("Remove {{0}}", img.name))
@@ -379,11 +379,14 @@ pub(super) fn composer(t: &Theme, ed: &Editor, slot: Composer, field: El, send: 
     }
     let full = draft.images.len() >= MAX_IMAGES;
     let help = if full { tr!("Four pictures attached") } else { tr!("Attach pictures") };
+    let input = input.key(key).w_full().color(t.ink).wrap_anywhere()
+        .on_input_paste(move |s: &mut App, content, tx| paste(s, slot, content, tx));
+    let field = field_well(t, key).min_h(28.).py(4.).child(rune::auto_grow(input, 1, 5));
     form.child(
         row()
             .w_full()
             .gap(4.)
-            .items_center()
+            .items_end()
             .child(
                 icon_button(t, &format!("{key}/attach"), "image", help)
                     .label(help)

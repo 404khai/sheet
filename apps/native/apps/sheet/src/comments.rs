@@ -5,7 +5,7 @@ pub(crate) mod pictures;
 
 use pictures::Composer;
 
-use rune::{Color, Drag, El, Phase, ScrollSpec, TextEdit, Tx, col, el, row, text_input};
+use rune::{Align, Color, Drag, El, Phase, ScrollSpec, Side, TextEdit, Tx, col, el, row, text_input};
 use sheet_db::{
     Comment, Db,
     comments::{Anchor, Markup, NewComment, Position, Status, mention},
@@ -17,7 +17,7 @@ use crate::editor::{Editor, Gesture, RightTab, Tool};
 use crate::icons::solid;
 use crate::panels::ago;
 use crate::theme::{Theme, mo, ty};
-use crate::widgets::{Seg, field_input, ghost, label, primary, segmented};
+use crate::widgets::{Seg, ghost, label, primary, segmented};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Mark {
@@ -557,17 +557,12 @@ fn state_text(status: &Status) -> String {
     }
 }
 
-fn input(t: &Theme, ed: &Editor, key: &str) -> El {
-    let input = text_input(&ed.comment_draft, ty::SM)
-        .key(key)
+fn pin_input(t: &Theme, ed: &Editor) -> El {
+    text_input(&ed.comment_draft, ty::SM)
         .label(tr!("Write a comment"))
-        .w_full()
-        .color(t.ink)
         .placeholder(tr!("Write a comment"), t.muted_fg)
-        .on_input_paste(|s: &mut App, content, tx| pictures::paste(s, Composer::Pin, content, tx))
         .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.comment_draft)))
-        .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.add_comment(db)));
-    field_input(t, input, key)
+        .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.add_comment(db)))
 }
 
 pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
@@ -758,26 +753,21 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
                 t.selection,
             ));
         }
-        let [_, _, vw, vh] = ed.viewport;
-        // Fit both the text-only and picture composers at the canvas edges.
-        let place = |point: f32, pan: f32, space: f32, size: f32| {
-            let at = point * z + pan;
-            let start = if at + 14. + size > space { at - 14. - size } else { at + 14. };
-            start.clamp(6., (space - size - 6.).max(6.)) - pan
-        };
-        let width = (vw - 12.).clamp(180., 280.);
-        let height = if ed.comment_ui.pictures.pin.has_row() { 92. } else { 42. };
         layer = layer.child(
-            el().absolute(x * z - 5.0, y * z - 5.0)
+            el().key("comment-draft-pin")
+                .absolute(x * z - 5.0, y * z - 5.0)
                 .size(10.0, 10.0)
                 .radius(5.0)
                 .fill(t.selection),
         );
-        layer = layer.child(
+        layer = layer.portal(
+            "comment-composer",
             col()
                 .key("comment-composer")
-                .absolute(place(x, ed.pan[0], vw, width), place(y, ed.pan[1], vh, height))
-                .w(width)
+                .anchored("comment-draft-pin", Side::Bottom, Align::Start, 9.0)
+                .anchored_in("canvas")
+                .anchored_margin(6.0)
+                .w((ed.viewport[2] - 12.).clamp(180., 280.))
                 .padding(6.0)
                 .radius(12.0)
                 .continuous_corners()
@@ -786,7 +776,7 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
                 .transition(rune::Transition::offset(0.0, 4.0).combined(rune::Transition::opacity()))
                 .transition_motion(mo::ENTER, mo::EXIT)
                 .child(pictures::composer(
-                    t, ed, Composer::Pin, input(t, ed, "comment-pin-draft"),
+                    t, ed, Composer::Pin, pin_input(t, ed),
                     primary(t, "comment/add", tr!("Post"))
                         .on_press(|s: &mut App| s.with_editor(|e, db| e.add_comment(db))),
                 )),
@@ -948,19 +938,15 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
     if focused && c.resolved_at.is_none() {
         let reply_id = id.clone();
         let input = text_input(&ed.comment_ui.reply, ty::SM)
-            .key("comment-reply")
             .label(tr!("Reply"))
-            .w_full()
-            .color(t.ink)
             .placeholder(tr!("Reply"), t.muted_fg)
-            .on_input_paste(|s: &mut App, content, tx| pictures::paste(s, Composer::Reply, content, tx))
             .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.comment_ui.reply)))
             .on_submit(move |s: &mut App, _| s.with_editor(|e, db| e.reply_comment(db, &reply_id)));
         let reply_id = id.clone();
         let send = crate::widgets::icon_button(t, "comment-reply/send", "send", tr!("Send reply"))
             .label(tr!("Send reply"))
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.reply_comment(db, &reply_id)));
-        card = card.child(pictures::composer(t, ed, Composer::Reply, field_input(t, input, "comment-reply"), send));
+        card = card.child(pictures::composer(t, ed, Composer::Reply, input, send));
     }
     if batch_eligible(c) {
         let assign = id.clone();
@@ -1008,6 +994,56 @@ fn author(author: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comment_and_reply_grow_with_wrapped_text_then_scroll_to_the_caret() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| ed.begin_comment_mode(db));
+        let mut rt = rune::Runtime::new(app, crate::view, (1200., 800.), rune::Env::default());
+        rt.frame(0.);
+        // Near the bottom edge the card must grow up and stay clickable over the toolbar.
+        let ([x, y, _, h], _) = rt.presented("canvas").expect("canvas");
+        rt.pointer_down(x + 80., y + h - 24.);
+        rt.pointer_up(x + 80., y + h - 24.);
+        rt.frame(0.016);
+
+        let paste = |rt: &mut rune::Runtime<App>, text: &str| {
+            rt.paste(text);
+            rt.frame(0.016);
+            rt.settle_all();
+            rt.frame(0.016);
+        };
+        for (key, send) in [("comment-pin-draft", "comment/add"), ("comment-reply", "comment-reply/send")] {
+            rt.click(key);
+            assert_eq!(rt.presented_focus_key(), Some(key));
+            let well = format!("{key}/well");
+            paste(&mut rt, "Please check ");
+            assert_eq!(rt.presented(&well).expect("single line").0[3], 28.);
+
+            paste(&mut rt, "the spacing around the button before we ship.");
+            let [_, top, _, height] = rt.presented(&well).expect("wrapped well").0;
+            let [_, input_y, _, input_h] = rt.presented(key).expect("wrapped input").0;
+            assert!(height > 28. && input_y >= top && input_y + input_h <= top + height, "{key}");
+
+            paste(&mut rt, &"x".repeat(240));
+            let [_, top, _, height] = rt.presented(&well).expect("capped well").0;
+            let [_, caret, _, line] = rt.input_caret(key).expect("caret");
+            assert!(rt.input_visual_line(key).expect("wrapped lines").1 > 5);
+            assert!((height - 8. - 5. * ty::SM.line_px()).abs() < 1., "{key} height {height}");
+            assert!(caret >= top && caret + line <= top + height, "{key} caret outside field");
+            for button in [&format!("{key}/attach"), send] {
+                let [_, y, _, h] = rt.presented(button).expect("button").0;
+                assert!((y + h - (top + height)).abs() < 1., "{button}");
+            }
+            if key == "comment-pin-draft" {
+                let [_, card_y, _, card_h] = rt.presented("comment-composer").expect("pin").0;
+                assert!(card_y + card_h <= y + h);
+            }
+            rt.click(send);
+        }
+        assert_eq!(rt.state.editor().expect("editor").comments[0].messages.len(), 2);
+    }
 
     #[test]
     fn comment_text_selection_tracks_multibyte_words_after_reflow_and_reparenting() {
