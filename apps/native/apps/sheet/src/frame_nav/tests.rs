@@ -711,15 +711,13 @@ fn only_the_frame_in_the_preview_is_ever_rasterized() {
         hover(&mut rt, &key);
         assert!(queued(&rt) <= 1, "one at a time while running along the ticks");
     }
+    // Finish the first queued capture so the next frame queues the final hovered frame,
+    // then wait deterministically for that final capture to arrive.
+    edit(&mut rt, |ed, _| { ed.nav.peeks.finish(); });
     edit(&mut rt, |ed, _| { ed.nav.peeks.finish(); });
     let last = frame(&rt, 12);
-    for _ in 0..60 {
-        rt.frame(STEP);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        let ready = editor(&rt).nav.peeks.latest(&super::preview::peek_key(&rt.state.view_theme.get(), editor(&rt), &last)).is_some();
-        if ready && queued(&rt) == 0 { break; }
-    }
     let key = super::preview::peek_key(&rt.state.view_theme.get(), editor(&rt), &last);
+    assert_eq!(queued(&rt), 0, "all preview work drained");
     assert!(editor(&rt).nav.peeks.generation() > asked && editor(&rt).nav.peeks.latest(&key).is_some(), "the last one hovered arrives");
 
     rt.pointer_move(700., 300.);
