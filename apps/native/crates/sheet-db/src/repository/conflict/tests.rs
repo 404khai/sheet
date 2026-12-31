@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use sheet_model::{Component, Node, Operation, Transaction, ops::NodePatch, relink::LayerIndex};
 
 use super::super::projects::Scope;
-use super::super::tests::{commit, fixture, frame, git, insert};
+use super::super::tests::{as_version_1, commit, fixture, frame, git, insert, replace_image};
 use super::*;
 
 fn style(db: &Db, id: &str, property: &str, value: &str) {
@@ -215,5 +215,68 @@ fn a_project_opened_mid_merge_shows_our_side_and_can_be_resolved() {
     assert_eq!((error_of(&db, &id), styled(&db, &id, "opacity").as_deref()), (None, Some("0.5")));
     for asset in sheet_model::assets::references(&db.current_design(&id).expect("design").1) {
         assert!(db.asset_bytes(&asset).expect("asset").is_some());
+    }
+}
+
+/// A conflicted merge of what `theirs` and `ours` do to a design with one image, whose ID they get.
+fn merged(old: bool, theirs: impl Fn(&Db, &str, &str, &Path), ours: impl Fn(&Db, &str, &str, &Path)) -> (tempfile::TempDir, PathBuf, Db, String, String) {
+    let (tmp, root, db, id) = fixture();
+    let dir = root.join("designs/checkout");
+    if old {
+        as_version_1(&dir);
+        sync(&db);
+        commit(&root, "Version 1");
+    }
+    let asset = sheet_model::assets::references(&db.get(&id).expect("design").document).into_iter().next().expect("image").into_owned();
+    git(&root, &["switch", "-qc", "try"]);
+    theirs(&db, &id, &asset, &dir);
+    sync(&db);
+    commit(&root, "Theirs");
+    db.switch_branch(&root, "main").expect("switch");
+    ours(&db, &id, &asset, &dir);
+    sync(&db);
+    commit(&root, "Ours");
+    fails(&root, &["merge", "-q", "try"]);
+    sync(&db);
+    (tmp, root, db, id, asset)
+}
+
+fn add_image(db: &Db, id: &str) {
+    let asset = db.create_asset(Some(id), "new.png", "image/png", id.as_bytes()).expect("asset");
+    let mut node = frame("New");
+    if let Node::Element(n) = &mut node {
+        n.styles.insert("background-image".into(), format!("url(asset:{asset})"));
+    }
+    insert(db, id, node);
+}
+
+#[test]
+fn an_image_that_one_side_replaced_stays_replaced() {
+    for old in [false, true] {
+        let replace = |db: &Db, id: &str, asset: &str, dir: &Path| {
+            replace_image(dir, asset, b"theirs");
+            sync(db);
+            add_image(db, id);
+        };
+        let (_tmp, _root, db, id, asset) = merged(old, replace, |db, id, _, _| add_image(db, id));
+        let conflict = db.conflict(&id).expect("conflict");
+        assert!(conflict.settled);
+        db.resolve_conflict(&id, &conflict, 0).expect("resolve");
+        sync(&db);
+        assert_eq!(error_of(&db, &id), None);
+        assert_eq!(db.asset_bytes(&asset).expect("read").expect("asset").1, b"theirs");
+    }
+}
+
+#[test]
+fn an_image_that_both_sides_replaced_is_a_choice() {
+    for (keep, bytes) in [b"ours".as_slice(), b"theirs"].into_iter().enumerate() {
+        let (_tmp, root, db, id, asset) = merged(false, |_, _, asset, dir| replace_image(dir, asset, b"theirs"), |_, _, asset, dir| replace_image(dir, asset, b"ours"));
+        let conflict = db.conflict(&id).expect("conflict");
+        assert!(!conflict.settled);
+        db.resolve_conflict(&id, &conflict, keep).expect("resolve");
+        sync(&db);
+        assert_eq!(db.asset_bytes(&asset).expect("read").expect("asset").1, bytes);
+        assert_eq!(fs::read_dir(root.join("designs/checkout/assets")).expect("assets").count(), 1, "the other image's file goes");
     }
 }

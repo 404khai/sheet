@@ -12,7 +12,7 @@ portfolio/
       components.json
       instances.json
       frames/           one file per top-level frame
-      assets/           images the design uses
+      assets/           one file per distinct image, named after its contents
 ```
 
 ## Open a project
@@ -43,11 +43,28 @@ On macOS, the design menu also shows the folder in Finder or copies its path. In
 
 Syncing runs while the app or `sheet mcp` is open. `sheet project sync` runs it once.
 
+## File versions
+
+`format` in `document.json` is the version of a design's files. New designs use version 2. Compared with version 1:
+
+- Images with the same contents share one file, `assets/sha256-<hash>`. In version 1, every image has a file named after its ID.
+
+Sheet keeps a folder in the version it has, so updating Sheet doesn't change your files. To move a project to version 2:
+
+1. Update Sheet for everyone who opens the project, and wherever `sheet git diff` runs, such as a pull request workflow that builds a pinned commit. An older Sheet can't open version 2. It reports the design and leaves the files alone.
+2. Merge open branches that change designs. If a branch from before the upgrade replaced an image, Git can put the new image in the wrong file. Sheet then reports the file and doesn't load it. Restore that file from the upgrade commit and replace the image in Sheet.
+3. Run `sheet project upgrade <folder>` and commit the result on its own.
+
+If a design isn't in sync, the command says which one and upgrades nothing.
+
+You can still merge a branch in version 1 after the upgrade, though conflicts are more likely. **Resolve…** reads both versions and writes version 2. After a merge without conflicts, a few files can keep the version 1 form until the next edit, and Sheet reads them as they are. History and **Restore** also read commits in version 1.
+
 ## Limits
 
 - A design ID belongs to one folder at a time. Opening a second checkout of the same project, such as a worktree, moves its designs to that checkout. Give parallel agents their own `SHEET_DATA_DIR`.
 - Copying a design folder by hand doesn't make a new design, because both copies share an ID. Duplicate it in Sheet.
-- An image replaced under the same file name may need the design reopened to show.
+- Replace images in Sheet, not in `assets/`. In version 2, Sheet reports a file whose contents don't match its name and stops syncing that design until you restore the file. In version 1, Sheet loads the new image, but you may need to reopen the design to see it.
+- Sheet reads the images of a checkout that uses Git LFS, but not from commits. History, **Restore** and **Resolve…** then report the image.
 
 ## Agents
 

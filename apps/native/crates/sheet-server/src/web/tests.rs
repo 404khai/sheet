@@ -842,7 +842,12 @@ fn a_replaced_picture_is_sent_again_and_one_without_room_waits_for_it() {
     let link = rig.db.design_files(&rig.id).expect("read").expect("linked");
     let assets = link.root.join("designs").join(link.folder.expect("folder")).join("assets");
     let file = std::fs::read_dir(&assets).expect("assets").next().expect("one").expect("file").path();
-    std::fs::write(file, png(200, 9)).expect("replace");
+    std::fs::remove_file(&file).expect("old file");
+    let name = format!("sha256-{:x}", <sha2::Sha256 as sha2::Digest>::digest(png(200, 9)));
+    std::fs::write(assets.join(&name), png(200, 9)).expect("replace");
+    let header = assets.with_file_name("document.json");
+    let old = file.file_name().expect("name").to_string_lossy().replace('-', "=");
+    std::fs::write(&header, std::fs::read_to_string(&header).expect("header").replace(&old, &name.replace('-', "="))).expect("list it");
     rig.db.sync_projects(sheet_db::repository::projects::Scope::Everything).expect("load");
     assert_eq!(rig.db.live_design_revision(&rig.id).expect("read"), revision);
     let replaced = rig.db.asset_version(&hero).expect("read").expect("stored");

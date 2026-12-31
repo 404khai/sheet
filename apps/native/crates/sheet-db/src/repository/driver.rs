@@ -13,7 +13,7 @@ use serde_json::Value;
 use sheet_model::merge::{Scope, merge, merge_records};
 use sheet_model::{Component, Document, ElementNode, Instance, Node};
 
-use super::snapshot::{self, Header, file_key, json, parse};
+use super::snapshot::{self, FORMAT, Header, file_key, image_digest, json, parse};
 use super::{Result, command, error};
 
 /// Merges `theirs` into the file at `ours`, as Git's `%O %A %B`. `path` is where the file is in
@@ -143,8 +143,8 @@ fn merge_frame(name: &str, versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
 fn merge_header(versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
     let headers: [Header; 3] = read("document.json", versions)?;
     let [base, ours, theirs] = &headers;
-    let kind = |header: &Header| (header.format, header.model.clone(), header.schema_version, header.id.clone(), header.metadata.declarations_ordered);
-    if ours.format != 1 || kind(ours) != kind(theirs) {
+    let kind = |header: &Header| (header.model.clone(), header.schema_version, header.id.clone(), header.metadata.declarations_ordered);
+    if [ours, theirs].iter().any(|header| !(1..=FORMAT).contains(&header.format)) || kind(ours) != kind(theirs) {
         return Err(error("The versions are not of one design in a format this Sheet knows."));
     }
     let images = values([&base.assets, &ours.assets, &theirs.assets])?;
@@ -157,8 +157,17 @@ fn merge_header(versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
         doc
     });
     let (Some(doc), Some(images)) = (merge_documents(docs)?, merge_records(Scope::Document, &images)) else { return Ok(None) };
+    let images: BTreeMap<String, String> = serde_json::from_value(images).map_err(error)?;
+    let format = ours.format.max(theirs.format);
+    // Git removes the file of an image that one side stopped using, also when the other side
+    // started to use it under another ID.
+    let digests = |images: &BTreeMap<String, String>| images.values().filter_map(|entry| image_digest(entry)).map(str::to_owned).collect::<BTreeSet<_>>();
+    let [had, ours_has, theirs_has] = headers.each_ref().map(|header| digests(&header.assets));
+    if digests(&images).iter().any(|digest| had.contains(digest) && !(ours_has.contains(digest) && theirs_has.contains(digest))) {
+        return Ok(None);
+    }
     let [_, ours, _] = headers;
-    json(&Header { name: doc.name, metadata: doc.metadata, assets: serde_json::from_value(images).map_err(error)?, ..ours }).map(Some)
+    json(&Header { format, name: doc.name, metadata: doc.metadata, assets: images, ..ours }).map(Some)
 }
 
 /// `once` gives what no two records can both have.

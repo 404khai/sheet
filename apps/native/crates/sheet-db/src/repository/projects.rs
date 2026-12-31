@@ -11,7 +11,7 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use sheet_model::{Document, assets};
 
-use super::snapshot::{self, MAX_BYTES, Snapshot, asset_path};
+use super::snapshot::{self, FORMAT, MAX_BYTES, Snapshot, asset_path, digest, file_bytes, image_bytes, image_digest, image_entry, media_type};
 use super::{Result, error, safe_key, same};
 use crate::{Db, DesignHead, DesignSummary, LOCAL_USER, Listing, now_ms, sql};
 
@@ -106,10 +106,6 @@ fn utf8(path: &Path) -> Result<&str> {
     path.to_str().ok_or_else(|| error("Choose a project folder with a UTF-8 path."))
 }
 
-fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 fn is_dir(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_dir())
 }
@@ -195,8 +191,10 @@ fn scan(dir: &Path) -> Result<Option<Files>> {
     if let Some(listed) = header.as_ref().and_then(|h| h.get("assets")).and_then(|a| a.as_object())
         && is_dir(&dir.join("assets"))
     {
-        for id in listed.keys() {
-            if let Ok(path) = asset_path(id)
+        for (id, entry) in listed {
+            if let Some(entry) = entry.as_str()
+                && let Ok(path) = asset_path(id, entry)
+                && !files.contains_key(&path)
                 && is_file(&dir.join(&path))
             {
                 files.insert(path.clone(), hash_file(&dir.join(&path))?);
@@ -205,6 +203,21 @@ fn scan(dir: &Path) -> Result<Option<Files>> {
     }
     // Git keeps no empty directories, so a leftover empty folder is a removed design.
     Ok((!files.is_empty()).then_some(files))
+}
+
+/// The version of the files in `dir`, or the current one where there are none.
+fn written_format(dir: &Path) -> Result<u32> {
+    let path = dir.join(JSON[0]);
+    if !is_file(&path) {
+        return Ok(FORMAT);
+    }
+    let bytes = fs::read(&path).map_err(io(&path))?;
+    let format = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(header) => header.get("format").and_then(serde_json::Value::as_u64),
+        // Both versions can be there, between conflict markers.
+        Err(_) => String::from_utf8_lossy(&bytes).lines().filter_map(|l| l.strip_prefix("  \"format\": ")?.trim_end_matches(',').parse().ok()).max(),
+    };
+    format.and_then(|f| u32::try_from(f).ok()).filter(|f| (1..=FORMAT).contains(f)).ok_or_else(|| error("Unrecognized version in document.json. Update Sheet."))
 }
 
 fn header_id(dir: &Path) -> Option<String> {
@@ -651,7 +664,7 @@ impl Db {
         }
         let dir = link.root.join(FOLDER).join(link.folder.as_deref().unwrap_or_default());
         let (doc, conflicted) = match read(&dir) {
-            Ok((doc, _)) => (doc, false),
+            Ok((doc, ..)) => (doc, false),
             // Show the checked-out branch's version until the conflict is resolved.
             Err(e) if e.to_string() == snapshot::CONFLICT => match super::conflict::find(&link.root, "HEAD", link.folder.as_deref().unwrap_or_default(), &link.id)? {
                 Some((_, ours)) => (ours.document, true),
@@ -682,12 +695,12 @@ impl Db {
         Ok(())
     }
 
-    fn sync_design(&self, mut link: Link) -> Result<bool> {
+    fn sync_design(&self, link: Link) -> Result<bool> {
         if !is_dir(&link.root) {
             self.report(&link.id, false, Some("The project folder is missing. Reconnect its disk or open it from its new location."))?;
             return Ok(false);
         }
-        let Some(folder) = &link.folder else { return self.write_design(link, Files::new()) };
+        let Some(folder) = &link.folder else { return self.write_design(link, Files::new(), None) };
         let Some(disk) = scan(&link.root.join(FOLDER).join(folder))? else {
             // Keep the library's copy: another branch may still have these files.
             self.report(&link.id, true, None)?;
@@ -697,17 +710,15 @@ impl Db {
             return self.load_design(link, disk);
         }
         let (revision, name) = self.design_version(&link.id)?;
-        if link.revision == Some(revision) && link.name == name && disk == link.files {
-            if link.pending.take().is_some() {
-                self.save_link(&link)?;
-            }
+        if link.revision == Some(revision) && link.name == name && disk == link.files && link.pending.is_none() {
             self.report(&link.id, false, None)?;
             return Ok(false);
         }
-        self.write_design(link, disk)
+        self.write_design(link, disk, None)
     }
 
-    fn write_design(&self, mut link: Link, disk: Files) -> Result<bool> {
+    /// Writes in the version the folder has unless `format` names one.
+    fn write_design(&self, mut link: Link, mut disk: Files, format: Option<u32>) -> Result<bool> {
         let (summary, doc) = self.current_design(&link.id)?;
         // A tab opened and closed untouched should leave nothing in the project.
         if link.folder.is_none() && summary.revision == 0 && summary.name == "Untitled" {
@@ -728,32 +739,26 @@ impl Db {
             link.folder = Some(next);
         }
         let dir = parent.join(link.folder.as_deref().unwrap_or_default());
+        let format = format.map_or_else(|| written_format(&dir), Ok)?;
 
-        let mut types = BTreeMap::new();
-        let mut images = Vec::new();
-        for id in assets::references(&doc) {
-            let mime: Option<String> = self
-                .conn
-                .query_row("SELECT media_type FROM asset WHERE id = ?1 AND user_id = ?2", [&*id, LOCAL_USER], |r| r.get(0))
-                .optional()
-                .map_err(sql("read image type"))?;
-            types.insert(id.to_string(), mime.ok_or_else(|| error(format!("Image {id} is missing from the library. Replace it to sync this design.")))?);
-            images.push(id.to_string());
-        }
+        let mut entries = BTreeMap::new();
         let mut next = Files::new();
         let mut contents = Vec::new();
-        for id in images {
-            let path = asset_path(&id)?;
+        for id in assets::references(&doc) {
             let missing = || error(format!("Image {id} is missing from the library. Replace it to sync this design."));
-            let hash = self.asset_digest(&id)?.ok_or_else(missing)?;
+            let media = self.asset_type(&id)?.ok_or_else(missing)?;
+            let hash = self.file_digest(format, &id, &media)?.ok_or_else(missing)?;
+            let entry = image_entry(format, &media, &hash);
+            let path = asset_path(&id, &entry)?;
+            entries.insert(id.to_string(), entry);
             // Restoring a commit can bring back other bytes under the same ID.
-            if disk.get(&path) != Some(&hash) {
-                contents.push((path.clone(), self.asset_bytes(&id)?.ok_or_else(missing)?.1));
+            if disk.get(&path) != Some(&hash) && !next.contains_key(&path) {
+                contents.push((path.clone(), file_bytes(format, &media, self.asset_bytes(&id)?.ok_or_else(missing)?.1)));
             }
             next.insert(path, hash);
         }
         let mut documents = Vec::new();
-        snapshot::write_document(&doc, types, |path, bytes| {
+        snapshot::write_document(&doc, format, entries, |path, bytes| {
             let hash = digest(bytes);
             if disk.get(path) != Some(&hash) {
                 documents.push((path.to_owned(), bytes.to_vec()));
@@ -765,6 +770,13 @@ impl Db {
         documents.sort_by_key(|(path, _)| path == JSON[0]);
         contents.append(&mut documents);
 
+        // An image the header no longer lists is still there when a write was cut short.
+        for (path, hash) in link.files.iter().chain(link.pending.iter().flatten()) {
+            let file = dir.join(path);
+            if !next.contains_key(path) && !disk.contains_key(path) && is_file(&file) && hash_file(&file)? == *hash {
+                disk.insert(path.clone(), hash.clone());
+            }
+        }
         let stale: Vec<_> = disk.keys().filter(|p| !next.contains_key(*p)).cloned().collect();
         if !contents.is_empty() || !stale.is_empty() {
             link.pending = Some(next.clone());
@@ -772,11 +784,12 @@ impl Db {
             for path in contents.iter().map(|(p, _)| p).chain(&stale) {
                 let file = dir.join(path);
                 let now = if is_file(&file) { Some(hash_file(&file)?) } else { None };
-                if now.as_ref() != disk.get(path) {
+                if !disk.contains_key(path) {
                     // An image can wait on disk before the header lists it.
-                    if disk.get(path).is_none() && now.as_ref() == next.get(path) {
-                        continue;
+                    if now.as_ref() != next.get(path) && file.symlink_metadata().is_ok() {
+                        return Err(error(format!("Sheet did not write {path} and needs that name. Move it out of the design's folder.")));
                     }
+                } else if now.as_ref() != disk.get(path) {
                     return Ok(true);
                 }
             }
@@ -841,9 +854,9 @@ impl Db {
         Ok(())
     }
 
-    /// Whether the library holds exactly this image.
+    /// Whether the library holds this image.
     pub(super) fn has_asset(&self, id: &str, mime: &str, bytes: &[u8]) -> Result<bool> {
-        Ok(self.asset_bytes(id)?.is_some_and(|(m, b)| m == mime && b == bytes))
+        Ok(self.asset_bytes(id)?.is_some_and(|(m, b)| snapshot::same_image((&m, &b), (mime, bytes))))
     }
 
     /// A digest of the image stored under `id`, which changes when another takes its place.
@@ -919,21 +932,44 @@ impl Db {
 
     fn load_design(&self, mut link: Link, disk: Files) -> Result<bool> {
         let dir = link.root.join(FOLDER).join(link.folder.as_deref().unwrap_or_default());
-        let (doc, types) = read(&dir)?;
+        let (doc, entries, _) = read(&dir)?;
         if doc.id != link.id {
             return Err(error(format!("{} now holds a different design ID. Restore the ID in document.json.", dir.display())));
         }
         let mut images = Vec::new();
+        let mut contents: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
+        let mut left = MAX_BYTES;
         for id in assets::references(&doc) {
-            let path = asset_path(&id)?;
-            let mime = types.get(&*id).ok_or_else(|| error(format!("document.json does not list image {id}. Add it under assets.")))?;
-            let hash = disk.get(&path).ok_or_else(|| error(format!("{path} is missing. Add the image or remove the layer that uses it.")))?;
-            if link.files.get(&path) == Some(hash) && self.asset_exists(&id)? {
+            let entry = entries.get(&*id).ok_or_else(|| snapshot::unlisted(&id))?;
+            let path = asset_path(&id, entry)?;
+            let (media, digest) = (media_type(entry), image_digest(entry));
+            let hash = disk.get(&path);
+            let held = || Ok::<_, crate::DbError>(digest.is_some() && self.asset_type(&id)?.as_deref() == Some(media) && self.file_digest(FORMAT, &id, media)?.as_deref() == digest);
+            // Only a file with the right contents, or none, can be left unread.
+            if if digest.is_some() { hash.is_none_or(|h| Some(h.as_str()) == digest) && held()? } else { hash.is_some() && link.files.get(&path) == hash && self.asset_exists(&id)? } {
                 continue;
             }
-            let bytes = fs::read(dir.join(&path)).map_err(io(&dir))?;
-            if self.asset_bytes(&id)?.is_none_or(|(m, b)| m != *mime || b != bytes) {
-                images.push((id.to_string(), mime.clone(), bytes));
+            let bytes = match contents.get(&path) {
+                Some(bytes) => {
+                    // A small checkout can list one large file many times.
+                    left = left.checked_sub(bytes.len() as u64).ok_or_else(|| error("The design's images exceed 512 MiB."))?;
+                    bytes.clone()
+                }
+                None => {
+                    let bytes = match (hash, digest) {
+                        (Some(_), _) => Some(fs::read(dir.join(&path)).map_err(io(&dir))?),
+                        // The next edit writes the file.
+                        (None, Some(digest)) => super::revisions::lost_image(&link.root, digest)?,
+                        (None, None) => None,
+                    };
+                    let bytes = bytes.ok_or_else(|| error(format!("{path} is missing. Add the image or remove the layer that uses it.")))?;
+                    let bytes: Arc<[u8]> = image_bytes(&path, entry, bytes)?.into();
+                    contents.insert(path, bytes.clone());
+                    bytes
+                }
+            };
+            if !held()? && !self.has_asset(&id, media, &bytes)? {
+                images.push((id.to_string(), media.to_owned(), bytes));
             }
         }
         // Read again: a tool may still be writing.
@@ -946,7 +982,7 @@ impl Db {
 
     /// Saves `doc` as the design, keeping edits its files never had. `disk` is what the
     /// folder holds; `written` says whether that is `doc`.
-    fn install(&self, link: &mut Link, mut doc: Document, images: &[(String, String, Vec<u8>)], disk: Files, written: bool) -> Result<()> {
+    fn install(&self, link: &mut Link, mut doc: Document, images: &[(String, String, Arc<[u8]>)], disk: Files, written: bool) -> Result<()> {
         let mut staged = Vec::new();
         let result = (|| {
             let writer = self.shared.writer();
@@ -984,8 +1020,9 @@ impl Db {
         result
     }
 
-    /// Replaces a design's conflicted files with `outcome`. Of `folders`, only the linked one stays.
-    pub(super) fn settle_files(&self, id: &str, outcome: &Snapshot, folders: &[String]) -> Result<()> {
+    /// Replaces a design's conflicted files with outcome `keep`. Of `folders`, only the linked one stays.
+    pub(super) fn settle_files(&self, id: &str, outcomes: &[Snapshot; 2], keep: usize, folders: &[String]) -> Result<()> {
+        let outcome = &outcomes[keep];
         let _lock = self.project_lock()?;
         let mut link = self.link(id, false)?.ok_or_else(|| error("This design is not in a project."))?;
         if git_busy(&link.root) {
@@ -997,29 +1034,90 @@ impl Db {
         }
         let mut disk = scan(&dir)?.unwrap_or_default();
         // A conflicted header lists no images, but both sides' are here.
-        for id in outcome.assets.keys() {
-            let path = asset_path(id)?;
-            if is_file(&dir.join(&path)) {
-                disk.insert(path.clone(), hash_file(&dir.join(&path))?);
+        let images = image_files(outcomes)?;
+        for path in &images {
+            if is_file(&dir.join(path)) {
+                disk.insert(path.clone(), hash_file(&dir.join(path))?);
             }
         }
         let used = assets::references(&outcome.document);
-        let images: Vec<_> = outcome.assets.iter().filter(|(id, _)| used.contains(id.as_str())).map(|(id, (mime, bytes))| (id.clone(), mime.clone(), bytes.clone())).collect();
-        self.install(&mut link, outcome.document.clone(), &images, disk.clone(), false)?;
+        let kept: Vec<_> = outcome.assets.iter().filter(|(id, _)| used.contains(id.as_str())).map(|(id, (mime, bytes))| (id.clone(), mime.clone(), bytes.as_slice().into())).collect();
+        self.install(&mut link, outcome.document.clone(), &kept, disk.clone(), false)?;
         let kept = link.folder.clone();
         let parent = link.root.join(FOLDER);
-        self.write_design(link, disk)?;
+        self.write_design(link, disk, Some(outcome.format))?;
         for dir in folders.iter().filter(|f| Some(*f) != kept.as_ref()).map(|f| parent.join(f)) {
             if header_id(&dir).as_deref() != Some(id) {
                 continue;
             }
             let mut files: BTreeSet<_> = scan(&dir)?.unwrap_or_default().into_keys().collect();
-            for id in outcome.assets.keys() {
-                files.insert(asset_path(id)?);
-            }
+            files.extend(images.iter().cloned());
             remove_files(&dir, files.iter().filter(|f| is_file(&dir.join(f))))?;
         }
         Ok(())
+    }
+
+    /// The digest of the file that a folder in version `format` has for image `id`.
+    fn file_digest(&self, format: u32, id: &str, media: &str) -> Result<Option<String>> {
+        if format == 1 || media != "image/svg+xml" {
+            return self.asset_digest(id);
+        }
+        Ok(self.asset_bytes(id)?.map(|(_, bytes)| digest(&file_bytes(format, media, bytes))))
+    }
+
+    fn asset_type(&self, id: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row("SELECT media_type FROM asset WHERE id = ?1 AND user_id = ?2", [id, LOCAL_USER], |r| r.get(0))
+            .optional()
+            .map_err(sql("read image type"))
+    }
+
+    /// Writes the designs in the project at `root` in the current version. Returns their folders.
+    pub fn upgrade_project(&self, root: &Path) -> Result<Vec<String>> {
+        self.sync_projects(Scope::Everything)?;
+        let _lock = self.project_lock()?;
+        let root = self.resolve_project_root(root)?;
+        if !self.projects()?.iter().any(|p| p.root == root) {
+            return Err(error(format!("Open {} as a project in Sheet first.", root.display())));
+        }
+        if git_busy(&root) {
+            return Err(error("Another Git command is running. Try again when it finishes."));
+        }
+        let mut designs = Vec::new();
+        for folder in folders(&root)? {
+            let dir = root.join(FOLDER).join(&folder);
+            if !is_file(&dir.join(JSON[0])) {
+                continue;
+            }
+            // Nothing is written until every design can be.
+            let unsynced = || error(format!("{FOLDER}/{folder} is not in sync, so nothing was upgraded. Open the design in Sheet to see why, then try again."));
+            let id = header_id(&dir).ok_or_else(unsynced)?;
+            let Some(link) = self.link(&id, true)? else {
+                // Sheet leaves the files of an archived design alone.
+                let archived = self.conn.query_row("SELECT archived_at IS NOT NULL FROM design WHERE id = ?1 AND user_id = ?2", [&id, LOCAL_USER], |r| r.get(0));
+                if archived.optional().map_err(sql("look up project design"))? == Some(true) { continue } else { return Err(unsynced()) }
+            };
+            let disk = scan(&dir)?.unwrap_or_default();
+            if link.root != root || link.folder.as_ref() != Some(&folder) || !link.wrote(&disk) {
+                return Err(unsynced());
+            }
+            if written_format(&dir)? != FORMAT {
+                for id in assets::references(&self.current_design(&link.id)?.1) {
+                    if self.asset_digest(&id)?.is_none() {
+                        return Err(error(format!("Image {id} of {FOLDER}/{folder} is missing from the library, so nothing was upgraded. Replace it, then try again.")));
+                    }
+                }
+                designs.push((link, disk, folder));
+            }
+        }
+        let mut upgraded = Vec::new();
+        for (link, disk, folder) in designs {
+            if self.write_design(link, disk, Some(FORMAT))? {
+                return Err(error(format!("{FOLDER}/{folder} changed meanwhile. Run the upgrade again.")));
+            }
+            upgraded.push(folder);
+        }
+        Ok(upgraded)
     }
 
     fn asset_exists(&self, id: &str) -> Result<bool> {
@@ -1029,7 +1127,19 @@ impl Db {
     }
 }
 
-fn read(dir: &Path) -> Result<(Document, BTreeMap<String, String>)> {
+/// Where the files of both versions keep the images of `outcomes`.
+fn image_files(outcomes: &[Snapshot; 2]) -> Result<BTreeSet<String>> {
+    let mut files = BTreeSet::new();
+    for (id, (media, bytes)) in outcomes.iter().flat_map(|outcome| &outcome.assets) {
+        let digest = digest(&file_bytes(FORMAT, media, bytes.clone()));
+        for format in 1..=FORMAT {
+            files.insert(asset_path(id, &image_entry(format, media, &digest))?);
+        }
+    }
+    Ok(files)
+}
+
+fn read(dir: &Path) -> Result<(Document, BTreeMap<String, String>, u32)> {
     let mut left = MAX_BYTES;
     let mut files = BTreeMap::new();
     for path in scan(dir)?.unwrap_or_default().into_keys().filter(|p| !p.starts_with("assets/")) {

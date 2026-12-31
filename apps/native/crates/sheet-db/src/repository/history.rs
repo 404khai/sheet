@@ -195,7 +195,7 @@ impl Db {
     pub fn restore_commit(&self, id: &str, hash: &str, expected: i64, expected_branch: Option<&str>) -> Result<Restored> {
         let files = self.design_files(id)?.ok_or_else(|| error("Add this design to a project to use its Git history."))?;
         let folder = files.folder.ok_or_else(|| error("This design has no files yet. Save it first."))?;
-        let Some(Snapshot { mut document, assets }) = at(&files.root, &folder, id, hash)? else {
+        let Some(Snapshot { mut document, assets, .. }) = at(&files.root, &folder, id, hash)? else {
             return Err(error("This design is not in that commit, so there is nothing to restore."));
         };
         let _lock = self.project_lock()?;

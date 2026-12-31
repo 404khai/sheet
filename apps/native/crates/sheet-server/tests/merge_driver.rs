@@ -118,6 +118,32 @@ impl Repo {
         self.doc().element(layer)?.styles.get(name).cloned()
     }
 
+    fn images(&self) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(self.root.join("designs/checkout/assets")).into_iter().flatten().map(|entry| entry.expect("image").file_name().into_string().expect("name")).collect();
+        names.sort();
+        names
+    }
+
+    /// Rewrites the files as a Sheet that only knows version 1 does.
+    fn as_version_1(&self) {
+        let dir = self.root.join("designs/checkout");
+        let header = fs::read_to_string(dir.join("document.json")).expect("header");
+        let mut old = header.replace("\"format\": 2", "\"format\": 1");
+        for (id, entry) in serde_json::from_str::<Value>(&header).expect("json")["assets"].as_object().expect("images") {
+            let (media, digest) = entry.as_str().and_then(|entry| entry.split_once(";sha256=")).expect("entry");
+            fs::copy(dir.join(format!("assets/sha256-{digest}")), dir.join(format!("assets/root-{id}"))).expect("image");
+            old = old.replace(&format!("\"{id}\": {entry}"), &format!("\"{id}\": \"{media}\""));
+        }
+        for name in self.images().iter().filter(|name| name.starts_with("sha256-")) {
+            fs::remove_file(dir.join("assets").join(name)).expect("image");
+        }
+        fs::write(dir.join("document.json"), old).expect("header");
+    }
+
+    fn upgrade(&self) {
+        assert_eq!(self.db.upgrade_project(&self.root).expect("upgrade"), ["checkout"]);
+    }
+
     /// Sheet reads the merged files, and writing the design again changes none of them.
     fn settled(&self) {
         self.sync();
@@ -272,6 +298,89 @@ fn names_images_and_layer_states_merge_in_the_design_file() {
 }
 
 #[test]
+fn one_image_added_twice_is_one_file() {
+    let repo = Repo::new();
+    repo.diverge(|| repo.edit(json!([image(&repo, "a", b"icon")])), || repo.edit(json!([image(&repo, "b", b"icon")])));
+    done(&git(&repo.root, &["merge", "-q", "--no-edit", "try"]));
+    repo.settled();
+    assert_eq!((sheet_model::assets::references(&repo.doc()).len(), repo.images().len()), (2, 1));
+}
+
+/// Git removes the file that one side has no use for, and the other side's new layer needs it.
+#[test]
+fn an_image_dropped_on_one_side_and_used_again_on_the_other_is_a_conflict() {
+    for keep in [0, 1] {
+        for dropped_here in [true, false] {
+            let repo = Repo::new();
+            repo.edit(json!([image(&repo, "a", b"icon"), image(&repo, "c", b"photo")]));
+            repo.commit("Add images");
+            let file = repo.images();
+            let drop = || repo.edit(json!([style("a", "background-image", "none")]));
+            let reuse = || repo.edit(json!([image(&repo, "b", b"icon")]));
+            if dropped_here { repo.diverge(drop, reuse) } else { repo.diverge(reuse, drop) };
+
+            assert_eq!(git(&repo.root, &["merge", "-q", "--no-edit", "try"]).status.code(), Some(1));
+            assert_eq!(repo.images().len(), 1, "Git took the file away");
+            repo.resolve(keep);
+            assert_eq!(repo.images(), file);
+            assert!(repo.style("b", "background-image").is_some_and(|image| image.starts_with("url(asset:")));
+            // Someone without this library gets every image from the files.
+            let clone = Db::in_memory().expect("db");
+            clone.open_project(&repo.root).expect("open");
+            assert_eq!(clone.design_files(&repo.id).expect("files").expect("linked").error, None);
+        }
+    }
+}
+
+/// One branch upgraded the files and the other went on in version 1.
+#[test]
+fn an_upgrade_merges_with_edits_in_the_earlier_version() {
+    type Edit = fn(&Repo);
+    type Check = fn(&Repo) -> bool;
+    let cases: [(&str, Edit, Check); 7] = [
+        ("an edit", |r| r.edit(json!([style("a", "left", "1px")])), |r| r.style("a", "left").as_deref() == Some("1px")),
+        ("a new layer", |r| r.edit(json!([layer("d", Some("frame"), 4.)])), |r| r.doc().element("d").is_some()),
+        ("a deleted layer", |r| r.edit(json!([delete("b")])), |r| r.doc().element("b").is_none()),
+        ("a new image", |r| r.edit(json!([image(r, "b", b"new")])), |r| sheet_model::assets::references(&r.doc()).len() == 3),
+        ("another use of the same image", |r| r.edit(json!([image(r, "b", b"icon")])), |r| sheet_model::assets::references(&r.doc()).len() == 3),
+        ("an image dropped", |r| r.edit(json!([style("a", "background-image", "none")])), |r| sheet_model::assets::references(&r.doc()).len() == 1),
+        ("a new frame", |r| r.edit(json!([layer("third", None, 3.), layer("leaf", Some("third"), 1.)])), |r| r.doc().element("leaf").is_some()),
+    ];
+    for (what, edit, holds) in cases {
+        for upgraded_here in [true, false] {
+            let repo = Repo::new();
+            repo.edit(json!([image(&repo, "a", b"icon"), image(&repo, "c", b"icon")]));
+            repo.sync();
+            repo.as_version_1();
+            repo.commit("Version 1");
+            let edit = || edit(&repo);
+            let upgrade = || repo.upgrade();
+            if upgraded_here { repo.diverge(upgrade, edit) } else { repo.diverge(edit, upgrade) };
+            assert_eq!(repo.file("designs/checkout/document.json").contains("\"format\": 1"), !upgraded_here, "{what}: the other branch is in version 1");
+
+            let merge = git(&repo.root, &["merge", "-q", "--no-edit", "try"]);
+            let clean = merge.status.success();
+            eprintln!("{what}, upgraded here {upgraded_here}: {}", if clean { "clean" } else { "conflict" });
+            if clean {
+                repo.sync();
+                // What came from version 1 is upgraded with the next edit.
+                repo.edit(json!([style("other", "color", "black")]));
+                repo.commit("Edit");
+                repo.settled();
+            } else {
+                repo.resolve(usize::from(upgraded_here));
+            }
+            assert!(holds(&repo), "{what}: {}", repo.file(FRAME));
+            assert!(repo.file("designs/checkout/document.json").contains("\"format\": 2"), "{what}");
+            assert!(repo.images().iter().all(|name| name.starts_with("sha256-")), "{what}: {:?}", repo.images());
+            let clone = Db::in_memory().expect("db");
+            clone.open_project(&repo.root).expect("open");
+            assert_eq!(clone.design_files(&repo.id).expect("files").expect("linked").error, None, "{what}");
+        }
+    }
+}
+
+#[test]
 fn frames_on_an_added_page_merge_beside_the_page() {
     let repo = Repo::new();
     let page = json!({ "kind": "element", "id": "page", "parentId": null, "order": 3, "namespace": "html", "tag": "div", "attributes": { "data-sheet-page": "Page 2" } });
@@ -350,7 +459,7 @@ fn two_records_for_the_same_layers_are_a_choice() {
 fn files_that_are_not_sheets_own_merge_as_they_do_without_the_driver() {
     let newer = |text: String| text.replacen("\"tag\": \"div\"", "\"tag\": \"div\",\n    \"future\": true", 1);
     let header = "designs/checkout/document.json";
-    let later = |text: String| text.replace("\"format\": 1", "\"format\": 2");
+    let later = |text: String| text.replace("\"format\": 2", "\"format\": 3");
     let broken = |text: String| text.replacen("\"order\": 1.0,", "\"order\": ,", 1);
     let cases: [(&str, &str, &dyn Fn(String) -> String, Value); 5] = [
         ("a field of a newer Sheet", FRAME, &newer, json!([style("inner", "color", "blue")])),

@@ -22,6 +22,8 @@ pub struct Conflict {
     folders: [String; 2],
 }
 
+type Images = BTreeMap<String, (String, Vec<u8>)>;
+
 #[derive(PartialEq, Eq)]
 struct Commits {
     base: Option<String>,
@@ -60,17 +62,44 @@ pub(super) fn find(root: &Path, rev: &str, folder: &str, id: &str) -> Result<Opt
     Ok(None)
 }
 
-fn outcome(base: &Document, sides: [&Snapshot; 2], keep: Side) -> Result<(Snapshot, bool)> {
+/// The images of both sides, and whether they fit together. One that both replaced is `keep`'s.
+fn images(base: &Images, [ours, theirs]: [&Images; 2], keep: Side) -> (Images, bool) {
+    let same = |a: &(String, Vec<u8>), b: &(String, Vec<u8>)| snapshot::same_image((&a.0, &a.1), (&b.0, &b.1));
+    let mut settled = true;
+    let mut merged = ours.clone();
+    for (id, image) in theirs {
+        let theirs_wins = match ours.get(id) {
+            None => true,
+            Some(mine) if same(mine, image) || base.get(id).is_some_and(|was| same(was, image)) => false,
+            Some(mine) if base.get(id).is_some_and(|was| same(was, mine)) => true,
+            Some(_) => {
+                settled = false;
+                keep == Side::Branch
+            }
+        };
+        if theirs_wins {
+            merged.insert(id.clone(), image.clone());
+        }
+    }
+    (merged, settled)
+}
+
+fn outcome(base: &Snapshot, sides: [&Snapshot; 2], keep: Side) -> Result<(Snapshot, bool)> {
+    // A branch that upgraded the files stays upgraded.
+    let format = sides[0].format.max(sides[1].format);
     let [ours, theirs] = sides.map(|s| &s.document);
+    let (mut assets, fit) = images(&base.assets, sides.map(|s| &s.assets), keep);
+    let base = &base.document;
     let first = merge(base, ours, theirs, &BTreeMap::new());
     let settled = first.as_ref().is_ok_and(|m| m.conflicts.is_empty());
     let merged = first.and_then(|m| merge(base, ours, theirs, &m.conflicts.into_iter().map(|c| (c.id, keep)).collect()));
-    let (kept, other) = if keep == Side::Main { (sides[0], sides[1]) } else { (sides[1], sides[0]) };
+    let kept = if keep == Side::Main { sides[0] } else { sides[1] };
     let document = merged.ok().map(|m| m.document).filter(|d| snapshot::validate(d).is_ok());
-    let mut assets = other.assets.clone();
-    assets.extend(kept.assets.clone());
     // Changes that do not fit together leave one side as a whole.
-    Ok((Snapshot { document: document.clone().unwrap_or_else(|| kept.document.clone()), assets }, settled && document.is_some()))
+    if document.is_none() {
+        assets.extend(kept.assets.clone());
+    }
+    Ok((Snapshot { document: document.clone().unwrap_or_else(|| kept.document.clone()), assets, format }, settled && fit && document.is_some()))
 }
 
 impl Db {
@@ -83,7 +112,7 @@ impl Db {
         let side = |rev: &str| find(root, rev, folder, id)?.ok_or_else(|| error("One side does not have this design. Resolve its files in Git."));
         let ((our_folder, ours), (their_folder, theirs)) = (side(&commits.ours)?, side(&commits.theirs)?);
         let base = commits.base.as_deref().map(|rev| find(root, rev, folder, id)).transpose()?.flatten();
-        let base = base.map_or_else(|| Document::empty(id, "", 0.), |(_, s)| s.document);
+        let base = base.map_or_else(|| Snapshot { document: Document::empty(id, "", 0.), assets: Images::new(), format: 1 }, |(_, s)| s);
         let (main, settled) = outcome(&base, [&ours, &theirs], Side::Main)?;
         let (branch, _) = outcome(&base, [&ours, &theirs], Side::Branch)?;
         Ok(Conflict { names: [name(root, &commits.ours)?, name(root, &commits.theirs)?], outcomes: [main, branch], settled, commits, folders: [our_folder, their_folder] })
@@ -92,11 +121,13 @@ impl Db {
     /// Writes one outcome to the design's files. Committing the merge stays with Git.
     pub fn resolve_conflict(&self, id: &str, conflict: &Conflict, keep: usize) -> Result<()> {
         let root = self.design_files(id)?.ok_or_else(|| error("This design is not in a project."))?.root;
-        let Some(outcome) = conflict.outcomes.get(keep) else { return Err(error("Choose a side.")) };
+        if keep >= conflict.outcomes.len() {
+            return Err(error("Choose a side."));
+        }
         if commits(&root)?.as_ref() != Some(&conflict.commits) {
             return Err(error("The merge changed meanwhile. Open the conflict again."));
         }
-        self.settle_files(id, outcome, &conflict.folders)
+        self.settle_files(id, &conflict.outcomes, keep, &conflict.folders)
     }
 }
 

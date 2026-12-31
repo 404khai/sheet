@@ -56,6 +56,7 @@ What it can't do:
 
 - **It only runs where you set it up.** GitHub's merge button merges as text. If a pull request conflicts there, merge its base branch in your clone and push.
 - **It sees one file at a time, and only files that both branches changed.** It doesn't notice when one branch deletes a component, image or shared style that the other starts to use, or when both move a layer to different frames. A layer that one branch deletes and the other moves to another frame comes back. Look over the design in Sheet after a merge. History shows an error if files no longer fit together.
+- **It can't put back an image file.** Images with the same contents [share a file](./projects.md#file-versions). If one branch stops using the image and the other adds it again under a new ID, Git deletes the file. The driver marks `document.json` as conflicted, and **Resolve…** writes the file again. Without the driver, the merge can finish with the file missing. Sheet then finds the image in the Git history, and the next edit to the design writes the file again. In a shallow clone, run `git fetch --unshallow` first.
 - **It doesn't judge related properties.** If your branch sets `margin-left` and the other sets `margin`, both stay. The incoming one comes last, so it wins.
 - **It leaves files it doesn't recognize to Git.** A file from a newer Sheet, or one formatted by hand, merges as text.
 
@@ -89,7 +90,7 @@ The [GitHub Actions workflow](../.github/workflows/design-review.yml) builds the
 
 ## Move older checkpoints
 
-Earlier releases wrote chosen versions to `design/<id>/`. The files have the same format. Move each folder, then open the project in Sheet:
+Earlier releases wrote chosen versions to `design/<id>/`. The files are in version 1, which Sheet still reads. Move each folder, then open the project in Sheet:
 
 ```sh
 mkdir -p designs
