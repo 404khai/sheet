@@ -215,9 +215,12 @@ pub(crate) fn view(t: &Theme, (w, h): (f32, f32)) -> El {
         .child(label(tr!("Full release notes"), ty::SM, t.muted_fg).group_color(t.ink))
         .child(icon("arrow-up-right", 13., t.muted_fg).group_color(t.ink))
         .on_press(|app: &mut App, tx: &mut Tx| {
-            if tx.open_url(RELEASE).is_err() {
-                dismiss(app);
-                app.show_error(tr!("Open {{0}} in your browser to read the release notes.", RELEASE));
+            if tx.open_url_then(RELEASE, |app: &mut App, result, _| {
+                if result.is_err() {
+                    release_notes_failed(app);
+                }
+            }).is_err() {
+                release_notes_failed(app);
             }
         });
     let footer = row().w_full().h(67.).pl(20.).pr(24.).items_center().justify_between().child(link).child(
@@ -240,6 +243,11 @@ pub(crate) fn view(t: &Theme, (w, h): (f32, f32)) -> El {
         .role("dialog")
         .label(tr!("What’s new in Sheet {{0}}", VERSION))
         .modal(true, dismiss)
+}
+
+fn release_notes_failed(app: &mut App) {
+    dismiss(app);
+    app.show_error(tr!("Open {{0}} in your browser to read the release notes.", RELEASE));
 }
 
 #[cfg(test)]
