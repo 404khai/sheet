@@ -133,7 +133,7 @@ pub struct Tool {
 
 #[derive(Debug)]
 pub enum Event {
-    Ready { images: bool },
+    Ready { images: bool, resources: bool },
     Models(Models),
     Configured(Models),
     ConfigError(String),
@@ -167,6 +167,7 @@ impl Session {
         name: &str,
         endpoint: Endpoint,
         chat: &str,
+        wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     ) -> std::io::Result<Self> {
         let (input, incoming) = mpsc::channel();
         let (output, events) = mpsc::channel();
@@ -180,9 +181,10 @@ impl Session {
                     sender,
                     incoming,
                     output,
+                    wake,
                 };
                 if let Err(message) = client.run(provider, project, name, endpoint, identity) {
-                    let _ = client.output.send(Event::Failed(message));
+                    let _ = client.emit(Event::Failed(message));
                 }
             })?;
         Ok(Self { input, events })

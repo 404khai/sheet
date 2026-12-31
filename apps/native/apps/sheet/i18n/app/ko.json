@@ -1,4 +1,7 @@
 {
+  "Choose a document under 5 MB.": "5MB 미만의 문서를 선택하세요.",
+  "Preparing attachments…": "첨부 파일 준비 중…",
+  "This agent doesn’t accept document attachments.": "이 에이전트는 문서 첨부를 지원하지 않습니다.",
   "Edited": "편집됨",
   "Removed": "삭제됨",
   "Approval needed": "승인 필요",

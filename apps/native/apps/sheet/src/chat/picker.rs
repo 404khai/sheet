@@ -433,10 +433,11 @@ fn model_list(t: &Theme, c: &Chat, height: f32) -> El {
     for (n, (value, name)) in models(c).enumerate() {
         let chosen = value == &c.models.current;
         let value = value.clone();
-        let (family, version) = name
+        let display = name.strip_prefix(provider.agent.label()).and_then(|s| s.strip_prefix('/')).unwrap_or(name);
+        let (family, version) = display
             .rsplit_once(' ')
             .filter(|(_, part)| part.starts_with(|c: char| c.is_ascii_digit()))
-            .unwrap_or((name, ""));
+            .unwrap_or((display, ""));
         list = list.child(
             option(t, n, c.picker.at == n && c.models.choices.len() > 7)
                 .label(name.clone())
@@ -461,46 +462,53 @@ fn model_list(t: &Theme, c: &Chat, height: f32) -> El {
     }
     body = body.child(list);
     if let Some(effort) = &c.models.effort {
-        let mut track = row().w_full().padding(3.).gap(2.).radius(9.).fill(t.field).animated_changes();
-        for (i, (value, label_text)) in effort.choices.iter().enumerate() {
-            let chosen = value == &effort.current;
-            let value = value.clone();
-            let chip = el()
-                .key(format!("chat/effort/{i}"))
-                .grow(1.)
-                .min_w(0.)
-                .h(26.)
-                .px(5.)
-                .center()
-                .focusable(true)
-                .label(label_text.clone())
-                .checked(chosen)
-                .radius(7.)
-                .hover(t.hover)
-                .disabled(c.switching)
-                .felt()
-                .press_scale(mo::PRESS);
-            let pill = el()
-                .key("chat/effort-active")
-                .matched("chat/effort-active")
-                .matched_in_place()
-                .matched_motion(mo::ENTER)
-                .absolute(0., 0.)
-                .w_full()
-                .h_full()
-                .inert()
-                .radius(7.)
-                .fill(t.float)
-                .border(0.5, t.edge);
-            track = track.child(
-                chip.children(chosen.then_some(pill))
-                    .child(
-                        label(label_text.clone(), ty::SM, if chosen { t.ink } else { t.muted_fg })
-                            .truncate()
-                            .help_when_truncated(label_text.clone()),
-                    )
-                    .on_press(move |s: &mut App, tx: &mut Tx| activate(s, value.clone(), true, tx)),
-            );
+        let mut track = col().w_full().padding(3.).gap(2.).radius(9.).fill(t.field).animated_changes();
+        // Keep six-level selectors legible in a narrow navigator.
+        let columns = if effort.choices.len() > 4 { 3 } else { 4 };
+        for (line, choices) in effort.choices.chunks(columns).enumerate() {
+            let mut buttons = row().w_full().gap(2.);
+            for (column, (value, label_text)) in choices.iter().enumerate() {
+                let i = line * columns + column;
+                let chosen = value == &effort.current;
+                let value = value.clone();
+                let chip = el()
+                    .key(format!("chat/effort/{i}"))
+                    .grow(1.)
+                    .min_w(0.)
+                    .h(26.)
+                    .px(5.)
+                    .center()
+                    .focusable(true)
+                    .label(label_text.clone())
+                    .checked(chosen)
+                    .radius(7.)
+                    .hover(t.hover)
+                    .disabled(c.switching)
+                    .felt()
+                    .press_scale(mo::PRESS);
+                let pill = el()
+                    .key("chat/effort-active")
+                    .matched("chat/effort-active")
+                    .matched_in_place()
+                    .matched_motion(mo::ENTER)
+                    .absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .inert()
+                    .radius(7.)
+                    .fill(t.float)
+                    .border(0.5, t.edge);
+                buttons = buttons.child(
+                    chip.children(chosen.then_some(pill))
+                        .child(
+                            label(label_text.clone(), ty::SM, if chosen { t.ink } else { t.muted_fg })
+                                .truncate()
+                                .help_when_truncated(label_text.clone()),
+                        )
+                        .on_press(move |s: &mut App, tx: &mut Tx| activate(s, value.clone(), true, tx)),
+                );
+            }
+            track = track.child(buttons);
         }
         body = body
             .child(el().w_full().h(1.).fill(t.line).my(3.))
@@ -583,10 +591,15 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             true
         }
-        Key::Enter if p.model && tx.focused() == Some("chat/search") => {
+        Key::Enter
+            if p.model
+                && !tx.focused().is_some_and(|k| k.starts_with("chat/effort/") || k.starts_with("chat/option/")) =>
+        {
             let value = models(&ed.chat).nth(p.at).map(|(id, _)| id.clone());
             if let Some(value) = value {
                 activate(s, value, false, tx);
+                close(s);
+                tx.focus("chat/draft", false);
             }
             true
         }

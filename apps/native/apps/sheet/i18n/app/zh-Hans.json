@@ -1,4 +1,7 @@
 {
+  "Choose a document under 5 MB.": "请选择小于 5 MB 的文档。",
+  "Preparing attachments…": "正在准备附件…",
+  "This agent doesn’t accept document attachments.": "此智能体不接受文档附件。",
   "Edited": "已编辑",
   "Removed": "已移除",
   "Approval needed": "需要批准",

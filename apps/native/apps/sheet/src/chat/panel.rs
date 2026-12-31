@@ -233,18 +233,31 @@ fn strip(t: &Theme, items: &[Attachment], editing: bool) -> El {
             el().size(52., 52.).radius(11.).clip_rounded(11.).center().fill(t.secondary).help(a.name.clone());
         tile = match &a.preview {
             Some(px) => tile.pixels_fit(px, SurfaceFit::Fill),
-            None => tile.child(
-                col()
-                    .w_full()
-                    .items_center()
-                    .child(icon("file", 18., t.selection))
-                    .child(label(a.name.clone(), ty::XS, t.ink).max_w(38.).truncate()),
-            ),
+            None => {
+                let (glyph, tint) = match a.name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+                    "pdf" => ("file", t.destructive),
+                    "pptx" => ("file", t.component),
+                    "csv" | "xlsx" => ("grid", t.success),
+                    "json" | "css" | "html" => ("code-xml", t.success),
+                    _ => ("file", t.selection),
+                };
+                tile.fill(t.float).border(1., t.edge).child(
+                    col()
+                        .w_full()
+                        .px(5.)
+                        .gap(7.)
+                        .child(icon(glyph, 16., tint))
+                        .child(label(a.name.clone(), ty::XS, t.ink).w_full().truncate()),
+                )
+            }
         };
         if editing {
             tile = tile
                 .key(format!("chat/remove/{i}"))
                 .focusable(true)
+                .felt()
+                .press_scale(0.94)
+                .hover_brightness(1.08)
                 .label(tr!("Remove {{0}}", a.name))
                 .child(
                     el().size(16., 16.)
@@ -320,7 +333,19 @@ fn composer(t: &Theme, ed: &Editor, width: f32) -> El {
         form = form.child(strip(t, &c.attachments, true));
     }
     if c.loading.is_some() {
-        form = form.child(loading(t, tr!("Loading…")));
+        form = form.child(
+            row()
+                .gap(8.)
+                .items_center()
+                .child(
+                    el().size(52., 52.)
+                        .center()
+                        .radius(11.)
+                        .border(1., t.selection.alpha(0.5))
+                        .child(icon("loader-ring", 20., t.selection).looping(rune::LoopSpec::rotation(0.85))),
+                )
+                .child(label(tr!("Preparing attachments…"), ty::SM, t.muted_fg)),
+        );
     }
     let mut controls = row()
         .key("chat/controls")
@@ -491,25 +516,27 @@ fn turn(t: &Theme, ed: &Editor, msg: &Turn, i: usize, width: f32) -> El {
         }
     }
     if !msg.reply.is_empty() {
-        let style = rune_kit_core::MarkdownStyle::neutral(t.dark)
-            .text(t.ink)
-            .muted(t.muted_fg)
-            .body_font(BODY)
-            .heading_font(1, ty::TITLE)
-            .heading_font(2, ty::MEDIUM)
-            .heading_font(3, ty::MEDIUM)
-            .list(17., 4.)
-            .paragraph_margin(0., 7.)
-            .code_block_font(ty::MONO_SM)
-            .inline_code_bg(t.field);
         let streaming = msg.stop.is_none();
-        let reply = rune_kit_core::Markdown::new(msg.reply.clone()).selectable(true).streaming(streaming);
-        let reply = if streaming && !ed.agent_motion.reduced.get() {
-            reply.reveal(0.13)
-        } else {
-            reply.streaming_motion(false)
-        };
-        body = body.child(arrive(reply.render(&style).key("chat/reply").w_full().min_w(0.)));
+        let reduced = ed.agent_motion.reduced.get();
+        let reply =
+            rune::memo(format!("chat/markdown/{}", msg.id), (msg.reply.len(), streaming, reduced, t.dark), || {
+                let style = rune_kit_core::MarkdownStyle::neutral(t.dark)
+                    .text(t.ink)
+                    .muted(t.muted_fg)
+                    .body_font(BODY)
+                    .heading_font(1, ty::TITLE)
+                    .heading_font(2, ty::MEDIUM)
+                    .heading_font(3, ty::MEDIUM)
+                    .list(17., 4.)
+                    .paragraph_margin(0., 7.)
+                    .code_block_font(ty::MONO_SM)
+                    .inline_code_bg(t.field);
+
+                let reply = rune_kit_core::Markdown::new(msg.reply.clone()).selectable(true).streaming(streaming);
+                let reply = if streaming && !reduced { reply.reveal(0.13) } else { reply.streaming_motion(false) };
+                reply.render(&style).w_full().min_w(0.)
+            });
+        body = body.child(arrive(reply));
     }
     body = body.children(super::review::card(t, ed, i, width));
     match msg.stop.as_deref() {

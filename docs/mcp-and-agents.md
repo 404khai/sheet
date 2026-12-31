@@ -10,8 +10,10 @@ Choose **Settings → Agents → Workspace → Canvas + Chat** in the desktop ap
 
 1. Install and sign in to the agent you want to use. Check that the [ACP](https://agentclientprotocol.com/protocol/v1/session-setup) command below is available to Sheet. Some providers distribute a separate adapter. For those, **Copy ACP install command** copies a terminal command for you to review and run.
 2. In **Settings → Agents**, choose a transport and click **Set up** or **Repair** beside the agent. **Chat ready** means Sheet found its command and matching MCP entry. The provider checks sign-in when you open the session.
-3. Open a design and choose an agent in **Chat**. Select layers to include their IDs. Use **+**, drop files, or paste a picture. The composer accepts up to four files, including UTF-8 text up to 256 KiB and images if supported. Pick a model from the list the agent returns. Press **Enter** to send or **Shift+Enter** for a new line.
-4. Switch to Layers or Assets while the agent works. A dot on Chat signals activity or an unread response. Open the steps to see tool activity, respond to permission requests, or press Stop to cancel the current prompt.
+3. Choose an agent in **Chat**. Start typing while the provider connects. The model menu shows the provider’s available models and, when supported, the reasoning levels for the selected model. Larger catalogs have a search field.
+4. Select frames or layers on the canvas, or type **@** and part of a layer’s name. Use the arrow keys and **Enter** to add it. References accumulate across clicks and containers, including in the Layers tab. Drilling into a frame replaces the frame reference with its child. Use **×** to remove a reference and deselect that layer.
+5. Attach up to four files with **+**, drop files, or paste a picture. Sheet accepts UTF-8 text up to 256 KiB, images when the provider supports them, and PDF, DOCX, PPTX and XLSX files up to 5 MiB when it accepts embedded resources. Individual models may support fewer formats. Press **Enter** to send or **Shift+Enter** for a new line.
+6. Switch to Layers or Assets while the agent works. A dot on Chat signals activity or an unread response. Open the steps to see tool activity, respond to permission requests, or press Stop to cancel the current prompt.
 
 | Agent | Local command |
 | --- | --- |
@@ -23,13 +25,15 @@ Choose **Settings → Agents → Workspace → Canvas + Chat** in the desktop ap
 | Antigravity | `agy acp` |
 | Pi | `pi-acp` |
 
-Each open design has its own conversation. **New chat** opens the chooser. **Back to chat** returns to the current session until you select a replacement. Closing a design or quitting ends its chat in Sheet. The agent may keep its own history.
+The chips above your message define the edit scope at send time. With chips present, Sheet rejects an entire transaction if it changes a different layer, a shared stylesheet or a component definition. Descendants of selected frames are included. Without chips, the whole open design is in scope. These checks cover writes through the chat’s Sheet MCP connection. They do not restrict separate external clients, direct file access or the agent’s other tools. If your adapter lacks HTTP support, configure Stdio in Settings.
+
+Each open design has its own conversation. **New chat** opens the chooser. **Back to chat** returns to the current session until you select a replacement. Closing a design or quitting ends its chat in Sheet. After a disconnect, **Reconnect** starts a fresh session. Earlier messages remain visible to you. Use **Follow up** to explicitly include that request and response. The agent may keep its own history.
 
 Sheet starts the selected process in the design's project folder, or in a temporary directory for library designs. Project agents can access files according to their own permissions. Only start an agent you trust. It receives prompts, attachments, the design ID and name, page and selection IDs, and access to your configured Sheet tools. The provider may send these to a remote model. An ACP permission card appears only when the agent requests approval.
 
 ### Review a reply
 
-Drag across the preview to compare the same area before and after the turn. Click **Before** or **After** for an unobstructed view, and the split icon to reset. Expand the summary to see changed layers and any text diffs the provider reported. **Follow up** references the earlier request in your next message.
+The preview focuses on one change at a time. A rename shows both versions side by side. Click either preview to enlarge it. For visual changes, drag the divider across the artwork or click **Before** or **After**. Expand the summary for changes grouped by frame and provider-reported file diffs. Selecting another layer in the latest review refocuses the preview.
 
 The comparison covers saved canvas changes during the turn, including simultaneous edits. **Undo** reverts the displayed range in one transaction only while it is current and the log ties every revision to this chat’s MCP session. If a newer edit arrives, the agent used its external MCP configuration, or the writers differ, use the editor's ordinary Undo history to review individual steps. Chat Undo never rewrites source files.
 

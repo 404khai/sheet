@@ -38,7 +38,36 @@ fn prepare(name: String, data: &[u8], images: bool) -> Result<Attachment, String
     }
 }
 
-fn load(source: Source, images: bool) -> Result<Vec<Attachment>, String> {
+fn document(name: &str, data: &[u8], resources: bool) -> Result<Option<Attachment>, String> {
+    let extension = name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    let mime = match extension.as_str() {
+        "pdf" if data.starts_with(b"%PDF-") => "application/pdf",
+        "pptx" if data.starts_with(b"PK") => {
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        }
+        "docx" if data.starts_with(b"PK") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" if data.starts_with(b"PK") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        _ => return Ok(None),
+    };
+    if !resources {
+        return Err(tr!("This agent doesn’t accept document attachments.").to_owned());
+    }
+    if data.len() > 5 * 1024 * 1024 {
+        return Err(tr!("Choose a document under 5 MB.").to_owned());
+    }
+    let mut uri = String::from("sheet-attachment://local/");
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_') {
+            uri.push(char::from(b));
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let block = json!({"type":"resource","resource":{"mimeType":mime,"uri":uri,"blob":STANDARD.encode(data)}});
+    Ok(Some(Attachment { name: name.to_owned(), preview: None, block }))
+}
+
+fn load(source: Source, images: bool, resources: bool) -> Result<Vec<Attachment>, String> {
     match source {
         Source::Image(image) => Ok(vec![prepare("Clipboard.png".into(), image.png(), images)?]),
         Source::Files(files) => files
@@ -48,6 +77,9 @@ fn load(source: Source, images: bool) -> Result<Vec<Attachment>, String> {
                 file.reader()
                     .and_then(|r| r.take(20 * 1024 * 1024 + 1).read_to_end(&mut data))
                     .map_err(|e| e.to_string())?;
+                if let Some(file) = document(file.name(), &data, resources)? {
+                    return Ok(file);
+                }
                 prepare(file.name().to_owned(), &data, images)
             })
             .collect(),
@@ -71,8 +103,9 @@ impl Chat {
         self.loading = Some(receive);
         self.error = None;
         let images = self.images;
+        let resources = self.resources;
         let _ = sheet_render::workers::spawn_background(move || {
-            let _ = send.send(load(source, images));
+            let _ = send.send(load(source, images, resources));
         });
     }
 
@@ -125,6 +158,14 @@ pub(super) fn drop_files(s: &mut App, files: Vec<FileHandle>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn documents_need_embedded_context_and_keep_paths_local() {
+        assert!(document("brief.pdf", b"%PDF-1.6", false).is_err());
+        let file = document("Design brief.pdf", b"%PDF-1.6", true).expect("pdf").expect("supported");
+        assert_eq!(file.block["resource"]["uri"], "sheet-attachment://local/Design%20brief.pdf");
+        assert_eq!(file.block["resource"]["mimeType"], "application/pdf");
+    }
 
     #[test]
     fn only_explicit_bounded_text_or_supported_images_go_on_the_wire() {

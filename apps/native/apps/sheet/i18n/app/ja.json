@@ -1,4 +1,7 @@
 {
+  "Choose a document under 5 MB.": "5 MB未満の書類を選択してください。",
+  "Preparing attachments…": "添付ファイルを準備中…",
+  "This agent doesn’t accept document attachments.": "このエージェントは書類の添付に対応していません。",
   "Edited": "編集済み",
   "Removed": "削除済み",
   "Approval needed": "承認が必要です",

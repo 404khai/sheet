@@ -12,6 +12,7 @@ pub(super) struct Client {
     pub sender: Sender<Input>,
     pub incoming: Receiver<Input>,
     pub output: Sender<Event>,
+    pub wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 struct Agent(Child);
@@ -88,6 +89,14 @@ enum Pending {
 }
 
 impl Client {
+    pub fn emit(&self, event: Event) -> Result<(), String> {
+        self.output.send(event).map_err(|_| "Closed".to_owned())?;
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+        Ok(())
+    }
+
     pub fn run(
         &self,
         provider: Provider,
@@ -133,10 +142,11 @@ impl Client {
         let request = |id: u64, method: &str, params: Value| {
             send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
         };
-        let emit = |ev| self.output.send(ev).map_err(|_| "Closed".to_owned());
+        let emit = |ev| self.emit(ev);
         let mut session = String::new();
         let mut models = Models::default();
         let mut images = false;
+        let mut resources = false;
         let mut id = 1;
         let mut pending = Pending::Initialize;
         let mut cancelling = false;
@@ -288,6 +298,7 @@ impl Client {
                             }
                             let caps = &result["agentCapabilities"];
                             images = caps["promptCapabilities"]["image"] == true;
+                            resources = caps["promptCapabilities"]["embeddedContext"] == true;
                             let servers = protocol::server(
                                 &name,
                                 &endpoint,
@@ -310,7 +321,7 @@ impl Client {
                                 .to_owned();
                             models = protocol::models(result).unwrap_or_default();
                             emit(Event::Models(models.clone()))?;
-                            emit(Event::Ready { images })?;
+                            emit(Event::Ready { images, resources })?;
                         }
                         Pending::Model(value) => {
                             models.current = value;

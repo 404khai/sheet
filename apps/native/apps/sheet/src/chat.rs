@@ -61,6 +61,7 @@ pub(crate) struct Chat {
     models: Models,
     ready: bool,
     images: bool,
+    resources: bool,
     switching: bool,
     choosing: bool,
     stopping: bool,
@@ -78,6 +79,7 @@ pub(crate) struct Chat {
 }
 
 struct Turn {
+    id: String,
     review: review::Review,
     question: String,
     selection: String,
@@ -181,6 +183,9 @@ impl Chat {
             }
         }
         let events: Vec<_> = self.session.iter().flat_map(Session::events).take(256).collect();
+        if events.len() == 256 {
+            tx.wake_after(Duration::ZERO);
+        }
         for event in events {
             changed = true;
             self.unread = !shown;
@@ -195,9 +200,10 @@ impl Chat {
                 tx.wake_after(Duration::from_millis(50));
             }
             match event {
-                Event::Ready { images } => {
+                Event::Ready { images, resources } => {
                     self.ready = true;
                     self.images = images;
+                    self.resources = resources;
                 }
                 Event::Models(models) => self.models = models,
                 Event::Configured(models) => {
@@ -241,10 +247,14 @@ impl Chat {
         if shown {
             self.unread = false;
         }
-        if self.busy() || !self.permissions.is_empty() {
+        if self.loading.is_some() {
             tx.wake_after(Duration::from_millis(40));
-        } else if self.session.is_some() {
-            tx.wake_after(Duration::from_secs(2));
+        } else if let Some(start) = self.started
+            && shown
+        {
+            // The ACP reader wakes Rune as soon as a chunk arrives. Only the
+            // elapsed-time label needs a timer between events.
+            tx.wake_after(Duration::from_millis(1000 - u64::from(start.elapsed().subsec_millis())));
         }
         changed
     }
@@ -308,6 +318,7 @@ impl Editor {
             previous.review.release();
         }
         chat.turns.push(Turn {
+            id: sheet_model::new_id("turn"),
             review,
             question,
             selection,
@@ -330,6 +341,7 @@ impl Editor {
 
 fn connect(app: &mut App, provider: Provider, tx: &mut Tx) {
     let Some(endpoint) = app.agent_endpoint() else { return };
+    let wake = app.save_wake.clone();
     let Some(ed) = app.editor_mut() else { return };
     let root = ed.files.as_ref().map(|files| files.root.clone());
     if ed.chat.choosing {
@@ -347,7 +359,7 @@ fn connect(app: &mut App, provider: Provider, tx: &mut Tx) {
     chat.error = None;
     chat.models = Models::default();
     chat.identity = sheet_model::new_id("chat");
-    match Session::start(provider, root, MCP_SERVER_NAME, endpoint, &chat.identity) {
+    match Session::start(provider, root, MCP_SERVER_NAME, endpoint, &chat.identity, wake) {
         Ok(session) => {
             chat.session = Some(session);
             tx.focus("chat/draft", false);

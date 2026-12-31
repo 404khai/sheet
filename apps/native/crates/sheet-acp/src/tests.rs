@@ -69,6 +69,7 @@ echo '{"id":4,"result":{"stopReason":"cancelled"}}'
         "sheet",
         Endpoint::Http("local".into()),
         "chat_test",
+        None,
     )
     .expect("start");
     let next = || {
@@ -77,7 +78,7 @@ echo '{"id":4,"result":{"stopReason":"cancelled"}}'
             .expect("event")
     };
     assert!(matches!(next(), Event::Models(_)));
-    assert!(matches!(next(), Event::Ready { images: true }));
+    assert!(matches!(next(), Event::Ready { images: true, .. }));
     s.model("b".into());
     assert!(matches!(next(), Event::Configured(m) if m.current == "b"));
     s.prompt(vec![json!({"type":"text","text":"draw"})]);
@@ -107,6 +108,7 @@ fn installed_agent_opens_a_real_session() {
         "sheet-dev",
         Endpoint::Http(endpoint),
         "chat_test",
+        None,
     )
     .expect("process");
     loop {
@@ -115,7 +117,7 @@ fn installed_agent_opens_a_real_session() {
             .recv_timeout(std::time::Duration::from_secs(65))
             .expect("event")
         {
-            Event::Ready { images } => {
+            Event::Ready { images, .. } => {
                 eprintln!("Session ready, image support = {images}");
                 break;
             }
