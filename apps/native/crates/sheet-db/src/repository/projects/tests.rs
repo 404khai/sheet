@@ -746,10 +746,10 @@ fn an_image_file_with_other_contents_is_reported_and_nothing_is_written() {
 
 #[test]
 fn line_endings_that_git_changes_do_not_change_an_svg() {
-    for saved in ["<svg>\n</svg>\n", "<svg>\r\n</svg>\r\n", "<svg>\r\n</svg>\n", "<svg>\r\r\n</svg>\n"] {
+    let one = "<svg>\n</svg>\n";
+    for (saved, unix) in [(one, one), ("<svg>\r\n</svg>\r\n", one), ("<svg>\r\n</svg>\n", one), ("<svg>\r\r\n</svg>\n", "<svg>\n\n</svg>\n"), ("<svg>\r</svg>\n", one)] {
         let (_tmp, root, db) = setup();
         let (id, assets, dir) = pictures(&db, &root, &[saved.as_bytes()]);
-        let unix = "<svg>\n</svg>\n";
         let file = image_file(&dir, unix.as_bytes());
         assert_eq!(fs::read_to_string(&file).expect("file"), unix);
         fs::write(&file, unix.replace('\n', "\r\n")).expect("checkout on Windows");

@@ -125,10 +125,11 @@ impl Snapshot {
     /// Files the design does not list belong to the user and stay out. `lost` finds the
     /// contents of a file that is not in `files`.
     pub(super) fn from_files(dir: &Path, mut files: BTreeMap<String, Vec<u8>>, lost: impl Fn(&str) -> Result<Option<Vec<u8>>>) -> Result<Self> {
+        // One budget for the files that are there and the ones found in the history.
+        let mut left = MAX_BYTES.saturating_sub(files.values().map(|bytes| bytes.len() as u64).sum());
         let (document, entries, format) = read_document(dir, &mut files)?;
         let mut assets = BTreeMap::new();
         let mut checked: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
-        let mut left = MAX_BYTES;
         for id in assets::references(&document) {
             let entry = entries.get(&*id).ok_or_else(|| unlisted(&id))?;
             let path = asset_path(&id, entry)?;
@@ -284,12 +285,14 @@ pub(super) fn file_bytes(format: u32, media: &str, bytes: Vec<u8>) -> Vec<u8> {
         return bytes;
     }
     let mut out = Vec::with_capacity(bytes.len());
-    for byte in bytes {
-        // All of them, so that doing it again changes nothing.
-        while byte == b'\n' && out.last() == Some(&b'\r') {
-            out.pop();
+    let mut bytes = bytes.into_iter().peekable();
+    // Line breaks as XML reads them. No `\r` is left, so doing it again changes nothing.
+    while let Some(byte) = bytes.next() {
+        if byte != b'\r' {
+            out.push(byte);
+        } else if bytes.peek() != Some(&b'\n') {
+            out.push(b'\n');
         }
-        out.push(byte);
     }
     out
 }

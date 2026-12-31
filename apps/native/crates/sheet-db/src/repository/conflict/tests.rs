@@ -375,3 +375,34 @@ fn a_pointer_from_git_lfs_is_not_named_as_an_image() {
     assert!(db.resolve_conflict(&id, &db.conflict(&id).expect("conflict"), 0).expect_err("a pointer").to_string().contains("Git LFS"));
     assert_eq!(db.revision(&id).expect("revision"), before);
 }
+
+#[test]
+fn a_pointer_from_git_lfs_that_no_outcome_uses_does_not_stop_resolving() {
+    for (keep, colour) in [(0, "blue"), (1, "red")] {
+        let (_tmp, root, db, id) = fixture();
+        let dir = root.join("designs/checkout");
+        as_version_1(&dir);
+        let asset = sheet_model::assets::references(&db.get(&id).expect("design").document).into_iter().next().expect("image").into_owned();
+        replace_image(&dir, &asset, b"version https://git-lfs.github.com/spec/v1\n");
+        sync(&db);
+        commit(&root, "Version 1");
+        git(&root, &["switch", "-qc", "try"]);
+        style(&db, &id, "color", "red");
+        sync(&db);
+        commit(&root, "Theirs");
+        db.switch_branch(&root, "main").expect("switch");
+        let (summary, doc) = db.current_design(&id).expect("design");
+        let patch = NodePatch::Element { tag: None, attributes: Default::default(), styles: [("background-image".into(), None)].into() };
+        db.apply(&id, summary.revision, &Transaction::new("Drop", vec![Operation::NodePatch { id: doc.roots[0].clone(), patch }]), "test").expect("drop");
+        sync(&db);
+        db.upgrade_project(&root).expect("upgrade");
+        style(&db, &id, "color", "blue");
+        sync(&db);
+        commit(&root, "Ours");
+        fails(&root, &["merge", "-q", "try"]);
+        sync(&db);
+        db.resolve_conflict(&id, &db.conflict(&id).expect("conflict"), keep).expect("resolve");
+        sync(&db);
+        assert_eq!((error_of(&db, &id), styled(&db, &id, "color").as_deref()), (None, Some(colour)));
+    }
+}

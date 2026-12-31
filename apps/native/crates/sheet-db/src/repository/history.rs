@@ -199,11 +199,11 @@ impl Db {
         let Some(Snapshot { mut document, assets, .. }) = at(&files.root, &folder, id, hash)? else {
             return Err(error("This design is not in that commit, so there is nothing to restore."));
         };
+        let _lock = self.project_lock()?;
         // Version 1 takes a pointer for the image, and version 2 would name the file after it.
         if assets.values().any(|(_, bytes)| is_lfs_pointer(bytes)) && written_format(&files.root.join(FOLDER).join(&folder))? > 1 {
             return Err(error("That commit has images in Git LFS, which Sheet can't read from commits. Check it out in Git instead."));
         }
-        let _lock = self.project_lock()?;
         let uncommitted = read(&files.root, &folder, id)?.is_none_or(|h| h.changes != Changes::None);
         let mut staged = Vec::new();
         let writer = self.shared.writer();

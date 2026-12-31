@@ -1030,10 +1030,6 @@ impl Db {
 
     /// Replaces a design's conflicted files with `outcome`. Of `folders`, only the linked one stays.
     pub(super) fn settle_files(&self, id: &str, outcome: &Snapshot, folders: &[(String, BTreeSet<String>)]) -> Result<()> {
-        // Version 1 takes a pointer for the image, and version 2 would name the file after it.
-        if outcome.format > 1 && outcome.assets.values().any(|(_, bytes)| snapshot::is_lfs_pointer(bytes)) {
-            return Err(error("This design has images in Git LFS, which Sheet can't read from commits. Resolve its files in Git."));
-        }
         let _lock = self.project_lock()?;
         let mut link = self.link(id, false)?.ok_or_else(|| error("This design is not in a project."))?;
         if git_busy(&link.root) {
@@ -1057,6 +1053,10 @@ impl Db {
         }
         let used = assets::references(&outcome.document);
         let kept: Vec<_> = outcome.assets.iter().filter(|(id, _)| used.contains(id.as_str())).map(|(id, (mime, bytes))| (id.clone(), mime.clone(), bytes.clone())).collect();
+        // Version 1 takes a pointer for the image, and version 2 would name the file after it.
+        if outcome.format > 1 && kept.iter().any(|(_, _, bytes)| snapshot::is_lfs_pointer(bytes)) {
+            return Err(error("This design has images in Git LFS, which Sheet can't read from commits. Resolve its files in Git."));
+        }
         self.install(&mut link, outcome.document.clone(), &kept, disk.clone(), false)?;
         let kept = link.folder.clone();
         let parent = link.root.join(FOLDER);
