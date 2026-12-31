@@ -3,6 +3,7 @@
 # crates/sheet-model   the web document (nodes, stylesheets, transactions), same JSON as the TS app
 # crates/sheet-css     CSS values, selectors and the cascade: computed style per node
 # crates/sheet-layout  our own CSS layout (block, flex, grid, inline text) on Taffy
+# crates/sheet-acp     local desktop agent sessions over ACP stdio
 # crates/sheet-setup   connect agents: their MCP configs and the design skill
 # crates/sheet-db      the SQLite file the desktop app already keeps
 # crates/sheet-icons   Hugeicons, Lucide and Phosphor: search, svg nodes, restyling
@@ -35,6 +36,7 @@ members = [
   "crates/sheet-shaders",
   "crates/sheet-server",
   "crates/sheet-mcp-launcher",
+  "crates/sheet-acp",
   "crates/sheet-setup",
   "crates/sheet-updates",
   "crates/sheet-web",
@@ -63,6 +65,7 @@ sheet-paper = { path = "crates/sheet-paper" }
 sheet-render = { path = "crates/sheet-render" }
 sheet-shaders = { path = "crates/sheet-shaders" }
 sheet-server = { path = "crates/sheet-server" }
+sheet-acp = { path = "crates/sheet-acp" }
 sheet-setup = { path = "crates/sheet-setup" }
 sheet-updates = { path = "crates/sheet-updates" }
 sheet-web = { path = "crates/sheet-web" }

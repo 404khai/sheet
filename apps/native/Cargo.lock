@@ -3865,6 +3865,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sheet-acp"
+version = "1.8.0"
+dependencies = [
+ "serde_json",
+ "sheet-setup",
+ "tempfile",
+]
+
+[[package]]
 name = "sheet-appkit"
 version = "1.8.0"
 dependencies = [
