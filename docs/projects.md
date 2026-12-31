@@ -48,6 +48,7 @@ Syncing runs while the app or `sheet mcp` is open. `sheet project sync` runs it 
 `format` in `document.json` is the version of a design's files. New designs use version 2. Compared with version 1:
 
 - Images with the same contents share one file, `assets/sha256-<hash>`. In version 1, every image has a file named after its ID.
+- A layer's ID is only its key. In version 1, the layer repeats it as `id`.
 
 Sheet keeps a folder in the version it has, so updating Sheet doesn't change your files. To move a project to version 2:
 

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use sheet_model::{Document, Node, assets};
 
@@ -15,7 +16,7 @@ pub(super) const MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// [`crate::Db::upgrade_project`], because an older Sheet can't open a newer one.
 ///
 /// 1. Each image has a file named after its ID.
-/// 2. Each distinct image has a file named after its contents.
+/// 2. Each distinct image has a file named after its contents. A layer's ID is only its key.
 pub(super) const FORMAT: u32 = 2;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -53,6 +54,48 @@ pub(super) const CONFLICT: &str = "A merge left conflicts in this design’s fil
 
 pub(super) fn parse<T: serde::de::DeserializeOwned>(path: &str, bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(bytes).map_err(|e| if bytes.split(|&b| b == b'\n').any(|line| line.starts_with(b"<<<<<<<")) { error(CONFLICT) } else { error(format!("Invalid {path} ({e}). Resolve the file in Git and retry.")) })
+}
+
+/// The layers of a frame's file, and the version it looks like. Layers of both versions can be
+/// in one file after a merge, so each one tells on its own.
+pub(super) fn parse_frame(path: &str, bytes: &[u8]) -> Result<(BTreeMap<String, Node>, u32)> {
+    let invalid = || error(format!("Invalid or duplicate layer in {path}."));
+    let (nodes, format) = match serde_json::from_slice::<BTreeMap<String, Node>>(bytes) {
+        Ok(nodes) => (nodes, 1),
+        Err(_) => {
+            #[derive(Deserialize)]
+            struct Id {
+                id: Option<serde::de::IgnoredAny>,
+            }
+            let layers: BTreeMap<String, Box<RawValue>> = parse(path, bytes)?;
+            let layer = |(id, raw): (String, Box<RawValue>)| {
+                let failed = |e: serde_json::Error| error(format!("Invalid layer {id} in {path} ({e}). Resolve the file in Git and retry."));
+                let node = if serde_json::from_str::<Id>(raw.get()).map_err(failed)?.id.is_some() {
+                    serde_json::from_str(raw.get())
+                } else {
+                    // Not through a map, which would drop a declaration that is there twice.
+                    let rest = raw.get().strip_prefix('{').ok_or_else(invalid)?;
+                    serde_json::from_str(&format!("{{\"id\":{},{rest}", serde_json::Value::from(id.as_str())))
+                };
+                let node: Node = node.map_err(failed)?;
+                Ok((id, node))
+            };
+            (layers.into_iter().map(layer).collect::<Result<_>>()?, 2)
+        }
+    };
+    if nodes.iter().any(|(id, node)| node.id() != id) { Err(invalid()) } else { Ok((nodes, format)) }
+}
+
+pub(super) fn frame_json(format: u32, nodes: &BTreeMap<&String, &Node>) -> Result<Vec<u8>> {
+    if format == 1 {
+        return json(nodes);
+    }
+    let layer = |(id, node): (&&String, &&Node)| {
+        let mut layer = serde_json::to_value(node).map_err(error)?;
+        layer.as_object_mut().and_then(|fields| fields.shift_remove("id"));
+        Ok(((*id).clone(), layer))
+    };
+    json(&nodes.iter().map(layer).collect::<Result<BTreeMap<_, _>>>()?)
 }
 
 pub(super) fn file_key(id: &str) -> String {
@@ -124,12 +167,12 @@ pub(super) fn read_document(dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) -
     let frames: Vec<_> = files.keys().filter(|f| f.starts_with("frames/") && f.ends_with(".json")).cloned().collect();
     for file in frames {
         let Some(bytes) = files.remove(&file) else { continue };
-        let nodes: BTreeMap<String, Node> = parse(&file, &bytes)?;
+        let (nodes, _) = parse_frame(&file, &bytes)?;
         if !nodes.keys().any(|id| file == format!("frames/{}.json", file_key(id))) {
             return Err(error(format!("Missing root in {file}.")));
         }
         for (id, node) in nodes {
-            if node.id() != id || doc.nodes.insert(id, node).is_some() {
+            if doc.nodes.insert(id, node).is_some() {
                 return Err(error(format!("Invalid or duplicate layer in {file}.")));
             }
         }
@@ -179,7 +222,7 @@ pub(super) fn write_document(doc: &Document, format: u32, assets: BTreeMap<Strin
                     stack.extend(index.children(id));
                 }
             }
-            emit(&format!("frames/{}.json", file_key(frame)), &json(&nodes)?)?;
+            emit(&format!("frames/{}.json", file_key(frame)), &frame_json(format, &nodes)?)?;
         }
     }
     if written.len() != doc.nodes.len() {

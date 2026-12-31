@@ -13,7 +13,7 @@ use serde_json::Value;
 use sheet_model::merge::{Scope, merge, merge_records};
 use sheet_model::{Component, Document, ElementNode, Instance, Node};
 
-use super::snapshot::{self, FORMAT, Header, file_key, image_digest, json, parse};
+use super::snapshot::{self, FORMAT, Header, file_key, frame_json, image_digest, json, parse, parse_frame};
 use super::{Result, command, error};
 
 /// Merges `theirs` into the file at `ours`, as Git's `%O %A %B`. `path` is where the file is in
@@ -87,11 +87,14 @@ fn linked_twice([base, ours, theirs]: [BTreeMap<String, Instance>; 3]) -> bool {
 
 /// The three versions of a file. The base is empty when both sides added it.
 fn read<T: Default + Serialize + DeserializeOwned>(name: &str, versions: [&[u8]; 3]) -> Result<[T; 3]> {
-    let [base, ours, theirs] = versions;
+    read_as(versions, |bytes| parse(name, bytes), json)
+}
+
+fn read_as<T: Default>([base, ours, theirs]: [&[u8]; 3], parse: impl Fn(&[u8]) -> Result<T>, write: impl Fn(&T) -> Result<Vec<u8>>) -> Result<[T; 3]> {
     let one = |bytes: &[u8]| {
-        let value: T = parse(name, bytes)?;
+        let value = parse(bytes)?;
         // Writing it again would drop what a newer Sheet or a person put there.
-        if json(&value)? == bytes { Ok(value) } else { Err(error("It is not as this Sheet writes it.")) }
+        if write(&value)? == bytes { Ok(value) } else { Err(error("It is not as this Sheet writes it.")) }
     };
     Ok([if base.is_empty() { T::default() } else { one(base)? }, one(ours)?, one(theirs)?])
 }
@@ -123,11 +126,14 @@ fn merge_documents(mut docs: [Document; 3]) -> Result<Option<Document>> {
 }
 
 fn merge_frame(name: &str, versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
-    let files: [BTreeMap<String, Node>; 3] = read(name, versions)?;
+    let files: [(BTreeMap<String, Node>, u32); 3] = read_as(versions, |bytes| parse_frame(name, bytes), |(nodes, format)| frame_json(*format, &nodes.iter().collect()))?;
+    // A branch that upgraded the files stays upgraded.
+    let format = files[1].1.max(files[2].1);
+    let files = files.map(|(nodes, _)| nodes);
     let root = |id: &str| name.strip_suffix(".json") == Some(&file_key(id));
     // A frame on an added page names that page, which has a file of its own.
     let pages: BTreeSet<String> = files.iter().flatten().filter(|(id, _)| root(id)).filter_map(|(_, node)| node.parent_id()).map(str::to_owned).collect();
-    if files.iter().flatten().any(|(id, node)| node.id() != id || pages.contains(id)) || files[1..].iter().any(|file| !file.keys().any(|id| root(id))) {
+    if files.iter().flatten().any(|(id, _)| pages.contains(id)) || files[1..].iter().any(|file| !file.keys().any(|id| root(id))) {
         return Err(error("It has a layer in the wrong place."));
     }
     let docs = files.map(|nodes| {
@@ -137,7 +143,7 @@ fn merge_frame(name: &str, versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
         }
         doc
     });
-    merge_documents(docs)?.map(|doc| json(&doc.nodes.iter().filter(|(id, _)| !pages.contains(*id)).collect::<BTreeMap<_, _>>())).transpose()
+    merge_documents(docs)?.map(|doc| frame_json(format, &doc.nodes.iter().filter(|(id, _)| !pages.contains(*id)).collect())).transpose()
 }
 
 fn merge_header(versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {

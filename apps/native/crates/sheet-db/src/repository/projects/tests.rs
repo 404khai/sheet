@@ -549,6 +549,27 @@ fn replacing_one_of_two_equal_images_leaves_the_other() {
 }
 
 #[test]
+fn a_layer_says_its_id_once() {
+    let (_tmp, root, db) = setup();
+    let id = design(&db, &root, "Home");
+    let dir = root.join("designs/home");
+    let layers: serde_json::Value = serde_json::from_slice(&fs::read(frame_file(&dir)).expect("frame")).expect("json");
+    assert!(layers.as_object().expect("layers").values().all(|layer| layer.get("id").is_none() && layer["kind"].is_string()));
+    let clone = Db::in_memory().expect("db");
+    clone.open_project(&root).expect("open");
+    assert!(same(&clone.get(&id).expect("design").document, &db.get(&id).expect("design").document));
+
+    // A merge with a branch in version 1 can bring layers that say it.
+    let key = layers.as_object().expect("layers").keys().next().expect("layer").clone();
+    edit(&frame_file(&dir), &format!("\"{key}\": {{"), &format!("\"{key}\": {{\n    \"id\": \"{key}\","));
+    sync(&db);
+    assert_eq!(files(&db, &id).error, None);
+    edit(&frame_file(&dir), &format!("\"id\": \"{key}\""), "\"id\": \"another\"");
+    sync(&db);
+    assert!(files(&db, &id).error.expect("error").contains("Invalid or duplicate layer"));
+}
+
+#[test]
 fn a_folder_keeps_its_version_until_it_is_upgraded() {
     let (_tmp, root, db) = setup();
     let (id, assets, dir) = pictures(&db, &root, &[b"icon", b"icon"]);

@@ -138,6 +138,16 @@ impl Repo {
             fs::remove_file(dir.join("assets").join(name)).expect("image");
         }
         fs::write(dir.join("document.json"), old).expect("header");
+        for file in fs::read_dir(dir.join("frames")).expect("frames") {
+            let path = file.expect("frame").path();
+            let (mut id, mut text) = (String::new(), String::new());
+            for line in fs::read_to_string(&path).expect("frame").lines() {
+                if let Some(key) = line.strip_prefix("  \"").and_then(|line| line.strip_suffix("\": {")) { id = key.into(); }
+                text += &format!("{line}\n");
+                if line.starts_with("    \"kind\"") { text += &format!("    \"id\": \"{id}\",\n"); }
+            }
+            fs::write(path, text).expect("frame");
+        }
     }
 
     fn upgrade(&self) {
@@ -371,7 +381,7 @@ fn an_upgrade_merges_with_edits_in_the_earlier_version() {
                 repo.resolve(usize::from(upgraded_here));
             }
             assert!(holds(&repo), "{what}: {}", repo.file(FRAME));
-            assert!(repo.file("designs/checkout/document.json").contains("\"format\": 2"), "{what}");
+            assert!(repo.file("designs/checkout/document.json").contains("\"format\": 2") && !repo.file(FRAME).contains("\"id\""), "{what}");
             assert!(repo.images().iter().all(|name| name.starts_with("sha256-")), "{what}: {:?}", repo.images());
             let clone = Db::in_memory().expect("db");
             clone.open_project(&repo.root).expect("open");
