@@ -510,13 +510,15 @@ fn model_list(t: &Theme, c: &Chat, height: f32) -> El {
 fn frame_list(t: &Theme, ed: &Editor, height: f32) -> El {
     let p = &ed.chat.picker;
     let hits = frames(ed);
+    let count = hits.len().min(p.limit);
+    let active = if count == 0 { 0 } else { p.at.min(count - 1) };
     let mut list =
         col().key("chat/options").w_full().max_h((height - 270.).clamp(93., 238.)).scroll(ScrollSpec::default());
     for (i, (id, title)) in hits.iter().take(p.limit).enumerate() {
         let chosen = ed.chat.targets.iter().any(|key| key == id);
         let target = (*id).to_owned();
         list = list.child(
-            option(t, i, i == p.at)
+            option(t, i, i == active)
                 .h(38.)
                 .label(title.clone())
                 .checked(chosen)
@@ -557,6 +559,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let hits = if p.model { Vec::new() } else { frames(ed) };
     let count = if p.model { models(&ed.chat).count() } else { hits.len().min(p.limit) };
+    let active = if count == 0 { 0 } else { p.at.min(count - 1) };
     match ev.key {
         Key::Escape => {
             close(s);
@@ -564,13 +567,15 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Up | Key::Down if count > 0 => {
-            let at = if ev.key == Key::Up { (p.at + count - 1) % count } else { (p.at + 1) % count };
+            let at = if ev.key == Key::Up { (active + count - 1) % count } else { (active + 1) % count };
             ed.chat.picker.at = at;
             tx.scroll_into_view_in("chat/options", format!("chat/option/{at}"));
             true
         }
         Key::Enter | Key::Tab if p.mention.is_some() => {
-            if let Some(id) = hits.get(p.at).map(|(id, _)| (*id).to_owned()) {
+            if count > 0
+                && let Some(id) = hits.get(active).map(|(id, _)| (*id).to_owned())
+            {
                 pick_frame(s, &id, tx);
             }
             true
@@ -579,7 +584,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if p.model
                 && !tx.focused().is_some_and(|k| k.starts_with("chat/effort/") || k.starts_with("chat/option/")) =>
         {
-            let value = models(&ed.chat).nth(p.at).map(|(id, _)| id.clone());
+            let value = (count > 0).then(|| models(&ed.chat).nth(active).map(|(id, _)| id.clone())).flatten();
             if let Some(value) = value {
                 activate(s, value, false, tx);
                 close(s);

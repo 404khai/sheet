@@ -227,6 +227,22 @@ fn backfill_upload_guards(conn: &Connection, design: Option<&str>) -> Result<(),
     Ok(())
 }
 
+fn migrate_chat_turn(conn: &Connection) -> Result<(), DbError> {
+    let has_turn = || conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_turn') WHERE name = 'turn')", [], |r| r.get::<_, bool>(0))
+        .map_err(sql("check chat_turn schema"));
+    if has_turn()? {
+        return Ok(());
+    }
+    let write = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql("begin chat_turn migration"))?;
+    if !has_turn()? {
+        conn.execute_batch("ALTER TABLE chat_turn ADD COLUMN turn TEXT NOT NULL DEFAULT '';")
+            .map_err(sql("add chat_turn token"))?;
+    }
+    write.commit().map_err(sql("commit chat_turn migration"))
+}
+
 /// Adds `asset.design_id` once. Existing uploads move to the first design that references
 /// them; unreferenced ones keep a null design and stay visible everywhere.
 fn migrate_asset_scope(conn: &Connection) -> Result<(), DbError> {
@@ -378,7 +394,8 @@ CREATE TABLE IF NOT EXISTS guest_edit (
 CREATE TABLE IF NOT EXISTS guest_source (src TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS `editor_focus` (`user_id` text PRIMARY KEY NOT NULL, `design_id` text NOT NULL, `draft_id` text, `page_id` text, `selection` text NOT NULL, `updated_at` integer NOT NULL);
 CREATE TABLE IF NOT EXISTS chat_turn (
-    chat TEXT PRIMARY KEY, design_id TEXT NOT NULL, page TEXT, selection TEXT NOT NULL, started INTEGER NOT NULL
+    chat TEXT PRIMARY KEY, design_id TEXT NOT NULL, page TEXT, selection TEXT NOT NULL, started INTEGER NOT NULL,
+    turn TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS editor_session (
     user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
@@ -473,6 +490,7 @@ impl Db {
         conn.execute_batch(repository::projects::SCHEMA).map_err(sql("create project schema"))?;
         comments::migrate(&conn)?;
         migrate_asset_scope(&conn)?;
+        migrate_chat_turn(&conn)?;
         migrate_upload_guards(&conn)?;
         let now = now_ms();
         conn.execute(
@@ -1263,13 +1281,23 @@ impl Db {
         }
         // The check runs inside the same immediate transaction as the save.
         let current = self.design_for_transaction(design, tx)?.1;
-        let scope = if let Some((_, tag)) = author.split_once('#').filter(|(_,tag)| tag.starts_with("chat_")) {
-            let focus = self.chat_focus(tag)?;
+        let (stored_author, scope) = if let Some((head, tag)) = author.split_once('#').filter(|(_, tag)| tag.starts_with("chat_")) {
+            let (chat_tag, expected_turn) = match tag.split_once('@') {
+                Some((chat_tag, turn)) => (chat_tag, Some(turn)),
+                None => (tag, None),
+            };
+            let (active_turn, focus) = self.chat_turn(chat_tag)?;
+            if expected_turn.is_some_and(|turn| turn != active_turn) {
+                return Err(DbError::Invalid("This chat request is no longer active. Send a new message in Sheet.".into()));
+            }
             if focus.design_id != design {
                 return Err(DbError::Invalid("This chat is open on a different design. Use the supplied designId.".into()));
             }
-            (!focus.selection.is_empty()).then(|| (current.clone(), focus.selection))
-        } else { None };
+            let stored = if expected_turn.is_some() { format!("{head}#{chat_tag}") } else { author.to_owned() };
+            (stored, (!focus.selection.is_empty()).then(|| (current.clone(), focus.selection)))
+        } else {
+            (author.to_owned(), None)
+        };
         let working = Arc::unwrap_or_clone(current);
         let result = working.apply_indexed_with_progress(tx, progress).map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?;
         let mut doc = result.document;
@@ -1281,7 +1309,7 @@ impl Db {
             .prepare_cached(
                 "INSERT INTO canvas_transaction (design_id, user_id, author_user_id, target_key, transaction_id, base_revision, revision, \"transaction\", created_at) VALUES (?1, ?2, ?3, 'main', ?4, ?5, ?6, ?7, ?8)",
             )
-            .and_then(|mut stmt| stmt.execute(params![design, LOCAL_USER, author, tx.id, expected, revision, tx_json, now_ms()]))
+            .and_then(|mut stmt| stmt.execute(params![design, LOCAL_USER, stored_author, tx.id, expected, revision, tx_json, now_ms()]))
             .map_err(sql("log transaction"))?;
         let mut changed: Vec<String> = result.changed.into_iter().collect();
         changed.sort();

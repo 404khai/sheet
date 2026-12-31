@@ -608,16 +608,7 @@ pub(super) fn card(t: &Theme, ed: &Editor, i: usize, width: f32) -> Option<El> {
         .child(icon(if r.expanded { "chevron-down" } else { "chevron-right" }, 12., t.muted_fg))
         .child(label(summary, ty::SM, t.ink).min_w(0.).shrink().truncate())
         .on_press(move |s: &mut App| update(s, i, |r| r.expanded = !r.expanded));
-    let mut actions = row().w_full().items_center().gap(4.).child(summary).child(
-        icon_button(t, &format!("chat/follow/{i}"), "message-square", tr!("Follow up"))
-            .label(tr!("Follow up"))
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                if let Some(ed) = s.editor_mut() {
-                    ed.chat.follow = Some(i);
-                    tx.focus("chat/draft", false);
-                }
-            }),
-    );
+    let mut actions = row().w_full().items_center().gap(4.).child(summary).child(super::panel::follow_up(t, i));
     if r.undone {
         actions = actions.child(label(tr!("Undone"), ty::SM, t.muted_fg));
     } else if let Some((from, to)) = changes.range

@@ -539,7 +539,11 @@ fn turn(t: &Theme, ed: &Editor, msg: &Turn, i: usize, width: f32) -> El {
             });
         body = body.child(arrive(reply));
     }
-    body = body.children(super::review::card(t, ed, i, width));
+    if let Some(card) = super::review::card(t, ed, i, width) {
+        body = body.child(card);
+    } else if msg.stop.is_some() && !msg.reply.is_empty() {
+        body = body.child(row().w_full().items_center().justify_end().child(follow_up(t, i)));
+    }
     match msg.stop.as_deref() {
         None if !ed.chat.permissions.is_empty() => body,
         None => {
@@ -556,6 +560,17 @@ fn turn(t: &Theme, ed: &Editor, msg: &Turn, i: usize, width: f32) -> El {
         Some("end_turn" | "error") => body,
         Some(reason) => body.child(label(tr!("Stopped · {{0}}", reason), ty::SM, t.muted_fg)),
     }
+}
+
+pub(super) fn follow_up(t: &Theme, i: usize) -> El {
+    icon_button(t, &format!("chat/follow/{i}"), "message-square", tr!("Follow up"))
+        .label(tr!("Follow up"))
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if let Some(ed) = s.editor_mut() {
+                ed.chat.follow = Some(i);
+                tx.focus("chat/draft", false);
+            }
+        })
 }
 
 pub(crate) fn view(t: &Theme, app: &App, ed: &Editor, width: f32) -> El {

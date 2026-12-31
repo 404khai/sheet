@@ -386,6 +386,7 @@ pub(crate) struct Call<'a> {
     ctx: &'a Ctx<'a>,
     commit: OnceCell<Commit>,
     id: Option<u64>,
+    chat_turn: Option<String>,
 }
 
 impl<'a> std::ops::Deref for Call<'a> {
@@ -415,7 +416,7 @@ fn blank_canvas(value: &mut Value) {
 impl Ctx<'_> {
     #[cfg(test)]
     pub(crate) fn call(&self, name: &str, args: &Value) -> Out {
-        Call { ctx: self, commit: OnceCell::new(), id: None }.execute(name, args)
+        Call { ctx: self, commit: OnceCell::new(), id: None, chat_turn: None }.execute(name, args)
     }
 
     fn list_designs(&self, mut list: Vec<DesignHead>, compact: bool) -> Value {
@@ -453,12 +454,12 @@ impl Ctx<'_> {
     }
 
     /// Applies `tx` to the target at `expected`.
-    pub(crate) fn apply_target(&self, design: &str, expected: i64, tx: &Transaction, receipt: Option<sheet_db::Receipt<'_>>) -> Result<(Applied, Option<Arc<Document>>), ToolError> {
+    pub(crate) fn apply_target_as(&self, design: &str, expected: i64, tx: &Transaction, receipt: Option<sheet_db::Receipt<'_>>, author: &str) -> Result<(Applied, Option<Arc<Document>>), ToolError> {
         let db = self.db;
         let before = db.snapshot_at(design, expected).or_else(|| {
             load(db, design).ok().filter(|(_, revision)| *revision == expected).map(|(doc, _)| doc)
         });
-        let mut applied = db.apply_canvas(design, expected, tx, &self.writer(), receipt)?;
+        let mut applied = db.apply_canvas(design, expected, tx, author, receipt)?;
         if let (Some(before), Applied::Applied { document, changed, .. }) = (before.as_ref(), &mut applied) {
             changed.retain(|id| before.nodes.get(id) != document.nodes.get(id));
             if tx.operations.iter().all(|op| matches!(op, Operation::NodePatch { .. })) {
@@ -471,7 +472,7 @@ impl Ctx<'_> {
 
     #[cfg(test)]
     pub(crate) fn apply_ops(&self, design: &str, expected: i64, label: &str, ops: Vec<Operation>) -> Result<(i64, Vec<String>), ToolError> {
-        ops_outcome(self.apply_target(design, expected, &Transaction::new(label, ops), None)?.0)
+        ops_outcome(self.apply_target_as(design, expected, &Transaction::new(label, ops), None, &self.writer())?.0)
     }
 
     pub(crate) fn duplicate(&self, design: &str, revision: i64, mut result: Value) -> Out {
@@ -519,13 +520,15 @@ impl crate::Shared {
 
     pub(super) fn call_tool(&self, ctx: &Ctx<'_>, name: &str, args: &Value) -> (Out, Option<Company>) {
         if let Err(error) = refuse_draft(args) { return (Err(error), None); }
+        let mut chat_turn = None;
         if (name == "getSelection" || !is_read_only(name)) && name != "finishWork"
             && let Some(tag) = ctx.agent.chat.as_deref()
         {
-            let focus = match ctx.db.chat_focus(tag) {
-                Ok(focus) => focus,
+            let (turn, focus) = match ctx.db.chat_turn(tag) {
+                Ok(active) => active,
                 Err(error) => return (Err(error.into()), None),
             };
+            chat_turn = Some(turn);
             if name == "getSelection" {
                 if let Some(result) = selection_guard(args, &focus) { return (result, None); }
                 return (ctx.selection_at(args, Some(&(focus, sheet_db::now_ms()))), None);
@@ -539,11 +542,15 @@ impl crate::Shared {
                 return (Err(ToolError("This tool is unavailable for layer-scoped edits. Use a local layer patch.".into())), None);
             }
         }
-        self.with_presence(ctx, name, args, |call| call.execute(name, args))
+        self.with_presence_turn(ctx, name, args, chat_turn, |call| call.execute(name, args))
     }
 
     fn with_presence(&self, ctx: &Ctx<'_>, name: &str, args: &Value, execute: impl FnOnce(&Call<'_>) -> Out) -> (Out, Option<Company>) {
-        let mut call = Call { ctx, commit: OnceCell::new(), id: None };
+        self.with_presence_turn(ctx, name, args, None, execute)
+    }
+
+    fn with_presence_turn(&self, ctx: &Ctx<'_>, name: &str, args: &Value, chat_turn: Option<String>, execute: impl FnOnce(&Call<'_>) -> Out) -> (Out, Option<Company>) {
+        let mut call = Call { ctx, commit: OnceCell::new(), id: None, chat_turn };
         if ctx.agent.session.is_empty() || name == "finishWork" {
             return (execute(&call), None);
         }
@@ -645,10 +652,17 @@ impl Call<'_> {
         let _ = self.commit.set(commit);
     }
 
+    fn writer(&self) -> String {
+        match (&self.ctx.agent.chat, &self.chat_turn) {
+            (Some(tag), Some(turn)) => format!("{}#{tag}@{turn}", self.ctx.agent.name),
+            _ => self.ctx.writer(),
+        }
+    }
+
     /// Applies `tx` and registers the committed edit before another writer can commit.
     pub(crate) fn apply_target(&self, design: &str, expected: i64, tx: &Transaction, receipt: Option<sheet_db::Receipt<'_>>) -> Result<(Applied, Option<Arc<Document>>), ToolError> {
         let _order = self.presence.committing();
-        let applied = self.ctx.apply_target(design, expected, tx, receipt)?;
+        let applied = self.ctx.apply_target_as(design, expected, tx, receipt, &self.writer())?;
         if let Applied::Applied { revision, changed, .. } = &applied.0 {
             self.record(design, *revision, changed);
         }
