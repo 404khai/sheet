@@ -198,7 +198,11 @@ pub fn field(t: &Theme, key: &str, name: &str, edit: &TextEdit, style: TextStyle
 
 /// The well around an input built by the caller (to add `on_submit` and the like).
 pub fn field_input(t: &Theme, input: El, key: &str) -> El {
-    row().key(format!("{key}/well")).h(28.0).w_full().px(8.0).radius(6.0).items_center().fill(t.field).border(1.0, t.field_edge).child(input)
+    field_well(t, key).h(28.0).child(input)
+}
+
+pub fn field_well(t: &Theme, key: &str) -> El {
+    row().key(format!("{key}/well")).w_full().px(8.0).radius(6.0).items_center().fill(t.field).border(1.0, t.field_edge)
 }
 
 /// Beside a design's name: Git has changes to commit.

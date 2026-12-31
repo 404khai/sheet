@@ -23,5 +23,10 @@
     "icon": "settings",
     "title": "Background access",
     "detail": "Control whether agents can connect after you quit from Settings → Agents."
+  },
+  {
+    "icon": "message-square",
+    "title": "Longer comments and replies",
+    "detail": "Comment and reply fields grow to five lines, then scroll to keep your cursor in view."
   }
 ]
