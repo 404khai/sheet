@@ -82,7 +82,7 @@ rune-fx = { git = "https://github.com/anomalyco/rune", rev = "88e51431e0a50fd8a3
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "88e51431e0a50fd8a3bde0adfc1c076db0068bd9" }
 taffy = { version = "0.15", default-features = false, features = ["std", "flexbox", "grid", "block_layout", "calc", "content_size"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 rusqlite = { version = "0.44", features = ["fallible_uint", "bundled"] }
 
 [patch.crates-io]

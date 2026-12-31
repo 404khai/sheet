@@ -81,10 +81,13 @@ function Heart() {
 }
 
 export function SponsorButton() {
-  const [dialog, setDialog] = useState(() => location.hash.match(/^#sponsor=([a-f0-9-]{36}|cancelled)$/)?.[1])
+  const [dialog, setDialog] = useState<string>()
   const feed = useSponsors()
   useEffect(() => {
-    if (location.hash.startsWith('#sponsor=')) history.replaceState(null, '', location.pathname + location.search)
+    if (location.hash.startsWith('#sponsor=')) {
+      setDialog(location.hash.match(/^#sponsor=([a-f0-9-]{36}|cancelled)$/)?.[1])
+      history.replaceState(null, '', location.pathname + location.search)
+    }
   }, [])
   if (!dialog && feed && !feed.enabled && !feed.test) return null
   return (

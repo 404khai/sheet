@@ -2654,6 +2654,94 @@ mod merges {
         assert_eq!(reached, reopened.node_count(), "every layer hangs off a root: {}", doc.to_json());
     }
 
+    /// `card` with these declarations inline and in a rule.
+    fn declared(declarations: &[(&str, &str)]) -> Document {
+        let mut doc = board();
+        let props: crate::Props = declarations.iter().map(|(name, value)| ((*name).into(), (*value).to_owned())).collect();
+        if let Some(Node::Element(card)) = doc.nodes.get_mut("card") {
+            card.styles = props.clone();
+        }
+        let rule = StyleRule { id: "rule".into(), selector: ".card".into(), declarations: props, conditions: Vec::new(), order: 1.0 };
+        let sheet = StyleSheet { id: "sheet".into(), name: "Sheet".into(), order: 1.0, rules: [("rule".into(), rule)].into(), rule_order: vec!["rule".into()] };
+        doc.stylesheets.insert("sheet".into(), sheet);
+        doc.sync_orders();
+        doc
+    }
+
+    /// A later shorthand overrides an earlier longhand, so the order is part of what was written.
+    #[test]
+    fn declarations_keep_the_order_they_were_written_in() {
+        let base = [("margin-left", "10px"), ("margin", "0"), ("color", "red")];
+        let moved = [("margin", "0"), ("color", "red"), ("margin-left", "10px")];
+        for (what, main, branch, expected) in [
+            ("both edit", &[("margin-left", "10px"), ("margin", "0"), ("color", "blue")][..], &[("margin-left", "20px"), ("margin", "0"), ("color", "red")][..], "margin-left:20px margin:0 color:blue"),
+            ("both add at the end", &[base[0], base[1], base[2], ("width", "1px")], &[base[0], base[1], base[2], ("height", "2px")], "margin-left:10px margin:0 color:red width:1px height:2px"),
+            ("the branch adds in between", &[base[0], base[1], ("color", "blue")], &[base[0], ("top", "1px"), base[1], base[2]], "margin-left:10px top:1px margin:0 color:blue"),
+            ("main moves one and the branch sets another", &moved, &[base[0], base[1], ("color", "blue")], "margin:0 margin-left:10px color:blue"),
+            ("the branch only moves one", &[base[0], base[1], ("color", "blue")], &moved, "margin:0 color:blue margin-left:10px"),
+            ("the branch moves one and nothing else happens", &base, &moved, "margin:0 color:red margin-left:10px"),
+            ("both take one out", &[base[1], base[2]], &[base[0], base[1]], "margin:0"),
+            // As an edit in Sheet leaves them: what was set is at the end, where it wins.
+            ("each sets another one", &[base[1], base[2], ("margin-left", "8px")], &[base[0], base[2], ("margin", "1px")], "color:red margin-left:8px margin:1px"),
+            ("the branch adds before one that main sets", &[base[1], base[2], ("margin-left", "8px")], &[base[0], ("top", "1px"), base[1], base[2]], "margin-left:8px top:1px margin:0 color:red"),
+            ("the branch sets the one that already is last", &[base[1], ("color", "red"), ("margin-left", "8px")], &[base[0], base[1], ("color", "blue")], "margin:0 margin-left:8px color:blue"),
+            ("the branch sets two and one is what it was", &[base[0], base[1], ("color", "blue")], &[("margin", "8px"), base[0], base[2]], "margin:8px margin-left:10px color:blue"),
+            ("the branch also takes one out", &[base[1], base[2], ("margin-left", "8px")], &[base[0], ("margin", "1px")], "margin-left:8px margin:1px"),
+            ("the branch sets one and then another to what it was", &[base[1], base[2], ("margin-left", "8px")], &[base[0], ("margin", "1px"), base[2]], "margin-left:8px margin:1px color:red"),
+            ("the branch sets one before what main has, next to one that only main has", &[base[0], base[1], base[2], ("top", "1px")], &[("width", "1px"), base[0], base[1], base[2]], "top:1px width:1px margin-left:10px margin:0 color:red"),
+            ("both set the same two in another order", &[base[2], ("margin", "1px"), ("margin-left", "8px")], &[base[2], ("margin-left", "8px"), ("margin", "1px")], "color:red margin-left:8px margin:1px"),
+        ] {
+            let result = merge(&declared(&base), &declared(main), &declared(branch), &BTreeMap::new()).expect("merge");
+            assert!(result.conflicts.is_empty(), "{what}: {:?}", result.conflicts);
+            let written = |props: &crate::Props| props.iter().map(|(name, value)| format!("{name}:{value}")).collect::<Vec<_>>().join(" ");
+            assert_eq!(written(&result.document.element("card").expect("card").styles), expected, "{what}, inline");
+            assert_eq!(written(&result.document.stylesheets["sheet"].rules["rule"].declarations), expected, "{what}, in a rule");
+        }
+    }
+
+    /// Whoever keeps one side's values wants them to look as they do there.
+    #[test]
+    fn a_side_that_is_kept_keeps_its_order() {
+        let main = [("margin", "1px"), ("margin-left", "8px"), ("color", "red")];
+        for (what, branch, kept_main, took_branch) in [
+            ("in another order", &[("margin-left", "12px"), ("margin", "2px"), ("width", "1px")][..], "margin:1px margin-left:8px color:red width:1px", "color:red margin-left:12px margin:2px width:1px"),
+            ("in the same order, one alike", &[("margin", "1px"), ("margin-left", "12px")], "margin:1px margin-left:8px color:red", "color:red margin:1px margin-left:12px"),
+            ("in another order, one alike", &[("margin-left", "12px"), ("margin", "1px")], "margin:1px margin-left:8px color:red", "color:red margin-left:12px margin:1px"),
+            ("with one of its own between them", &[("margin-left", "12px"), ("top", "1px"), ("margin", "2px")], "margin:1px margin-left:8px color:red top:1px", "color:red margin-left:12px top:1px margin:2px"),
+        ] {
+            let (main_merged, branch_merged) = both_ways(&declared(&[]), &declared(&main), &declared(branch));
+            for (merged, expected) in [(main_merged, kept_main), (branch_merged, took_branch)] {
+                let written = |props: &crate::Props| props.iter().map(|(name, value)| format!("{name}:{value}")).collect::<Vec<_>>().join(" ");
+                assert_eq!(written(&merged.document.element("card").expect("card").styles), expected, "{what}, inline");
+                assert_eq!(written(&merged.document.stylesheets["sheet"].rules["rule"].declarations), expected, "{what}, in a rule");
+            }
+        }
+
+        // Keeping a deletion is keeping Main's side as well.
+        let deleted = declared(&[("margin", "1px"), ("margin-left", "8px")]);
+        let edited = declared(&[("margin-left", "8px"), ("margin", "1px"), ("color", "blue")]);
+        let (kept_main, took_branch) = both_ways(&declared(&[("color", "red")]), &deleted, &edited);
+        let names = |merged: &Merged| merged.document.element("card").expect("card").styles.keys().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!((names(&kept_main), names(&took_branch)), (vec!["margin".to_owned(), "margin-left".into()], vec!["margin-left".into(), "margin".into(), "color".into()]));
+
+        // What only the branch set keeps its order around Main's.
+        let old = [("color", "red"), ("width", "10px"), ("margin-left", "4px"), ("height", "0px")];
+        let taller = declared(&[old[0], old[1], old[2], ("height", "1px")]);
+        let edited = declared(&[old[1], ("height", "2px"), ("margin-left", "8px"), ("margin", "1px"), old[0]]);
+        assert_eq!(names(&both_ways(&declared(&old), &taller, &edited).0), ["color", "width", "height", "margin-left", "margin"]);
+
+        // Keeping Main's height still lets the incoming margin-left override Main's margin.
+        let ours = declared(&[("height", "1px"), ("color", "red"), ("margin", "8px")]);
+        let theirs = declared(&[("height", "2px"), ("margin-left", "1px"), ("color", "red")]);
+        assert_eq!(names(&both_ways(&declared(&[]), &ours, &theirs).0), ["height", "color", "margin", "margin-left"]);
+
+        // A choice of its own for each. What both sides put first stays first.
+        let [base, main, branch] = [declared(&[]), declared(&main[..2]), declared(&[("margin", "2px"), ("margin-left", "12px")])];
+        let picks = merge(&base, &main, &branch, &BTreeMap::new()).expect("review").conflicts.into_iter().map(|c| (c.id, if c.path.ends_with("margin") { Side::Branch } else { Side::Main })).collect();
+        let mixed = merge(&base, &main, &branch, &picks).expect("mixed").document;
+        assert_eq!(mixed.element("card").expect("card").styles.iter().map(|(name, value)| format!("{name}:{value}")).collect::<Vec<_>>(), ["margin:2px", "margin-left:8px"]);
+    }
+
     /// The merge as reviewed (Main wins by default) and with the branch picked for everything.
     fn both_ways(base: &Document, main: &Document, branch: &Document) -> (Merged, Merged) {
         let review = merge(base, main, branch, &BTreeMap::new()).expect("review merges");

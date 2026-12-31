@@ -2163,5 +2163,21 @@
   "Truchet": "特鲁切",
   "Warp": "扭曲",
   "Wave": "波浪",
-  "Zigzag": "锯齿"
+  "Zigzag": "锯齿",
+  "What’s new": "新功能",
+  "Full release notes": "完整发行说明",
+  "What’s new in Sheet {{0}}": "Sheet {{0}} 新功能",
+  "Select layers together": "同时选择多个图层",
+  "Drag across the canvas or inside a frame to select multiple layers.": "在画布上或框架内拖动，即可选中多个图层。",
+  "Shaders and effects": "着色器与效果",
+  "Edit a shader fill and stack effects on the same layer.": "编辑着色器填充，并在同一图层上叠加多种效果。",
+  "Responsive components": "响应式组件",
+  "Fit components to their container and export React TSX.": "让关联组件适应容器尺寸，并导出为 React TSX。",
+  "Mobile previews": "移动端预览",
+  "Swipe and scroll in Live, then export your screens to Expo.": "在 Live 中滑动和滚动，然后将界面导出到 Expo。",
+  "Undo agent edits": "撤销智能体的编辑",
+  "Step back through an agent’s changes just like your own.": "像撤销自己的编辑一样，逐步撤销智能体的更改。",
+  "Links to layers": "图层链接",
+  "Open a design directly on a page, frame or layer.": "打开设计时直接定位到指定页面、框架或图层。",
+  "Open {{0}} in your browser to read the release notes.": "请在浏览器中打开 {{0}} 以阅读发行说明。"
 }

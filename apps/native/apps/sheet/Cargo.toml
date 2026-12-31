@@ -56,6 +56,7 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Event", "History", "Location", "MediaQueryList", "Storage", "Window"] }
 
 [build-dependencies]
+serde_json.workspace = true
 embed-resource = "3"
 rune-i18n = { workspace = true, features = ["codegen"] }
 

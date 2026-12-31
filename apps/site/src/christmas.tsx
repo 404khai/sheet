@@ -8,7 +8,7 @@ import './christmas.css'
 export function Christmas() {
   const [active, setActive] = useState(isChristmasWeek)
   const [paused, setPaused] = useState(false)
-  const [still, setStill] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
+  const [still, setStill] = useState(() => import.meta.env.SSR || matchMedia('(prefers-reduced-motion: reduce)').matches)
   const canvas = useRef<HTMLCanvasElement>(null)
   const drifts = useRef<ReturnType<typeof makeDrifts>>([])
 

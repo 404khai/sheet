@@ -1,59 +1,56 @@
-import { Fragment, useSyncExternalStore, type ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { messages } from './messages'
+import { homePaths, homeTitle, languages, type Language, type LanguageName } from './pages'
 
 const STORAGE_KEY = 'sheet-site:language'
 
-export const languages = { English: 'en', 한국어: 'ko', 日本語: 'ja', 简体中文: 'zh-Hans' } as const
-export type LanguageName = keyof typeof languages
-type Language = typeof languages[LanguageName]
 export type Message = keyof typeof messages
 
 const names = Object.keys(languages) as LanguageName[]
 const columns = { ko: 0, ja: 1, 'zh-Hans': 2 } as const
-const listeners = new Set<() => void>()
 
-let language: Language = readStored()
+// The build renders one document at a time. In the browser the URL selects
+// that same translation before hydration, including on a shared deep link.
+let language: Language = 'en'
 
-function readStored(): Language {
-  try {
-    const value = localStorage.getItem(STORAGE_KEY)
-    return Object.values(languages).find((id) => id === value) ?? 'en'
-  } catch {
-    return 'en'
-  }
+export function setPageLanguage(id: Language) {
+  language = id
 }
 
-/** Puts the language on the document, which fonts, line breaks and screen readers go by. */
 export function applyLanguage() {
-  document.documentElement.lang = language
-  document.title = t('Sheet | The open-source alternative to Figma and Paper')
-  document.querySelector('meta[name="description"]')?.setAttribute('content',
-    t('Design interfaces offline on macOS, Windows, and Linux. Import Figma and Paper designs, edit with AI agents, and track changes in Git. Free, with no account required.'))
+  const path = location.pathname.replace(/\/?$/, '/')
+  const ids = Object.values(languages)
+  language = ids.find(id => homePaths[id] === path) ?? 'en'
+  if (path === '/') {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEY)
+      const saved = ids.find(id => id === stored)
+      if (saved && saved !== 'en') {
+        location.replace(homePaths[saved] + location.search + location.hash)
+        return false
+      }
+    } catch {}
+  }
+  if (import.meta.env.DEV) {
+    document.documentElement.lang = language
+    document.title = t(homeTitle)
+  }
+  return true
 }
 
 export function chooseLanguage(name: LanguageName) {
-  language = languages[name]
-  applyLanguage()
+  const next = languages[name]
   try {
-    localStorage.setItem(STORAGE_KEY, language)
-  } catch {
-    // Private mode: the pick lasts for this visit only.
-  }
-  listeners.forEach((listener) => listener())
+    localStorage.setItem(STORAGE_KEY, next)
+  } catch {}
+  if (language !== next) location.replace(homePaths[next] + location.search + location.hash)
 }
 
-function subscribe(listener: () => void) {
-  listeners.add(listener)
-  return () => { listeners.delete(listener) }
+export function languageName(): LanguageName {
+  return names.find(name => languages[name] === language) ?? 'English'
 }
 
-/** Renders the caller, and so everything under it, again when the language changes. */
-export function useLanguage(): LanguageName {
-  const id = useSyncExternalStore(subscribe, () => language)
-  return names.find((name) => languages[name] === id) ?? 'English'
-}
-
-/** The message in the chosen language. Call it while rendering, under `useLanguage`. */
+/** The message in the chosen language. Call it while rendering. */
 export function t(message: Message, ...values: (string | number)[]): string {
   const text = language === 'en' ? message.replace(/#\w+$/, '') : messages[message][columns[language]]
   return text.replace(/\{(\d)\}/g, (_, index) => String(values[Number(index)]))

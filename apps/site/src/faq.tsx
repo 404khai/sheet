@@ -2,12 +2,18 @@ import { useLayoutEffect, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import { REPO, RELEASES, WEB_EDITOR } from './download'
 import { rich, t, type Message } from './i18n'
+import { useHydrated } from './playback'
 import { playSound } from './sounds'
 import { Icon } from './icons'
 import { Sticker } from './sticker'
 import './faq.css'
 
-const questions: { id: string; title: Message; answer: Message }[] = [
+export const questions: { id: string; title: Message; answer: Message }[] = [
+  {
+    id: 'about',
+    title: 'What is Sheet?',
+    answer: 'Sheet is a free, open-source UI design tool for macOS, Windows and Linux. Design and prototype offline, keep files in Git, or connect an AI agent through the built-in Model Context Protocol (MCP) server.',
+  },
   {
     id: 'price',
     title: 'Is Sheet free?',
@@ -83,7 +89,8 @@ function linkedQuestion() {
 }
 
 export function Questions() {
-  const [open, setOpen] = useState<string | undefined>(() => linkedQuestion() ?? 'price')
+  const ready = useHydrated()
+  const [open, setOpen] = useState<string | undefined>('about')
   const [hovered, setHovered] = useState<string>()
   const reduce = useReducedMotion()
 
@@ -146,7 +153,7 @@ export function Questions() {
                 <button
                   className="question"
                   data-ruido={expanded ? 'close' : 'open'}
-                  aria-expanded={expanded}
+                  aria-expanded={ready ? expanded : undefined}
                   aria-controls={`answer-${id}`}
                   onClick={() => setOpen(expanded ? undefined : id)}
                   onKeyDown={(event) => {
@@ -161,7 +168,7 @@ export function Questions() {
                   <span className="question-toggle" aria-hidden="true" />
                 </button>
               </h3>
-              <div className="answer" id={`answer-${id}`} inert={!expanded}>
+              <div className="answer" id={`answer-${id}`} inert={ready && !expanded}>
                 <div>
                   <p>{rich(answer, links)}</p>
                 </div>

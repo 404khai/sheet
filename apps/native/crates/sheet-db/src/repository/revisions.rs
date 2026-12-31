@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use super::projects::FOLDER;
-use super::{Result, Snapshot, error, safe_key, snapshot::MAX_BYTES};
+use super::{Result, Snapshot, error, safe_key, snapshot::{self, MAX_BYTES}};
 
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = super::command(root).arg("--literal-pathspecs").args(args).output().map_err(error)?;
@@ -91,7 +91,35 @@ pub(super) fn read(root: &Path, rev: &str, path: &str) -> Result<Option<Snapshot
     if !found {
         return Ok(None);
     }
-    Snapshot::from_files(Path::new(path), files).map(Some)
+    Snapshot::from_files(Path::new(path), files, |digest| lost_image(root, rev, digest)).map(Some)
+}
+
+/// An image that is in the history and not in the files. Git removes a file that one branch
+/// stopped using, also when the other started to use it for another image. `rev` can be on no branch.
+pub(super) fn lost_image(root: &Path, rev: &str, digest: &str) -> Result<Option<Vec<u8>>> {
+    if super::projects::git_dir(root).is_none() {
+        return Ok(None);
+    }
+    let file = format!(":(top,glob)**/{FOLDER}/*/assets/sha256-{digest}");
+    let output = super::command(root).args(["-c", "log.showSignature=false", "-c", "log.showRoot=true", "log", rev, "--all", "--no-follow", "--no-relative", "--no-renames", "--full-history", "--diff-merges=separate", "--diff-filter=A", "-z", "--format=%H", "--name-only", "--", &file]).output().map_err(error)?;
+    let found = String::from_utf8_lossy(&output.stdout);
+    let parts: Vec<_> = found.split(['\0', '\n']).filter(|part| !part.is_empty()).collect();
+    batch(root, |blobs| {
+        let mut commit = "";
+        for part in parts {
+            if !part.contains('/') {
+                commit = part;
+                continue;
+            }
+            // A merge can have put other bytes there.
+            if let Some(bytes) = blobs.read(&format!("{commit}:{part}"))?
+                && snapshot::is_named(&bytes, digest)
+            {
+                return Ok(Some(bytes));
+            }
+        }
+        Ok(None)
+    })
 }
 
 fn visit(root: &Path, rev: &str, path: &str, wanted: impl Fn(&str) -> bool, mut file: impl FnMut(&str, Vec<u8>) -> Result<()>) -> Result<bool> {

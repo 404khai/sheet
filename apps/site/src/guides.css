@@ -1,0 +1,64 @@
+.guide {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 24px var(--gutter) 64px;
+  overflow-wrap: anywhere;
+}
+.guide header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: clamp(44px, 7vw, 104px);
+}
+.guide article, .guide footer {
+  max-width: 720px;
+  margin-inline: auto;
+  font-size: clamp(1.05rem, 1.7vw, 1.18rem);
+  line-height: 1.62;
+  text-wrap: pretty;
+}
+.guide nav, .guide figcaption {
+  font-size: .96rem;
+  color: var(--secondary);
+}
+.guide article a, .guide footer nav a {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: .18em;
+  text-decoration-thickness: 1px;
+}
+.guide h1, .guide h2 {
+  font-weight: 500;
+  letter-spacing: -.035em;
+  line-height: 1.08;
+}
+.guide h1 { font-size: clamp(2.6rem, 6vw, 4.65rem); margin-block: 18px 24px; }
+.guide h2 { font-size: clamp(1.8rem, 3.2vw, 2.45rem); margin-top: 1.45em; }
+.guide p, .guide ol { margin-top: 1em; }
+.guide .guide-intro { font-size: 1.22em; line-height: 1.48; color: var(--secondary); }
+.guide ol { padding-left: 1.35em; }
+.guide li { padding-left: .35em; margin-top: .65em; }
+.guide li::marker { color: var(--blue); font-weight: 500; }
+.guide code { font-size: .88em; background: var(--well); border-radius: 4px; padding: 1px 4px; }
+.guide blockquote {
+  border-left: 3px solid var(--accent);
+  padding-left: 1.3em;
+  margin: 1.5em 0;
+  font: 400 1.15em/1.5 'Geist Serif', serif;
+}
+.guide figure { margin: 2em auto; text-align: center; }
+.guide figure img {
+  margin: 0 auto 16px;
+  max-width: 100%;
+  height: auto;
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--line), 0 6px 26px -12px #0004;
+}
+.guide footer { margin-top: 56px; padding-top: 48px; border-top: 1px solid var(--line); text-align: center; }
+.guide footer .guide-links { display: flex; justify-content: center; margin-top: 24px; }
+.guide footer nav a { padding-block: 10px; }
+@media (max-width: 440px) {
+  .guide .brand { font-size: 1.25rem; gap: 5px; }
+  .guide .brand img { width: 30px; height: 30px; }
+  .guide .small-download { font-size: .85rem; padding-inline: 12px; }
+}

@@ -549,7 +549,7 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
   }
 
   return (
-    <div className="editor-shell">
+    <div className="editor-shell" data-nosnippet="">
       <div
         className="editor"
         data-scene={scene}

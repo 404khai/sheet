@@ -1,7 +1,8 @@
 //! Designs a merge, cherry-pick or rebase left with conflict markers. Both sides are read
 //! from their commits and merged as documents; only the design's files are written.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use sheet_model::Document;
 use sheet_model::merge::{Side, merge};
@@ -18,9 +19,11 @@ pub struct Conflict {
     /// The lines collided but the changes do not, so both outcomes are the same.
     pub settled: bool,
     commits: Commits,
-    /// Where each side has the design. After two renames Git leaves both folders.
-    folders: [String; 2],
+    /// Where each side has the design, and its images there. After two renames Git leaves both folders.
+    folders: [(String, BTreeSet<String>); 2],
 }
+
+type Images = BTreeMap<String, (String, Arc<[u8]>)>;
 
 #[derive(PartialEq, Eq)]
 struct Commits {
@@ -60,17 +63,44 @@ pub(super) fn find(root: &Path, rev: &str, folder: &str, id: &str) -> Result<Opt
     Ok(None)
 }
 
-fn outcome(base: &Document, sides: [&Snapshot; 2], keep: Side) -> Result<(Snapshot, bool)> {
+/// The images of both sides, and whether they fit together. One that both replaced is `keep`'s.
+fn images(base: &Images, [ours, theirs]: [&Images; 2], keep: Side) -> (Images, bool) {
+    let same = |a: &(String, Arc<[u8]>), b: &(String, Arc<[u8]>)| snapshot::same_image((&a.0, &a.1), (&b.0, &b.1));
+    let mut settled = true;
+    let mut merged = ours.clone();
+    for (id, image) in theirs {
+        let theirs_wins = match ours.get(id) {
+            None => true,
+            Some(mine) if same(mine, image) || base.get(id).is_some_and(|was| same(was, image)) => false,
+            Some(mine) if base.get(id).is_some_and(|was| same(was, mine)) => true,
+            Some(_) => {
+                settled = false;
+                keep == Side::Branch
+            }
+        };
+        if theirs_wins {
+            merged.insert(id.clone(), image.clone());
+        }
+    }
+    (merged, settled)
+}
+
+fn outcome(base: &Snapshot, sides: [&Snapshot; 2], keep: Side) -> Result<(Snapshot, bool)> {
+    // A branch that upgraded the files stays upgraded.
+    let format = sides[0].format.max(sides[1].format);
     let [ours, theirs] = sides.map(|s| &s.document);
+    let (mut assets, fit) = images(&base.assets, sides.map(|s| &s.assets), keep);
+    let base = &base.document;
     let first = merge(base, ours, theirs, &BTreeMap::new());
     let settled = first.as_ref().is_ok_and(|m| m.conflicts.is_empty());
     let merged = first.and_then(|m| merge(base, ours, theirs, &m.conflicts.into_iter().map(|c| (c.id, keep)).collect()));
-    let (kept, other) = if keep == Side::Main { (sides[0], sides[1]) } else { (sides[1], sides[0]) };
+    let kept = if keep == Side::Main { sides[0] } else { sides[1] };
     let document = merged.ok().map(|m| m.document).filter(|d| snapshot::validate(d).is_ok());
-    let mut assets = other.assets.clone();
-    assets.extend(kept.assets.clone());
     // Changes that do not fit together leave one side as a whole.
-    Ok((Snapshot { document: document.clone().unwrap_or_else(|| kept.document.clone()), assets }, settled && document.is_some()))
+    if document.is_none() {
+        assets.extend(kept.assets.clone());
+    }
+    Ok((Snapshot { document: document.clone().unwrap_or_else(|| kept.document.clone()), assets, images: BTreeSet::new(), format }, settled && fit && document.is_some()))
 }
 
 impl Db {
@@ -83,10 +113,10 @@ impl Db {
         let side = |rev: &str| find(root, rev, folder, id)?.ok_or_else(|| error("One side does not have this design. Resolve its files in Git."));
         let ((our_folder, ours), (their_folder, theirs)) = (side(&commits.ours)?, side(&commits.theirs)?);
         let base = commits.base.as_deref().map(|rev| find(root, rev, folder, id)).transpose()?.flatten();
-        let base = base.map_or_else(|| Document::empty(id, "", 0.), |(_, s)| s.document);
+        let base = base.map_or_else(|| Snapshot { document: Document::empty(id, "", 0.), assets: Images::new(), images: BTreeSet::new(), format: 1 }, |(_, s)| s);
         let (main, settled) = outcome(&base, [&ours, &theirs], Side::Main)?;
         let (branch, _) = outcome(&base, [&ours, &theirs], Side::Branch)?;
-        Ok(Conflict { names: [name(root, &commits.ours)?, name(root, &commits.theirs)?], outcomes: [main, branch], settled, commits, folders: [our_folder, their_folder] })
+        Ok(Conflict { names: [name(root, &commits.ours)?, name(root, &commits.theirs)?], outcomes: [main, branch], settled, commits, folders: [(our_folder, ours.images), (their_folder, theirs.images)] })
     }
 
     /// Writes one outcome to the design's files. Committing the merge stays with Git.

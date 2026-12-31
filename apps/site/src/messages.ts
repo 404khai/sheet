@@ -3,8 +3,14 @@
  * English texts that need more than one translation. */
 export const messages = {
   // Page
-  'Sheet | The open-source alternative to Figma and Paper': ['Sheet | Figma와 Paper를 대신할 오픈소스 디자인 도구', 'Sheet | FigmaやPaperに代わるオープンソースのデザインツール', 'Sheet | Figma 和 Paper 的开源替代方案'],
-  'Design interfaces offline on macOS, Windows, and Linux. Import Figma and Paper designs, edit with AI agents, and track changes in Git. Free, with no account required.': ['macOS, Windows, Linux에서 오프라인으로 인터페이스를 디자인하세요. Figma와 Paper에서 디자인을 가져오고, AI 에이전트와 편집하고, Git으로 변경 사항을 관리하세요. 계정 없이 무료로 쓸 수 있습니다.', 'macOS、Windows、LinuxでオフラインのままUIをデザイン。FigmaやPaperから取り込み、AIエージェントと編集し、Gitで変更を管理。アカウント不要で無料です。', '在 macOS、Windows 和 Linux 上离线设计界面。导入 Figma 和 Paper 设计，与 AI 智能体协作，用 Git 跟踪更改。免费使用，无需账户。'],
+  'Sheet | Free, open-source alternative to Figma and Paper': ['Sheet | Figma와 Paper를 대신할 오픈소스 디자인 도구', 'Sheet | FigmaやPaperに代わるオープンソースのデザインツール', 'Sheet | Figma 和 Paper 的开源替代方案'],
+  'Design UI offline on macOS, Windows and Linux. Import Figma and Paper files, edit with AI agents over MCP and track designs in Git. No account required.': ['macOS, Windows, Linux에서 오프라인으로 인터페이스를 디자인하세요. Figma와 Paper에서 디자인을 가져오고, AI 에이전트와 편집하고, Git으로 변경 사항을 관리하세요. 계정 없이 무료로 쓸 수 있습니다.', 'macOS、Windows、LinuxでオフラインのままUIをデザイン。FigmaやPaperから取り込み、AIエージェントと編集し、Gitで変更を管理。アカウント不要で無料です。', '在 macOS、Windows 和 Linux 上离线设计界面。导入 Figma 和 Paper 设计，与 AI 智能体协作，用 Git 跟踪更改。免费使用，无需账户。'],
+  'Figma alternative': ['Figma 대안', 'Figmaの代替ツール', 'Figma 替代方案'],
+  'Paper alternative': ['Paper 대안', 'Paperの代替ツール', 'Paper 替代方案'],
+  'Design with MCP': ['MCP로 디자인하기', 'MCPでデザイン', '用 MCP 设计'],
+  'Git for designers': ['디자이너를 위한 Git', 'デザイナーのためのGit', '设计师的 Git 指南'],
+  'Sheet guides in English': ['Sheet 가이드(영어)', 'Sheetガイド（英語）', 'Sheet 使用指南（英文）'],
+  'Sheet’s design editor with a selected title on an illustrated cover of the Dolomites.': ['돌로미티 일러스트 표지의 제목이 선택된 Sheet 디자인 편집기.', 'ドロミーティのイラストを使った表紙のタイトルを選択したSheetのデザインエディタ。', 'Sheet 设计编辑器中，多洛米蒂山脉插画封面上的标题已选中。'],
   'Compare': ['비교', '比較', '对比'],
   'Docs': ['문서', 'ドキュメント', '文档'],
   'Skip to content': ['본문으로 건너뛰기', '本文へスキップ', '跳到正文'],
@@ -193,6 +199,8 @@ export const messages = {
   'Code format': ['코드 형식', 'コードの形式', '代码格式'],
 
   // FAQ
+  'What is Sheet?': ['Sheet은 어떤 도구인가요?', 'Sheetとは何ですか？', 'Sheet 是什么？'],
+  'Sheet is a free, open-source UI design tool for macOS, Windows and Linux. Design and prototype offline, keep files in Git, or connect an AI agent through the built-in Model Context Protocol (MCP) server.': ['Sheet은 macOS, Windows, Linux에서 사용하는 무료 오픈소스 UI 디자인 도구입니다. 오프라인으로 디자인과 프로토타입을 만들고, Git으로 파일을 관리하거나 내장된 모델 컨텍스트 프로토콜(MCP) 서버로 AI 에이전트를 연결할 수 있어요.', 'SheetはmacOS、Windows、Linuxで使える無料のオープンソースUIデザインツールです。オフラインでデザインやプロトタイプを作成し、Gitでファイルを管理できます。内蔵のModel Context Protocol（MCP）サーバーからAIエージェントも接続できます。', 'Sheet 是一款适用于 macOS、Windows 和 Linux 的免费开源 UI 设计工具。你可以离线设计和制作原型，用 Git 管理文件，或通过内置的模型上下文协议（MCP）服务器连接 AI 智能体。'],
   'Is Sheet free?': ['Sheet은 무료인가요?', 'Sheetは無料ですか？', 'Sheet 免费吗？'],
   'Yes. Sheet is open source under the <license>MIT license</license>. You don’t need an account or a subscription. If you connect a paid agent, its usual charges still apply.': ['네. Sheet은 <license>MIT 라이선스</license>로 공개된 오픈소스입니다. 계정도 구독도 필요 없습니다. 유료 에이전트를 연결하면 해당 에이전트의 일반 요금은 그대로 적용됩니다.', 'はい。Sheetは<license>MITライセンス</license>のオープンソースです。アカウントもサブスクリプションも必要ありません。有料のエージェントを接続した場合は、通常の料金がかかります。', '是的。Sheet 依据 <license>MIT 许可证</license>开源，无需账户或订阅。如果连接付费智能体，仍会产生其正常费用。'],
   'Can I design without an AI agent?': ['AI 에이전트 없이도 디자인할 수 있나요?', 'AIエージェントなしでもデザインできますか？', '没有 AI 智能体也能设计吗？'],

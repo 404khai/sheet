@@ -113,6 +113,12 @@ Use **Settings → About**, or **Sheet → Check for Updates…** on macOS:
 - Everywhere else, the same card has a **Download** button that opens GitHub Releases (debug builds only when you check by hand). Headless runs never start the updater.
 - Sheet 1.0.4 and earlier update themselves only on Apple silicon. On Intel Macs, Windows and Linux, download the next release once; the releases after it install in the app.
 
+### What’s new after an update
+
+On the first visit to Home after installing a version with highlights, Sheet shows that version’s changes. Reopen them from **Settings → About → What’s new**. The highlights work offline. **Full release notes** opens the matching release on GitHub.
+
+Before tagging a release, [write and preview its highlights](../apps/native/apps/sheet/releases/README.md). The release guide includes a reusable writing prompt.
+
 ### Release signing mechanics
 
 Pushing a stable `vX.Y.Z` tag triggers [.github/workflows/release.yml](../.github/workflows/release.yml):

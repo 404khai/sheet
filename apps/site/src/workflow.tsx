@@ -1,5 +1,6 @@
+import { useReducedMotion } from './playback'
 import { useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { motion, useInView, useReducedMotion } from 'motion/react'
+import { motion, useInView } from 'motion/react'
 import paper from '../../native/apps/sheet/icons/paper.svg?inline'
 import sketch from '../../native/apps/sheet/icons/sketch.svg?inline'
 import penpot from '../../native/apps/sheet/icons/penpot.svg?inline'

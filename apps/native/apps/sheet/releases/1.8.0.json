@@ -1,0 +1,32 @@
+[
+  {
+    "icon": "layers",
+    "title": "Select layers together",
+    "detail": "Drag across the canvas or inside a frame to select multiple layers."
+  },
+  {
+    "icon": "sparkles",
+    "title": "Shaders and effects",
+    "detail": "Edit a shader fill and stack effects on the same layer."
+  },
+  {
+    "icon": "component",
+    "title": "Responsive components",
+    "detail": "Fit components to their container and export React TSX."
+  },
+  {
+    "icon": "play",
+    "title": "Mobile previews",
+    "detail": "Swipe and scroll in Live, then export your screens to Expo."
+  },
+  {
+    "icon": "undo",
+    "title": "Undo agent edits",
+    "detail": "Step back through an agent’s changes just like your own."
+  },
+  {
+    "icon": "link",
+    "title": "Links to layers",
+    "detail": "Open a design directly on a page, frame or layer."
+  }
+]

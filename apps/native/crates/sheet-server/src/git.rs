@@ -1,7 +1,8 @@
-//! Visual review of committed designs, for pull requests and the terminal.
+//! `sheet git`: visual review of committed designs, for pull requests and the terminal, and the
+//! merge driver that Git runs on design files.
 use sheet_db::{
     DbError, b64,
-    repository::{Snapshot, revisions},
+    repository::{Snapshot, driver::merge_driver, revisions},
 };
 use sheet_model::Document;
 use sheet_render::{Images, capture::review};
@@ -9,11 +10,15 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-const HELP: &str = "sheet git diff <base> <head> <report.html>";
+const HELP: &str = "sheet git diff <base> <head> <report.html>
+sheet git merge-driver %O %A %B %P";
 
 pub fn run(args: impl Iterator<Item = String>) -> i32 {
     let args: Vec<_> = args.collect();
     let parts: Vec<_> = args.iter().map(String::as_str).collect();
+    if let ["merge-driver", files @ ..] = parts.as_slice() {
+        return merge(files);
+    }
     match execute(&parts) {
         Ok(message) => {
             println!("{message}");
@@ -34,13 +39,29 @@ fn execute(args: &[&str]) -> Result<String, DbError> {
     }
 }
 
+/// Git takes 1 as a conflict. Above 128, a recent Git stops the merge and leaves the checkout as it was.
+fn merge(files: &[&str]) -> i32 {
+    let merged = match files {
+        [base, ours, theirs, path] => merge_driver(Path::new(base), Path::new(ours), Path::new(theirs), path),
+        _ => Err(DbError::Invalid(HELP.into())),
+    };
+    match merged {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(e) => {
+            eprintln!("Sheet Git: {e}");
+            129
+        }
+    }
+}
+
 fn html(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 fn side(snapshot: Option<Snapshot>) -> (Arc<Document>, Images) {
     match snapshot {
-        Some(s) => (Arc::new(s.document), Images::embedded(Arc::new(move |id| s.assets.get(id).map(|(_, bytes)| bytes.clone())))),
+        Some(s) => (Arc::new(s.document), Images::embedded(Arc::new(move |id| s.assets.get(id).map(|(_, bytes)| bytes.to_vec())))),
         None => (Arc::new(Document::empty("empty", "", 0.)), Images::embedded(Arc::new(|_| None))),
     }
 }
