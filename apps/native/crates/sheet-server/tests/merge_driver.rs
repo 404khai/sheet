@@ -390,6 +390,22 @@ fn an_upgrade_merges_with_edits_in_the_earlier_version() {
 }
 
 #[test]
+fn a_frame_with_layers_of_both_versions_is_merged_by_layer() {
+    let repo = Repo::new();
+    repo.as_version_1();
+    repo.commit("Version 1");
+    repo.diverge(|| repo.upgrade(), || repo.edit(json!([layer("z", Some("frame"), 9.)])));
+    // As GitHub does.
+    done(&git(&repo.root, &["-c", "merge.sheet.driver=git merge-file %A %O %B", "merge", "-q", "--no-edit", "try"]));
+    assert_eq!(repo.file(FRAME).matches("\"id\"").count(), 1);
+    repo.sync();
+    done(&git(&repo.root, &["branch", "-qD", "try"]));
+    repo.diverge(|| repo.edit(json!([delete("b")])), || repo.edit(json!([layer("0new", Some("b"), 1.)])));
+    assert_eq!(git(&repo.root, &["merge", "-q", "--no-edit", "try"]).status.code(), Some(1));
+    repo.resolve(0);
+}
+
+#[test]
 fn frames_on_an_added_page_merge_beside_the_page() {
     let repo = Repo::new();
     let page = json!({ "kind": "element", "id": "page", "parentId": null, "order": 3, "namespace": "html", "tag": "div", "attributes": { "data-sheet-page": "Page 2" } });
@@ -485,16 +501,18 @@ fn two_records_for_the_same_layers_are_a_choice() {
         assert_eq!(repo.style(&copy, "color").as_deref(), Some("blue"));
     }
 
-    // A copy that one side links, in an instance that the other side deletes.
-    let repo = used();
-    repo.edit(json!([define("dot", &["six"])]));
-    repo.commit("Add a dot");
-    let link = || {
-        let doc = repo.doc();
-        repo.edit(json!([sheet_model::relink::LayerIndex::new(&doc).plan(&doc, "three", "dot").expect("link")]));
-    };
-    repo.diverge(link, || repo.edit(json!([{ "type": "instance.delete", "id": "use" }])));
-    conflicts(&repo, "instances.json");
+    // A copy that one side links, and the other deletes with its instance or its layer, or adds to.
+    for change in [json!({ "type": "instance.delete", "id": "use" }), delete("three"), layer("more", Some("three"), 1.)] {
+        let repo = used();
+        repo.edit(json!([define("dot", &["six"])]));
+        repo.commit("Add a dot");
+        let link = || {
+            let doc = repo.doc();
+            repo.edit(json!([sheet_model::relink::LayerIndex::new(&doc).plan(&doc, "three", "dot").expect("link")]));
+        };
+        repo.diverge(link, || repo.edit(json!([change])));
+        conflicts(&repo, "instances.json");
+    }
 
     // One that Sheet left behind with a deleted layer is in nobody's way.
     let repo = used();

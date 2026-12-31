@@ -155,7 +155,7 @@ fn git_busy(root: &Path) -> bool {
 
 fn hash_file(path: &Path) -> Result<String> {
     let mut hash = Sha256::new();
-    std::io::copy(&mut fs::File::open(path).map_err(io(path))?.take(MAX_BYTES), &mut hash).map_err(io(path))?;
+    std::io::copy(&mut fs::File::open(path).map_err(io(path))?.take(Db::MAX_ASSET_BYTES as u64 + 1), &mut hash).map_err(io(path))?;
     Ok(format!("{:x}", hash.finalize()))
 }
 
@@ -1032,9 +1032,13 @@ impl Db {
         }
         let mut disk = scan(&dir)?.unwrap_or_default();
         // A conflicted header lists no images, but both sides' are here.
-        for path in folders.iter().filter(|(folder, _)| Some(folder) == link.folder.as_ref()).flat_map(|(_, images)| images) {
-            if is_file(&dir.join(path)) {
-                disk.insert(path.clone(), hash_file(&dir.join(path))?);
+        for (folder, images) in folders {
+            for path in images.iter().filter(|path| is_file(&dir.join(path))) {
+                let hash = hash_file(&dir.join(path))?;
+                // Git moves the other side's images here when only one side renamed the folder.
+                if Some(folder) == link.folder.as_ref() || path.ends_with(&hash) {
+                    disk.insert(path.clone(), hash);
+                }
             }
         }
         let used = assets::references(&outcome.document);

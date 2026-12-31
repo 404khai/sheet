@@ -308,3 +308,25 @@ fn resolving_after_two_renames_leaves_a_file_named_like_the_other_sides_image() 
     sync(&db);
     assert_eq!(error_of(&db, &id), None);
 }
+
+#[test]
+fn resolving_after_one_rename_leaves_no_image_of_the_other_side() {
+    for (keep, bytes) in [b"ours".as_slice(), b"theirs"].into_iter().enumerate() {
+        let theirs = |db: &Db, id: &str, asset: &str, dir: &Path| {
+            replace_image(dir, asset, b"theirs");
+            sync(db);
+            style(db, id, "color", "red");
+        };
+        let ours = |db: &Db, id: &str, asset: &str, dir: &Path| {
+            replace_image(dir, asset, b"ours");
+            sync(db);
+            style(db, id, "color", "blue");
+            db.rename(id, "Payment").expect("rename");
+        };
+        let (_tmp, root, db, id, _) = merged(false, theirs, ours);
+        db.resolve_conflict(&id, &db.conflict(&id).expect("conflict"), keep).expect("resolve");
+        sync(&db);
+        let left: Vec<_> = fs::read_dir(root.join("designs/payment/assets")).expect("assets").map(|e| fs::read(e.expect("entry").path()).expect("image")).collect();
+        assert_eq!((error_of(&db, &id), left), (None, vec![bytes.to_vec()]));
+    }
+}

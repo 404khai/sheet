@@ -59,21 +59,26 @@ pub(super) fn parse<T: serde::de::DeserializeOwned>(path: &str, bytes: &[u8]) ->
     serde_json::from_slice(bytes).map_err(|e| if bytes.split(|&b| b == b'\n').any(|line| line.starts_with(b"<<<<<<<")) { error(CONFLICT) } else { error(format!("Invalid {path} ({e}). Resolve the file in Git and retry.")) })
 }
 
-/// The layers of a frame's file, and the version it looks like. Layers of both versions can be
-/// in one file after a merge, so each one tells on its own.
-pub(super) fn parse_frame(path: &str, bytes: &[u8]) -> Result<(BTreeMap<String, Node>, u32)> {
+/// The layers of a frame's file, and those that say their ID, as all do in version 1. Layers of
+/// both versions can be in one file after a merge.
+pub(super) fn parse_frame(path: &str, bytes: &[u8]) -> Result<(BTreeMap<String, Node>, BTreeSet<String>)> {
     let invalid = || error(format!("Invalid or duplicate layer in {path}."));
-    let (nodes, format) = match serde_json::from_slice::<BTreeMap<String, Node>>(bytes) {
-        Ok(nodes) => (nodes, 1),
+    let (nodes, named) = match serde_json::from_slice::<BTreeMap<String, Node>>(bytes) {
+        Ok(nodes) => {
+            let named = nodes.keys().cloned().collect();
+            (nodes, named)
+        }
         Err(_) => {
             #[derive(Deserialize)]
             struct Id {
                 id: Option<serde::de::IgnoredAny>,
             }
             let layers: BTreeMap<String, Box<RawValue>> = parse(path, bytes)?;
+            let mut named = BTreeSet::new();
             let layer = |(id, raw): (String, Box<RawValue>)| {
                 let failed = |e: serde_json::Error| error(format!("Invalid layer {id} in {path} ({e}). Resolve the file in Git and retry."));
                 let node = if serde_json::from_str::<Id>(raw.get()).map_err(failed)?.id.is_some() {
+                    named.insert(id.clone());
                     serde_json::from_str(raw.get())
                 } else {
                     // Not through a map, which would drop a declaration that is there twice.
@@ -83,19 +88,22 @@ pub(super) fn parse_frame(path: &str, bytes: &[u8]) -> Result<(BTreeMap<String, 
                 let node: Node = node.map_err(failed)?;
                 Ok((id, node))
             };
-            (layers.into_iter().map(layer).collect::<Result<_>>()?, 2)
+            (layers.into_iter().map(layer).collect::<Result<_>>()?, named)
         }
     };
-    if nodes.iter().any(|(id, node)| node.id() != id) { Err(invalid()) } else { Ok((nodes, format)) }
+    if nodes.iter().any(|(id, node)| node.id() != id) { Err(invalid()) } else { Ok((nodes, named)) }
 }
 
-pub(super) fn frame_json(format: u32, nodes: &BTreeMap<&String, &Node>) -> Result<Vec<u8>> {
-    if format == 1 {
+/// `named` tells which layers say their ID.
+pub(super) fn frame_json(nodes: &BTreeMap<&String, &Node>, named: impl Fn(&str) -> bool) -> Result<Vec<u8>> {
+    if nodes.keys().all(|id| named(id)) {
         return json(nodes);
     }
     let layer = |(id, node): (&&String, &&Node)| {
         let mut layer = serde_json::to_value(node).map_err(error)?;
-        layer.as_object_mut().and_then(|fields| fields.shift_remove("id"));
+        if !named(id) {
+            layer.as_object_mut().and_then(|fields| fields.shift_remove("id"));
+        }
         Ok(((*id).clone(), layer))
     };
     json(&nodes.iter().map(layer).collect::<Result<BTreeMap<_, _>>>()?)
@@ -227,7 +235,7 @@ pub(super) fn write_document(doc: &Document, format: u32, assets: BTreeMap<Strin
                     stack.extend(index.children(id));
                 }
             }
-            emit(&format!("frames/{}.json", file_key(frame)), &frame_json(format, &nodes)?)?;
+            emit(&format!("frames/{}.json", file_key(frame)), &frame_json(&nodes, |_| format == 1)?)?;
         }
     }
     if written.len() != doc.nodes.len() {

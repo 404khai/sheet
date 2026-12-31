@@ -79,7 +79,7 @@ fn merge_file(path: &str, versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
             let [_, ours, theirs] = &records;
             // Sheet leaves an override behind when its layer goes. Only one that the merge put astray is lost.
             let kept = |instances: &BTreeMap<String, Instance>| astray(instances).is_subset(&(&astray(ours) | &astray(theirs)));
-            merged.filter(|instances| !linked_twice(&records) && kept(instances) && !cut_off(instances, ours, theirs)).map(|instances| json(&instances)).transpose()
+            merged.filter(|instances| !linked_twice(&records) && kept(instances) && !reshaped(instances, &records)).map(|instances| json(&instances)).transpose()
         }
         // After the others, because a design can be named Frames.
         _ if folder.ends_with("/frames") => merge_frame(name, versions),
@@ -95,11 +95,12 @@ fn linked_twice([base, ours, theirs]: &[BTreeMap<String, Instance>; 3]) -> bool 
     !new(ours, theirs).is_disjoint(&new(theirs, ours))
 }
 
-/// Whether one side linked a layer inside an instance that the other side deleted.
-fn cut_off(merged: &BTreeMap<String, Instance>, ours: &BTreeMap<String, Instance>, theirs: &BTreeMap<String, Instance>) -> bool {
+/// Whether one side linked a copy in an instance that has other layers on the other side, or is gone.
+fn reshaped(merged: &BTreeMap<String, Instance>, [base, ours, theirs]: &[BTreeMap<String, Instance>; 3]) -> bool {
     [(ours, theirs), (theirs, ours)].into_iter().any(|(side, other)| {
-        let gone: BTreeSet<_> = side.iter().filter(|(id, _)| !merged.contains_key(*id)).flat_map(|(_, instance)| instance.bindings.keys()).collect();
-        side.iter().any(|(id, instance)| merged.contains_key(id) && !other.contains_key(id) && gone.contains(&instance.root_id))
+        let changed = base.iter().filter(|(id, was)| other.get(*id).is_none_or(|is| is.bindings != was.bindings));
+        let copies: BTreeSet<_> = changed.flat_map(|(_, was)| was.bindings.keys()).collect();
+        side.iter().any(|(id, instance)| merged.contains_key(id) && !other.contains_key(id) && instance.bindings.keys().any(|live| copies.contains(live)))
     })
 }
 
@@ -152,9 +153,9 @@ fn merge_documents(mut docs: [Document; 3]) -> Result<Option<Document>> {
 }
 
 fn merge_frame(name: &str, versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
-    let files: [(BTreeMap<String, Node>, u32); 3] = read_as(versions, |bytes| parse_frame(name, bytes), |(nodes, format)| frame_json(*format, &nodes.iter().collect()))?;
+    let files: [(BTreeMap<String, Node>, BTreeSet<String>); 3] = read_as(versions, |bytes| parse_frame(name, bytes), |(nodes, named)| frame_json(&nodes.iter().collect(), |id| named.contains(id)))?;
     // A branch that upgraded the files stays upgraded.
-    let format = files[1].1.max(files[2].1);
+    let old = files[1..].iter().all(|(nodes, named)| nodes.len() == named.len());
     let files = files.map(|(nodes, _)| nodes);
     let root = |id: &str| name.strip_suffix(".json") == Some(&file_key(id));
     // A frame on an added page names that page, which has a file of its own.
@@ -174,7 +175,7 @@ fn merge_frame(name: &str, versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
         }
         doc
     });
-    merge_documents(docs)?.map(|doc| frame_json(format, &doc.nodes.iter().filter(|(id, _)| !pages.contains(*id)).collect())).transpose()
+    merge_documents(docs)?.map(|doc| frame_json(&doc.nodes.iter().filter(|(id, _)| !pages.contains(*id)).collect(), |_| old)).transpose()
 }
 
 fn merge_header(versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
