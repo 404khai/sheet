@@ -1,4 +1,10 @@
 {
+  "The project folder changed. Reconnect before sending.": "프로젝트 폴더가 변경되었습니다. 다시 연결한 후 보내세요.",
+  "Chat ready": "채팅 가능",
+  "Copy ACP install command": "ACP 설치 명령 복사",
+  "External only": "외부 전용",
+  "Install the CLI to chat": "채팅하려면 CLI 설치",
+  "Run the copied command in a terminal, then check the connection again.": "복사한 명령을 터미널에서 실행한 후 연결을 다시 확인하세요.",
   "Adapt for mobile": "모바일에 맞추기",
   "Back to chat": "채팅으로 돌아가기",
   "Create a mobile screen": "모바일 화면 만들기",

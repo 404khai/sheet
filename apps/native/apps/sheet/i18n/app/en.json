@@ -1,4 +1,10 @@
 {
+  "The project folder changed. Reconnect before sending.": "The project folder changed. Reconnect before sending.",
+  "Chat ready": "Chat ready",
+  "Copy ACP install command": "Copy ACP install command",
+  "External only": "External only",
+  "Install the CLI to chat": "Install the CLI to chat",
+  "Run the copied command in a terminal, then check the connection again.": "Run the copied command in a terminal, then check the connection again.",
   "Adapt for mobile": "Adapt for mobile",
   "Back to chat": "Back to chat",
   "Create a mobile screen": "Create a mobile screen",

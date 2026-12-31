@@ -1,4 +1,10 @@
 {
+  "The project folder changed. Reconnect before sending.": "プロジェクトフォルダが変更されました。再接続してから送信してください。",
+  "Chat ready": "チャット可能",
+  "Copy ACP install command": "ACPのインストールコマンドをコピー",
+  "External only": "外部のみ",
+  "Install the CLI to chat": "チャットにはCLIが必要です",
+  "Run the copied command in a terminal, then check the connection again.": "コピーしたコマンドをターミナルで実行し、接続を再確認してください。",
   "Adapt for mobile": "モバイル向けに調整",
   "Back to chat": "チャットに戻る",
   "Create a mobile screen": "モバイル画面を作成",

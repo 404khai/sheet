@@ -21,14 +21,18 @@ enum Source {
 
 fn prepare(name: String, data: &[u8], images: bool) -> Result<Attachment, String> {
     if image::guess_format(data).is_ok() {
-        if !images { return Err(tr!("This agent accepts text files only.").into()); }
+        if !images {
+            return Err(tr!("This agent accepts text files only.").into());
+        }
         let picture = pictures::prepare(name.clone(), data)?;
         let preview = pictures::pixels(&picture.thumbnail)?;
         let block = json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(picture.png)});
         Ok(Attachment { name, preview: Some(preview), block })
     } else {
-        let text = std::str::from_utf8(data).ok().filter(|s| s.len() <= 256 * 1024 && !s.contains('\0'))
-            .ok_or_else(|| tr!("Choose an image or a UTF-8 text file under 256 KB." ).to_owned())?;
+        let text = std::str::from_utf8(data)
+            .ok()
+            .filter(|s| s.len() <= 256 * 1024 && !s.contains('\0'))
+            .ok_or_else(|| tr!("Choose an image or a UTF-8 text file under 256 KB.").to_owned())?;
         let block = json!({"type":"text","text":format!("Attachment: {name}\n{text}")});
         Ok(Attachment { name, preview: None, block })
     }
@@ -37,18 +41,28 @@ fn prepare(name: String, data: &[u8], images: bool) -> Result<Attachment, String
 fn load(source: Source, images: bool) -> Result<Vec<Attachment>, String> {
     match source {
         Source::Image(image) => Ok(vec![prepare("Clipboard.png".into(), image.png(), images)?]),
-        Source::Files(files) => files.into_iter().map(|file| {
-            let mut data = Vec::new();
-            file.reader().and_then(|r| r.take(20 * 1024 * 1024 + 1).read_to_end(&mut data)).map_err(|e| e.to_string())?;
-            prepare(file.name().to_owned(), &data, images)
-        }).collect(),
+        Source::Files(files) => files
+            .into_iter()
+            .map(|file| {
+                let mut data = Vec::new();
+                file.reader()
+                    .and_then(|r| r.take(20 * 1024 * 1024 + 1).read_to_end(&mut data))
+                    .map_err(|e| e.to_string())?;
+                prepare(file.name().to_owned(), &data, images)
+            })
+            .collect(),
     }
 }
 
 impl Chat {
     fn attach(&mut self, source: Source) {
-        let count = match &source { Source::Files(files) => files.len(), Source::Image(_) => 1 };
-        if self.loading.is_some() || !self.ready { return; }
+        let count = match &source {
+            Source::Files(files) => files.len(),
+            Source::Image(_) => 1,
+        };
+        if self.loading.is_some() || !self.ready {
+            return;
+        }
         if self.attachments.len() + count > 4 {
             self.error = Some(tr!("Attach up to four files.").to_owned());
             return;
@@ -57,7 +71,9 @@ impl Chat {
         self.loading = Some(receive);
         self.error = None;
         let images = self.images;
-        let _ = sheet_render::workers::spawn_background(move || { let _ = send.send(load(source, images)); });
+        let _ = sheet_render::workers::spawn_background(move || {
+            let _ = send.send(load(source, images));
+        });
     }
 
     pub(super) fn poll_attachments(&mut self) -> bool {
@@ -94,12 +110,16 @@ pub(super) fn paste(s: &mut App, content: &ClipboardContent, _: &mut Tx) -> bool
         ed.chat.attach(Source::Image(image.clone()));
     } else if !content.files().is_empty() {
         ed.chat.attach(Source::Files(content.files().iter().map(FileHandle::from_path).collect()));
-    } else { return false; }
+    } else {
+        return false;
+    }
     true
 }
 
 pub(super) fn drop_files(s: &mut App, files: Vec<FileHandle>) {
-    if let Some(ed) = s.editor_mut() { ed.chat.attach(Source::Files(files)); }
+    if let Some(ed) = s.editor_mut() {
+        ed.chat.attach(Source::Files(files));
+    }
 }
 
 #[cfg(test)]
@@ -110,7 +130,7 @@ mod tests {
     fn only_explicit_bounded_text_or_supported_images_go_on_the_wire() {
         let file = prepare("brief.md".into(), b"Use blue", false).expect("text file");
         assert_eq!(file.block["text"], "Attachment: brief.md\nUse blue");
-        assert!(prepare("bad".into(), &[0,255], true).is_err());
+        assert!(prepare("bad".into(), &[0, 255], true).is_err());
         assert!(prepare("huge".into(), &vec![b'x'; 256 * 1024 + 1], false).is_err());
         let img = include_bytes!("../../icons/icon.png");
         assert!(prepare("icon.png".into(), img, false).is_err());

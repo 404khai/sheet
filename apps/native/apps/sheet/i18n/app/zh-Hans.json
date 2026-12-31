@@ -1,4 +1,10 @@
 {
+  "The project folder changed. Reconnect before sending.": "项目文件夹已更改。请重新连接后再发送。",
+  "Chat ready": "可聊天",
+  "Copy ACP install command": "复制 ACP 安装命令",
+  "External only": "仅限外部",
+  "Install the CLI to chat": "安装 CLI 后即可聊天",
+  "Run the copied command in a terminal, then check the connection again.": "在终端运行复制的命令，然后重新检查连接。",
   "Adapt for mobile": "适配移动端",
   "Back to chat": "返回聊天",
   "Create a mobile screen": "创建移动端界面",

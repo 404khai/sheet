@@ -478,6 +478,11 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
                 .on_press(move |s: &mut App| s.connect_agent(agent)),
             None => label(tr!("Checking…"), ty::SM, t.muted_fg),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let action = if app.prefs.agent_chat && let Some(scan) = report
+            && scan.configured[i] == Configuration::Current {
+            crate::chat::setup(t, agent, scan.commands[i])
+        } else { action };
         list = list.child(row().w_full().h(41.0).gap(10.0).items_center()
             .child(el().size(26.0, 26.0).center().child(agent_logo_color(agent, 20.0, t.ink)))
             .child(agents::client(t, app, settings, agent))

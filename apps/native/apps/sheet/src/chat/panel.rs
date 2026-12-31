@@ -1,72 +1,136 @@
-use rune::{El, ScrollSpec, SurfaceFit, Tx, col, el, row, text_input};
+use super::{App, Attachment, Chat, Editor, Turn, attachments, choose_mode, connect, settings};
 use crate::files::DropFiles;
 use crate::icons::{agent_logo_color, icon};
 use crate::menu::{Anchor, Item, Menu};
 use crate::theme::{Theme, mo, ty};
 use crate::widgets::{Felt, Seg, icon_button, label, secondary, segmented_commit};
-use super::{App, Attachment, Chat, Editor, Turn, attachments, choose_mode, connect, settings};
+use rune::{El, ScrollSpec, SurfaceFit, Tx, col, el, row, text_input};
 
 const BODY: rune::TextStyle = rune::TextStyle { weight: 400., ..ty::MEDIUM };
 
 pub(crate) fn preference(t: &Theme, app: &App) -> El {
-    let choices = [("canvas", tr!("Canvas")), ("chat", tr!("Canvas + Chat"))].into_iter()
-        .map(|(id, name)| Seg { id: id.into(), icon: None, label: name.into(), help: None }).collect();
+    let choices = [("canvas", tr!("Canvas")), ("chat", tr!("Canvas + Chat"))]
+        .into_iter()
+        .map(|(id, name)| Seg { id: id.into(), icon: None, label: name.into(), help: None })
+        .collect();
     let workspace = tr!("Workspace");
-    let switch = segmented_commit(t, "settings/agents/workspace", choices,
+    let switch = segmented_commit(
+        t,
+        "settings/agents/workspace",
+        choices,
         if app.prefs.agent_chat { "chat" } else { "canvas" },
-        |s, id, _| choose_mode(s, id == "chat")).w(238.).role("group").label(workspace);
+        |s, id, _| choose_mode(s, id == "chat"),
+    )
+    .w(238.)
+    .role("group")
+    .label(workspace);
     let busy = super::in_progress(app);
-    let hint = if busy { tr!("Finish or stop the active chat before switching layouts.") }
-        else { tr!("Chat with a local agent in the left sidebar. External agents work in both layouts.") };
+    let hint = if busy {
+        tr!("Finish or stop the active chat before switching layouts.")
+    } else {
+        tr!("Chat with a local agent in the left sidebar. External agents work in both layouts.")
+    };
     settings::setting(t, workspace, hint, switch.disabled(busy))
 }
 
 fn settings(s: &mut App) {
     s.open_settings();
-    if let Some(st) = &mut s.settings { st.section = settings::Section::Agents; }
+    if let Some(st) = &mut s.settings {
+        st.section = settings::Section::Agents;
+    }
 }
 
 pub(super) fn loading(t: &Theme, text: &str) -> El {
     let mut dots = row().gap(3.).h(18.).items_center();
     for i in 0..3 {
-        dots = dots.child(el().size(4.,4.).radius(2.).fill(t.selection)
-            .looping(rune::LoopSpec::opacity(1.05, i as f64 * 0.14, 0.24, 1.)));
+        dots = dots.child(el().size(4., 4.).radius(2.).fill(t.selection).looping(rune::LoopSpec::opacity(
+            1.05,
+            i as f64 * 0.14,
+            0.24,
+            1.,
+        )));
     }
-    row().gap(7.).items_center().role("status").child(dots).child(label(text.to_owned(),ty::SM,t.muted_fg).shrink().truncate())
+    row()
+        .gap(7.)
+        .items_center()
+        .role("status")
+        .child(dots)
+        .child(label(text.to_owned(), ty::SM, t.muted_fg).shrink().truncate())
 }
 
 pub(super) fn action(t: &Theme, key: &str, glyph: &'static str, text: &'static str) -> El {
-    row().key(key).label(text).focusable(true).h(28.).gap(5.).px(7.).items_center()
-        .radius(7.).hover(t.hover).felt().press_scale(mo::PRESS)
-        .child(icon(glyph, 14., t.muted_fg)).child(label(text, ty::SM, t.muted_fg))
+    row()
+        .key(key)
+        .label(text)
+        .focusable(true)
+        .h(28.)
+        .gap(5.)
+        .px(7.)
+        .items_center()
+        .radius(7.)
+        .hover(t.hover)
+        .felt()
+        .press_scale(mo::PRESS)
+        .child(icon(glyph, 14., t.muted_fg))
+        .child(label(text, ty::SM, t.muted_fg))
 }
 
 // The same selection handles and pointer as the canvas, framing a speech bubble.
 fn mark(t: &Theme) -> El {
     let ink = t.selection;
-    let mut art = crate::widgets::blank_canvas(t).size(174., 82.).fill(rune::Color::TRANSPARENT)
-        .mask_fade_x(0.27,0.27).a11y_hidden().inert().animated_changes();
-    let mut frame = el().size(64.,48.).absolute(55.,13.).border(1.,ink.alpha(0.7)).center()
-        .child(icon("message-square",40.,ink))
-        .child(row().absolute(23.,21.).gap(3.).children((0..3).map(|_| el().size(4.,4.).radius(2.).fill(rune::Color::WHITE))));
-    for (x,y) in [(0.,0.),(64.,0.),(0.,48.),(64.,48.)] {
-        frame = frame.child(el().absolute(x-3.,y-3.).size(6.,6.).radius(1.).fill(t.float).border(1.,ink));
+    let mut art = crate::widgets::blank_canvas(t)
+        .size(174., 82.)
+        .fill(rune::Color::TRANSPARENT)
+        .mask_fade_x(0.27, 0.27)
+        .a11y_hidden()
+        .inert()
+        .animated_changes();
+    let mut frame = el()
+        .size(64., 48.)
+        .absolute(55., 13.)
+        .border(1., ink.alpha(0.7))
+        .center()
+        .child(icon("message-square", 40., ink))
+        .child(
+            row()
+                .absolute(23., 21.)
+                .gap(3.)
+                .children((0..3).map(|_| el().size(4., 4.).radius(2.).fill(rune::Color::WHITE))),
+        );
+    for (x, y) in [(0., 0.), (64., 0.), (0., 48.), (64., 48.)] {
+        frame = frame.child(el().absolute(x - 3., y - 3.).size(6., 6.).radius(1.).fill(t.float).border(1., ink));
     }
-    art = art.child(frame.key("chat/selection").transition(rune::Transition::scale(0.9).combined(rune::Transition::opacity()))
-        .transition_motion(mo::ENTER,mo::EXIT).enter_in_instant());
-    art.child(crate::icons::cursor_mark(26.,rune::Color::srgb(0xff754b)).absolute(109.,49.).key("chat/cursor")
-        .transition(rune::Transition::offset(8.,6.).combined(rune::Transition::opacity())).enter_delay(0.07)
-        .transition_motion(mo::ENTER,mo::EXIT).enter_in_instant())
+    art = art.child(
+        frame
+            .key("chat/selection")
+            .transition(rune::Transition::scale(0.9).combined(rune::Transition::opacity()))
+            .transition_motion(mo::ENTER, mo::EXIT)
+            .enter_in_instant(),
+    );
+    art.child(
+        crate::icons::cursor_mark(26., rune::Color::srgb(0xff754b))
+            .absolute(109., 49.)
+            .key("chat/cursor")
+            .transition(rune::Transition::offset(8., 6.).combined(rune::Transition::opacity()))
+            .enter_delay(0.07)
+            .transition_motion(mo::ENTER, mo::EXIT)
+            .enter_in_instant(),
+    )
 }
 
 fn arrive(e: El) -> El {
-    e.transition(rune::Transition::offset(0.,5.).combined(rune::Transition::opacity()))
-        .transition_motion(mo::ENTER,rune::Anim::INSTANT).enter_in_instant()
+    e.transition(rune::Transition::offset(0., 5.).combined(rune::Transition::opacity()))
+        .transition_motion(mo::ENTER, rune::Anim::INSTANT)
+        .enter_in_instant()
 }
 
 fn chooser(t: &Theme, app: &App, width: f32) -> El {
     let providers = app.providers.ready.as_deref().unwrap_or_default();
-    let mut list = col().w((width - 40.).min(280.)).gap(7.).items_center().animated_changes()
+    let mut list = col()
+        .w((width - 40.).min(280.))
+        .gap(7.)
+        .items_center()
+        .animated_changes()
         .child(mark(t))
         .child(label(tr!("Choose an agent"), ty::TITLE, t.ink).mb(11.));
     if app.providers.scanning.is_some() || app.providers.ready.is_none() {
@@ -77,39 +141,90 @@ fn chooser(t: &Theme, app: &App, width: f32) -> El {
         } else {
             tr!("Set up a local agent in Settings. Claude Code and Codex also need their ACP adapter on your PATH.")
         };
-        list = list.child(label(message, BODY, t.muted_fg).wrap().w_full().mb(6.))
-            .child(secondary(t, "chat/rescan", tr!("Check again")).on_press(|s: &mut App| s.providers.scan(s.agent_endpoint())));
+        list = list.child(label(message, BODY, t.muted_fg).wrap().w_full().mb(6.)).child(
+            secondary(t, "chat/rescan", tr!("Check again"))
+                .on_press(|s: &mut App| s.providers.scan(s.agent_endpoint())),
+        );
     } else {
         for (index, p) in providers.iter().enumerate() {
             let provider = p.clone();
             let agent = p.agent;
-            list = list.child(arrive(row().key(format!("chat/start/{}", agent.id())).label(agent.label())
-                .help(p.executable.display().to_string()).h(49.).w_full().px(14.).gap(12.).items_center()
-                .focusable(true).radius(13.).continuous_corners().fill(t.field).hover(t.secondary)
-                .felt().press_scale(mo::PRESS).motion(mo::HOVER).hover_group_pointer()
-                .child(el().size(24.,24.).center().group_scale(1.1).group_motion(mo::LIFT,mo::HOVER)
-                    .child(agent_logo_color(agent, 21., t.ink)))
-                .child(label(agent.label(), ty::MEDIUM, t.ink).grow(1.))
-                .child(icon("arrow-right", 14., t.muted_fg).group_color(t.ink)))
+            list = list.child(
+                arrive(
+                    row()
+                        .key(format!("chat/start/{}", agent.id()))
+                        .label(agent.label())
+                        .help(p.executable.display().to_string())
+                        .h(49.)
+                        .w_full()
+                        .px(14.)
+                        .gap(12.)
+                        .items_center()
+                        .focusable(true)
+                        .radius(13.)
+                        .continuous_corners()
+                        .fill(t.field)
+                        .hover(t.secondary)
+                        .felt()
+                        .press_scale(mo::PRESS)
+                        .motion(mo::HOVER)
+                        .hover_group_pointer()
+                        .child(
+                            el().size(24., 24.)
+                                .center()
+                                .group_scale(1.1)
+                                .group_motion(mo::LIFT, mo::HOVER)
+                                .child(agent_logo_color(agent, 21., t.ink)),
+                        )
+                        .child(label(agent.label(), ty::MEDIUM, t.ink).grow(1.))
+                        .child(icon("arrow-right", 14., t.muted_fg).group_color(t.ink)),
+                )
                 .enter_delay(0.035 * index as f32)
-                .on_press(move |s: &mut App, tx: &mut Tx| connect(s, provider.clone(), tx)));
+                .on_press(move |s: &mut App, tx: &mut Tx| connect(s, provider.clone(), tx)),
+            );
         }
     }
-    let footer = row().w_full().justify_center().child(action(t,"chat/settings","settings",tr!("Manage agents")).on_press(settings));
-    col().key("chat/picker").w_full().min_h(0.).grow(1.).pb(14.)
-        .children(app.editor().is_some_and(|e| e.chat.choosing).then(|| row().w_full().px(10.)
-            .child(action(t,"chat/back","chevron-left",tr!("Back to chat")).on_press(|s: &mut App| {
-                if let Some(ed) = s.editor_mut() { ed.chat.choosing = false; }
-            }))))
-        .child(col().key("chat/chooser").w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default())
-            .items_center().child(el().grow(1.)).child(list.py(16.)).child(el().grow(1.)))
+    let footer = row()
+        .w_full()
+        .justify_center()
+        .child(action(t, "chat/settings", "settings", tr!("Manage agents")).on_press(settings));
+    col()
+        .key("chat/picker")
+        .w_full()
+        .min_h(0.)
+        .grow(1.)
+        .pb(14.)
+        .children(app.editor().is_some_and(|e| e.chat.choosing).then(|| {
+            row().w_full().px(10.).child(action(t, "chat/back", "chevron-left", tr!("Back to chat")).on_press(
+                |s: &mut App| {
+                    if let Some(ed) = s.editor_mut() {
+                        ed.chat.choosing = false;
+                    }
+                },
+            ))
+        }))
+        .child(
+            col()
+                .key("chat/chooser")
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec::default())
+                .items_center()
+                .child(el().grow(1.))
+                .child(list.py(16.))
+                .child(el().grow(1.)),
+        )
         .child(footer)
 }
 
 fn model_picker(s: &mut App) {
     let Some(ed) = s.editor() else { return };
     let mut menu = Menu::new(Anchor::Above("chat/model".into()), |s, value, _| {
-        if let Some(ed) = s.editor_mut() && !ed.chat.busy() && let Some(session) = &ed.chat.session {
+        if let Some(ed) = s.editor_mut()
+            && !ed.chat.busy()
+            && let Some(session) = &ed.chat.session
+        {
             ed.chat.switching = true;
             session.model(value.into());
         }
@@ -124,17 +239,36 @@ fn model_picker(s: &mut App) {
 fn strip(t: &Theme, items: &[Attachment], editing: bool) -> El {
     let mut strip = row().key("chat/attachments").w_full().items_center().gap(6.).animated_changes();
     for (i, a) in items.iter().enumerate() {
-        let mut tile = el().size(42.,42.).radius(8.).clip_rounded(8.).center().fill(t.secondary).help(a.name.clone());
+        let mut tile = el().size(42., 42.).radius(8.).clip_rounded(8.).center().fill(t.secondary).help(a.name.clone());
         tile = match &a.preview {
             Some(px) => tile.pixels_fit(px, SurfaceFit::Fill),
-            None => tile.child(col().w_full().items_center().child(icon("file", 14., t.ink))
-                .child(label(a.name.clone(), ty::XS, t.ink).max_w(38.).truncate())),
+            None => tile.child(
+                col()
+                    .w_full()
+                    .items_center()
+                    .child(icon("file", 14., t.ink))
+                    .child(label(a.name.clone(), ty::XS, t.ink).max_w(38.).truncate()),
+            ),
         };
         if editing {
-            tile = tile.key(format!("chat/remove/{i}")).focusable(true).label(tr!("Remove {{0}}", a.name))
-                .child(el().size(16.,16.).absolute(25.,1.).center().radius(8.).fill(t.float).child(icon("x",11.,t.ink)))
-                .on_press(move |s: &mut App| if let Some(ed) = s.editor_mut() && i < ed.chat.attachments.len() {
-                    ed.chat.attachments.remove(i);
+            tile = tile
+                .key(format!("chat/remove/{i}"))
+                .focusable(true)
+                .label(tr!("Remove {{0}}", a.name))
+                .child(
+                    el().size(16., 16.)
+                        .absolute(25., 1.)
+                        .center()
+                        .radius(8.)
+                        .fill(t.float)
+                        .child(icon("x", 11., t.ink)),
+                )
+                .on_press(move |s: &mut App| {
+                    if let Some(ed) = s.editor_mut()
+                        && i < ed.chat.attachments.len()
+                    {
+                        ed.chat.attachments.remove(i);
+                    }
                 });
         }
         strip = strip.child(arrive(tile));
@@ -142,56 +276,143 @@ fn strip(t: &Theme, items: &[Attachment], editing: bool) -> El {
     strip
 }
 
-fn submit(s: &mut App, tx: &mut Tx) { s.with_editor(|ed, db| ed.ask(db,tx)); }
+fn submit(s: &mut App, tx: &mut Tx) {
+    s.with_editor(|ed, db| ed.ask(db, tx));
+}
 
 fn composer(t: &Theme, ed: &Editor) -> El {
     let c = &ed.chat;
-    let input = text_input(&c.draft, BODY).key("chat/draft").label(tr!("Message agent")).w_full().color(t.ink)
+    let input = text_input(&c.draft, BODY)
+        .key("chat/draft")
+        .label(tr!("Message agent"))
+        .w_full()
+        .color(t.ink)
         .placeholder(tr!("Ask for a design change…"), t.muted_fg)
         .on_input_paste(attachments::paste)
         .on_edit(|s: &mut App| s.editor_edit(|ed| Some(&mut ed.chat.draft)))
         .on_submit(submit);
-    let mut form = col().key("chat/composer").w_full().padding(10.).gap(9.).radius(16.).continuous_corners()
-        .fill(t.float).border(1.,t.input).focus_within_ring(1.3,0.,t.selection.alpha(0.72)).animated_changes()
-        .on_files(|_,_,_,_| (), |s,_,files,_| attachments::drop_files(s,files));
+    let mut form = col()
+        .key("chat/composer")
+        .w_full()
+        .padding(10.)
+        .gap(9.)
+        .radius(16.)
+        .continuous_corners()
+        .fill(t.float)
+        .border(1., t.input)
+        .focus_within_ring(1.3, 0., t.selection.alpha(0.72))
+        .animated_changes()
+        .on_files(|_, _, _, _| (), |s, _, files, _| attachments::drop_files(s, files));
     if let Some(turn) = c.follow.and_then(|i| c.turns.get(i)) {
-        form = form.child(row().w_full().gap(5.).items_center().child(icon("message-square",13.,t.selection))
-            .child(label(turn.question.clone(),ty::SM,t.muted_fg).grow(1.).min_w(0.).truncate())
-            .child(icon_button(t,"chat/unfollow","x",tr!("Cancel")).size(18.,18.)
-                .on_press(|s: &mut App| if let Some(ed) = s.editor_mut() { ed.chat.follow = None; })));
+        form = form.child(
+            row()
+                .w_full()
+                .gap(5.)
+                .items_center()
+                .child(icon("message-square", 13., t.selection))
+                .child(label(turn.question.clone(), ty::SM, t.muted_fg).grow(1.).min_w(0.).truncate())
+                .child(icon_button(t, "chat/unfollow", "x", tr!("Cancel")).size(18., 18.).on_press(|s: &mut App| {
+                    if let Some(ed) = s.editor_mut() {
+                        ed.chat.follow = None;
+                    }
+                })),
+        );
     }
     if let Some(id) = &ed.selected {
         let name = ed.doc.layer_name(id);
         let count = ed.selection().count();
         let name = if count > 1 { tr!("{{0}} layers", count) } else { name };
-        form = form.child(row().key("chat/selection").gap(5.).items_center().px(6.).h(23.).radius(7.).fill(t.selection.alpha(0.09))
-            .child(icon("layers", 13., t.selection)).child(label(name, ty::SM, t.selection).shrink().min_w(0.).truncate()));
+        form = form.child(
+            row()
+                .key("chat/selection")
+                .gap(5.)
+                .items_center()
+                .px(6.)
+                .h(23.)
+                .radius(7.)
+                .fill(t.selection.alpha(0.09))
+                .child(icon("layers", 13., t.selection))
+                .child(label(name, ty::SM, t.selection).shrink().min_w(0.).truncate()),
+        );
     }
-    if !c.attachments.is_empty() { form = form.child(strip(t, &c.attachments, true)); }
-    if c.loading.is_some() { form = form.child(loading(t,tr!("Loading…"))); }
-    let mut controls = row().key("chat/controls").w_full().items_center().gap(5.).animated_changes()
-        .child(icon_button(t, "chat/attach", "plus", tr!("Attach files")).label(tr!("Attach files"))
-            .disabled(!c.ready || c.loading.is_some() || c.attachments.len() >= 4).on_press(attachments::pick))
+    if !c.attachments.is_empty() {
+        form = form.child(strip(t, &c.attachments, true));
+    }
+    if c.loading.is_some() {
+        form = form.child(loading(t, tr!("Loading…")));
+    }
+    let mut controls = row()
+        .key("chat/controls")
+        .w_full()
+        .items_center()
+        .gap(5.)
+        .animated_changes()
+        .child(
+            icon_button(t, "chat/attach", "plus", tr!("Attach files"))
+                .label(tr!("Attach files"))
+                .disabled(!c.ready || c.loading.is_some() || c.attachments.len() >= 4)
+                .on_press(attachments::pick),
+        )
         .child(el().grow(1.));
-    let model = c.models.choices.iter().find(|(id,_)| id == &c.models.current).map(|(_,n)| n.as_str()).unwrap_or(&c.models.current);
+    let model = c
+        .models
+        .choices
+        .iter()
+        .find(|(id, _)| id == &c.models.current)
+        .map(|(_, n)| n.as_str())
+        .unwrap_or(&c.models.current);
     if !model.is_empty() {
         let name = if c.switching { tr!("Switching…") } else { model };
-        controls = controls.child(row().key("chat/model").label(tr!("Choose model")).help(model.to_owned())
-            .h(28.).shrink().min_w(0.).px(6.).items_center().gap(4.).radius(7.).focusable(true).hover(t.hover)
-            .disabled(c.busy() || c.models.choices.is_empty())
-            .child(label(name.to_owned(), ty::SM, t.ink).truncate().shrink().min_w(0.))
-            .child(icon("chevron-down", 12., t.muted_fg)).on_press(model_picker));
+        controls = controls.child(
+            row()
+                .key("chat/model")
+                .label(tr!("Choose model"))
+                .help(model.to_owned())
+                .h(28.)
+                .shrink()
+                .min_w(0.)
+                .px(6.)
+                .items_center()
+                .gap(4.)
+                .radius(7.)
+                .focusable(true)
+                .hover(t.hover)
+                .disabled(c.busy() || c.models.choices.is_empty())
+                .child(label(name.to_owned(), ty::SM, t.ink).truncate().shrink().min_w(0.))
+                .child(icon("chevron-down", 12., t.muted_fg))
+                .on_press(model_picker),
+        );
     }
-    let button = el().size(29.,29.).radius(14.5).focusable(true).felt().press_scale(0.9).center().motion(mo::HOVER)
+    let button = el()
+        .size(29., 29.)
+        .radius(14.5)
+        .focusable(true)
+        .felt()
+        .press_scale(0.9)
+        .center()
+        .motion(mo::HOVER)
         .transition(rune::Transition::scale(0.88).combined(rune::Transition::opacity()))
-        .transition_motion(mo::ENTER,rune::Anim::INSTANT);
+        .transition_motion(mo::ENTER, rune::Anim::INSTANT);
     let send = if c.started.is_some() {
-        button.key("chat/stop").label(tr!("Stop response")).help(tr!("Stop response")).fill(t.ink).disabled(c.stopping)
+        button
+            .key("chat/stop")
+            .label(tr!("Stop response"))
+            .help(tr!("Stop response"))
+            .fill(t.ink)
+            .disabled(c.stopping)
             .child(icon("stop", 14., t.surface))
-            .on_press(|s: &mut App| if let Some(ed) = s.editor_mut() { ed.chat.cancel(); })
+            .on_press(|s: &mut App| {
+                if let Some(ed) = s.editor_mut() {
+                    ed.chat.cancel();
+                }
+            })
     } else {
-        button.key("chat/send").label(tr!("Send message")).help(tr!("Send message"))
-            .fill(if c.can_send() { t.selection } else { t.secondary }).disabled(!c.can_send())
+        button
+            .key("chat/send")
+            .label(tr!("Send message"))
+            .help(tr!("Send message"))
+            .fill(if c.can_send() { t.selection } else { t.secondary })
+            .disabled(!c.can_send())
             .child(icon("send", 16., if c.can_send() { rune::Color::WHITE } else { t.muted_fg }))
             .on_press(submit)
     };
@@ -201,54 +422,102 @@ fn composer(t: &Theme, ed: &Editor) -> El {
 fn turn(t: &Theme, ed: &Editor, msg: &Turn, i: usize, width: f32) -> El {
     let mut prompt = col().max_w_frac(0.94).gap(5.).radius(14.).continuous_corners().px(12.).py(9.).fill(t.field);
     if !msg.selection.is_empty() {
-        prompt = prompt.child(row().gap(4.).items_center().child(icon("layers", 12., t.muted_fg))
-            .child(label(msg.selection.clone(), ty::XS, t.muted_fg).shrink().min_w(0.).truncate()));
+        prompt = prompt.child(
+            row()
+                .gap(4.)
+                .items_center()
+                .child(icon("layers", 12., t.muted_fg))
+                .child(label(msg.selection.clone(), ty::XS, t.muted_fg).shrink().min_w(0.).truncate()),
+        );
     }
-    if !msg.attachments.is_empty() { prompt = prompt.child(strip(t, &msg.attachments, false)); }
-    if !msg.question.is_empty() { prompt = prompt.child(label(msg.question.clone(), BODY, t.ink).wrap().selectable(true)); }
+    if !msg.attachments.is_empty() {
+        prompt = prompt.child(strip(t, &msg.attachments, false));
+    }
+    if !msg.question.is_empty() {
+        prompt = prompt.child(label(msg.question.clone(), BODY, t.ink).wrap().selectable(true));
+    }
     let mut body = arrive(col().key(format!("chat/turn/{i}")).w_full().gap(12.).animated_changes())
         .child(row().w_full().justify_end().child(prompt));
     if !msg.steps.is_empty() {
         let count = msg.steps.len();
         let summary = if count == 1 { tr!("1 step").to_owned() } else { tr!("{{0}} steps", count) };
-        let summary = if msg.stop.is_some() || msg.seconds > 0 { tr!("{{0}} · {{1}}s", summary, msg.seconds) } else { summary };
-        body = body.child(row().key(format!("chat/steps/{i}")).h(22.).items_center().gap(4.).focusable(true)
-            .child(icon(if msg.expanded { "chevron-down" } else { "chevron-right" }, 12., t.muted_fg))
-            .child(label(summary, ty::SM, t.muted_fg)).on_press(move |s: &mut App| {
-                if let Some(m) = s.editor_mut().and_then(|ed| ed.chat.turns.get_mut(i)) { m.expanded = !m.expanded; }
-            }));
+        let summary =
+            if msg.stop.is_some() || msg.seconds > 0 { tr!("{{0}} · {{1}}s", summary, msg.seconds) } else { summary };
+        body = body.child(
+            row()
+                .key(format!("chat/steps/{i}"))
+                .h(22.)
+                .items_center()
+                .gap(4.)
+                .focusable(true)
+                .child(icon(if msg.expanded { "chevron-down" } else { "chevron-right" }, 12., t.muted_fg))
+                .child(label(summary, ty::SM, t.muted_fg))
+                .on_press(move |s: &mut App| {
+                    if let Some(m) = s.editor_mut().and_then(|ed| ed.chat.turns.get_mut(i)) {
+                        m.expanded = !m.expanded;
+                    }
+                }),
+        );
         if msg.expanded {
             for step in &msg.steps {
                 let (glyph, color) = match step.status.as_deref() {
-                    Some("failed") => ("x",t.destructive),
-                    Some("completed") => ("check",t.success),
-                    _ => ("loader-ring",t.muted_fg),
+                    Some("failed") => ("x", t.destructive),
+                    Some("completed") => ("check", t.success),
+                    _ => ("loader-ring", t.muted_fg),
                 };
-                let status = icon(glyph,12.,color);
-                let status = if glyph == "loader-ring" && msg.stop.is_none() { status.looping(rune::LoopSpec::rotation(0.9)) } else { status };
-                body = body.child(arrive(row().key(format!("chat/step/{}",step.id)).w_full().items_center().gap(6.).pl(5.)).child(status)
-                    .child(label(step.title.as_deref().unwrap_or(&step.id).to_owned(),ty::SM,t.muted_fg).min_w(0.).grow(1.).wrap()));
+                let status = icon(glyph, 12., color);
+                let status = if glyph == "loader-ring" && msg.stop.is_none() {
+                    status.looping(rune::LoopSpec::rotation(0.9))
+                } else {
+                    status
+                };
+                body = body.child(
+                    arrive(row().key(format!("chat/step/{}", step.id)).w_full().items_center().gap(6.).pl(5.))
+                        .child(status)
+                        .child(
+                            label(step.title.as_deref().unwrap_or(&step.id).to_owned(), ty::SM, t.muted_fg)
+                                .min_w(0.)
+                                .grow(1.)
+                                .wrap(),
+                        ),
+                );
             }
         }
     }
     if !msg.reply.is_empty() {
-        let style = rune_kit_core::MarkdownStyle::neutral(t.dark).text(t.ink).muted(t.muted_fg)
-            .body_font(BODY).heading_font(1,ty::TITLE).heading_font(2,ty::MEDIUM).heading_font(3,ty::MEDIUM)
-            .list(17.,4.).paragraph_margin(0.,7.).code_block_font(ty::MONO_SM).inline_code_bg(t.field);
+        let style = rune_kit_core::MarkdownStyle::neutral(t.dark)
+            .text(t.ink)
+            .muted(t.muted_fg)
+            .body_font(BODY)
+            .heading_font(1, ty::TITLE)
+            .heading_font(2, ty::MEDIUM)
+            .heading_font(3, ty::MEDIUM)
+            .list(17., 4.)
+            .paragraph_margin(0., 7.)
+            .code_block_font(ty::MONO_SM)
+            .inline_code_bg(t.field);
         let streaming = msg.stop.is_none();
         let reply = rune_kit_core::Markdown::new(msg.reply.clone()).selectable(true).streaming(streaming);
-        let reply = if streaming && !ed.agent_motion.reduced.get() { reply.reveal(0.13) }
-            else { reply.streaming_motion(false) };
+        let reply = if streaming && !ed.agent_motion.reduced.get() {
+            reply.reveal(0.13)
+        } else {
+            reply.streaming_motion(false)
+        };
         body = body.child(arrive(reply.render(&style).key("chat/reply").w_full().min_w(0.)));
     }
     body = body.children(super::review::card(t, ed, i, width));
     match msg.stop.as_deref() {
         None if !ed.chat.permissions.is_empty() => body,
         None => {
-            let progress = msg.steps.iter().rev().find(|step| !matches!(step.status.as_deref(),Some("completed"|"failed")))
-                .and_then(|step| step.title.as_deref()).unwrap_or(tr!("Working…"));
+            let progress = msg
+                .steps
+                .iter()
+                .rev()
+                .find(|step| !matches!(step.status.as_deref(), Some("completed" | "failed")))
+                .and_then(|step| step.title.as_deref())
+                .unwrap_or(tr!("Working…"));
             body.child(loading(t, if ed.chat.stopping { tr!("Stopping…") } else { progress }).key("chat/progress"))
-        },
+        }
         Some("cancelled") => body.child(label(tr!("Stopped"), ty::SM, t.muted_fg)),
         Some("end_turn" | "error") => body,
         Some(reason) => body.child(label(tr!("Stopped · {{0}}", reason), ty::SM, t.muted_fg)),
@@ -260,80 +529,189 @@ fn permission(t: &Theme, c: &Chat) -> Option<El> {
     let mut card = arrive(col().key("chat/permit").w_full().padding(12.).gap(8.).fill(t.field).radius(12.))
         .child(label(tr!("Permission requested"), ty::LABEL, t.muted_fg))
         .child(label(p.title.clone(), ty::MEDIUM, t.ink).w_full().wrap());
-    if !p.detail.is_empty() { card = card.child(label(p.detail.clone(),ty::MONO_XS,t.ink).w_full().wrap().selectable(true)); }
+    if !p.detail.is_empty() {
+        card = card.child(label(p.detail.clone(), ty::MONO_XS, t.ink).w_full().wrap().selectable(true));
+    }
     for (id, name) in &p.options {
         let option = id.clone();
-        card = card.child(secondary(t, &format!("chat/permission/{id}"), name.clone()).w_full()
-            .on_press(move |s: &mut App| if let Some(e) = s.editor_mut() { e.chat.answer(Some(option.clone())); }));
+        card = card.child(secondary(t, &format!("chat/permission/{id}"), name.clone()).w_full().on_press(
+            move |s: &mut App| {
+                if let Some(e) = s.editor_mut() {
+                    e.chat.answer(Some(option.clone()));
+                }
+            },
+        ));
     }
-    if !p.options.is_empty() { return Some(card); }
-    Some(card.child(secondary(t, "chat/deny", tr!("Cancel")).w_full()
-        .on_press(|s: &mut App| if let Some(e) = s.editor_mut() { e.chat.answer(None); })))
+    if !p.options.is_empty() {
+        return Some(card);
+    }
+    Some(card.child(secondary(t, "chat/deny", tr!("Cancel")).w_full().on_press(|s: &mut App| {
+        if let Some(e) = s.editor_mut() {
+            e.chat.answer(None);
+        }
+    })))
 }
 
 pub(crate) fn view(t: &Theme, app: &App, ed: &Editor, width: f32) -> El {
     let c = &ed.chat;
     let Some(provider) = c.provider.as_ref().filter(|_| !c.choosing) else { return chooser(t, app, width) };
     let agent = provider.agent;
-    let header = row().w_full().h(42.).pl(6.).items_center().gap(8.)
+    let header = row()
+        .w_full()
+        .h(42.)
+        .pl(6.)
+        .items_center()
+        .gap(8.)
         .child(agent_logo_color(agent, 18., t.ink))
         .child(label(agent.label(), ty::MEDIUM, t.ink).grow(1.).min_w(0.).truncate())
-        .child(icon_button(t, "chat/new", "pencil-line", tr!("New chat")).label(tr!("New chat"))
-            .disabled(c.started.is_some() || !c.permissions.is_empty())
-            .on_press(|s: &mut App| {
-                if let Some(ed) = s.editor_mut() { ed.chat.choosing = true; }
-                s.providers.scan(s.agent_endpoint());
-            }))
-        .child(icon_button(t,"chat/settings","settings",tr!("Manage agents")).on_press(settings));
-    let mut thread = col().key("chat/thread").w_full().grow(1.).min_h(0.).px(5.).py(12.).gap(22.)
-        .animated_changes().scroll(ScrollSpec::default())
+        .child(
+            icon_button(t, "chat/new", "pencil-line", tr!("New chat"))
+                .label(tr!("New chat"))
+                .disabled(c.started.is_some() || !c.permissions.is_empty())
+                .on_press(|s: &mut App| {
+                    if let Some(ed) = s.editor_mut() {
+                        ed.chat.choosing = true;
+                    }
+                    s.providers.scan(s.agent_endpoint());
+                }),
+        )
+        .child(icon_button(t, "chat/settings", "settings", tr!("Manage agents")).on_press(settings));
+    let mut thread = col()
+        .key("chat/thread")
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .px(5.)
+        .py(12.)
+        .gap(22.)
+        .animated_changes()
+        .scroll(ScrollSpec::default())
         .maintain_visible_content_position(rune::MaintainVisibleContentPosition::follow_bottom(28.))
         .scroll_edge_fade(8.);
     if c.turns.is_empty() && c.session.is_some() {
         thread = thread.child(el().grow(1.)).child(starters(t, ed)).child(el().grow(1.));
     }
-    for (i, msg) in c.turns.iter().enumerate() { thread = thread.child(turn(t, ed, msg, i, width)); }
-    thread = thread.children(permission(t,c));
+    for (i, msg) in c.turns.iter().enumerate() {
+        thread = thread.child(turn(t, ed, msg, i, width));
+    }
+    thread = thread.children(permission(t, c));
     if let Some(error) = &c.error {
-        let mut note = col().w_full().gap(8.).child(label(error.clone(), ty::SM, t.destructive).wrap().w_full().selectable(true));
+        let mut note =
+            col().w_full().gap(8.).child(label(error.clone(), ty::SM, t.destructive).wrap().w_full().selectable(true));
         if c.session.is_none() {
             let retry = provider.clone();
-            note = note.child(label(tr!("Check the agent’s sign-in and ACP setup, then reconnect."),ty::SM,t.muted_fg).w_full().wrap())
-                .child(secondary(t, "chat/retry", tr!("Reconnect")).on_press(move |s: &mut App, tx: &mut Tx| connect(s, retry.clone(), tx)));
+            note = note
+                .child(
+                    label(tr!("Check the agent’s sign-in and ACP setup, then reconnect."), ty::SM, t.muted_fg)
+                        .w_full()
+                        .wrap(),
+                )
+                .child(
+                    secondary(t, "chat/retry", tr!("Reconnect"))
+                        .on_press(move |s: &mut App, tx: &mut Tx| connect(s, retry.clone(), tx)),
+                );
         }
         thread = thread.child(note);
     }
     arrive(col().key("chat/session").w_full().px(10.).pb(10.).min_h(0.).grow(1.))
-        .child(header).child(thread).child(composer(t,ed))
+        .child(header)
+        .child(thread)
+        .child(composer(t, ed))
 }
 
 fn starters(t: &Theme, ed: &Editor) -> El {
     let c = &ed.chat;
     if !c.ready {
-        return row().w_full().justify_center().child(loading(t,tr!("Connecting…")));
+        return row().w_full().justify_center().child(loading(t, tr!("Connecting…")));
     }
     let blank = ed.doc.nodes.is_empty();
-    let options = if blank { [
-        ("frame-tool",tr!("Start a landing page"),tr!("Design a landing page for ")),
-        ("layers",tr!("Create a mobile screen"),tr!("Create a mobile screen for ")),
-    ] } else { [
-        ("layers",tr!("Review the layout"),tr!("Review the layout and suggest three ways to improve the visual hierarchy.")),
-        ("frame-tool",tr!("Adapt for mobile"),tr!("Create a mobile version next to the original, keeping its visual style.")),
-    ] };
-    let mut group = col().w_full().gap(6.).items_center()
-        .child(label(tr!("What should we design?"),ty::TITLE,t.ink).mb(8.));
-    for (i,(glyph,name,prompt)) in options.into_iter().enumerate() {
-        group = group.child(row().key(format!("chat/suggest/{i}")).gap(7.).h(32.).px(12.).radius(16.).items_center()
-            .focusable(true).label(name).hover(t.secondary).fill(t.field).felt().press_scale(mo::PRESS)
-            .child(icon(glyph,14.,t.muted_fg)).child(label(name,ty::SM,t.ink))
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                if let Some(ed) = s.editor_mut() {
-                    let draft = &mut ed.chat.draft;
-                    let prefix = draft.text.trim_end();
-                    *draft = rune::TextEdit::new(if prefix.is_empty() { prompt.to_owned() } else { format!("{prefix}\n{prompt}") });
-                    tx.focus("chat/draft",false);
-                }
-            }));
+    let options = if blank {
+        [
+            ("frame-tool", tr!("Start a landing page"), tr!("Design a landing page for ")),
+            ("layers", tr!("Create a mobile screen"), tr!("Create a mobile screen for ")),
+        ]
+    } else {
+        [
+            (
+                "layers",
+                tr!("Review the layout"),
+                tr!("Review the layout and suggest three ways to improve the visual hierarchy."),
+            ),
+            (
+                "frame-tool",
+                tr!("Adapt for mobile"),
+                tr!("Create a mobile version next to the original, keeping its visual style."),
+            ),
+        ]
+    };
+    let mut group =
+        col().w_full().gap(6.).items_center().child(label(tr!("What should we design?"), ty::TITLE, t.ink).mb(8.));
+    for (i, (glyph, name, prompt)) in options.into_iter().enumerate() {
+        group = group.child(
+            row()
+                .key(format!("chat/suggest/{i}"))
+                .gap(7.)
+                .h(32.)
+                .px(12.)
+                .radius(16.)
+                .items_center()
+                .focusable(true)
+                .label(name)
+                .hover(t.secondary)
+                .fill(t.field)
+                .felt()
+                .press_scale(mo::PRESS)
+                .child(icon(glyph, 14., t.muted_fg))
+                .child(label(name, ty::SM, t.ink))
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    if let Some(ed) = s.editor_mut() {
+                        let draft = &mut ed.chat.draft;
+                        let prefix = draft.text.trim_end();
+                        *draft = rune::TextEdit::new(if prefix.is_empty() {
+                            prompt.to_owned()
+                        } else {
+                            format!("{prefix}\n{prompt}")
+                        });
+                        tx.focus("chat/draft", false);
+                    }
+                }),
+        );
     }
     arrive(group.key("chat/suggestions"))
+}
+
+/// Only shown for agents already pointing at this library. Copying an install
+/// command never runs it or changes the user's agent configuration.
+pub(crate) fn setup(t: &Theme, agent: sheet_setup::Agent, installed: bool) -> El {
+    use sheet_setup::Agent;
+    if installed {
+        return row().gap(5.).items_center().child(icon("check", 14., t.success)).child(label(
+            tr!("Chat ready"),
+            ty::SM,
+            t.muted_fg,
+        ));
+    }
+    let package = match agent {
+        Agent::ClaudeCode => "@agentclientprotocol/claude-agent-acp",
+        Agent::Codex => "@agentclientprotocol/codex-acp",
+        Agent::Pi => "pi-acp",
+        Agent::VsCode | Agent::PrimeAgent => return label(tr!("External only"), ty::SM, t.muted_fg),
+        _ => return label(tr!("Install the CLI to chat"), ty::SM, t.muted_fg),
+    };
+    let command = format!("npm install -g {package}");
+    action(t, &format!("chat/install/{}", agent.id()), "copy", tr!("Copy ACP install command"))
+        .help(command.clone())
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            s.cancel_pending_copy();
+            tx.copy_then(command.clone(), |s: &mut App, result, _| {
+                if let Some(st) = s.settings.as_mut() {
+                    let info = if result.is_ok() {
+                        tr!("Run the copied command in a terminal, then check the connection again.")
+                    } else {
+                        tr!("Couldn’t copy. Check clipboard access and try again.")
+                    };
+                    st.messages = vec![info.into()];
+                }
+            });
+        })
 }

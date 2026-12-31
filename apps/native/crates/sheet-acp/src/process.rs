@@ -225,8 +225,17 @@ impl Client {
                         {
                             if let Event::Models(m) = &event {
                                 models = m.clone();
+                                // A provider can publish the new selector before
+                                // acknowledging the request. Keep Send disabled.
+                                if matches!(pending, Pending::Model(_)) {
+                                    continue;
+                                }
                             }
-                            emit(event)?;
+                            if matches!(event, Event::Models(_))
+                                || matches!(pending, Pending::Prompt)
+                            {
+                                emit(event)?;
+                            }
                         }
                         continue;
                     }
@@ -287,6 +296,8 @@ impl Client {
                         Pending::Idle => {}
                     }
                 }
+                // The provider can finish while the Stop press is in flight.
+                Input::Cancel => {}
                 _ => return Err("Agent is busy".into()),
             }
         }
