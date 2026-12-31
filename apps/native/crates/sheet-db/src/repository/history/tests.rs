@@ -1,4 +1,4 @@
-use super::super::tests::{commit, fixture, frame, git, insert, replace_image};
+use super::super::tests::{as_version_1, commit, fixture, frame, git, insert, replace_image};
 use super::*;
 use crate::Listing;
 use crate::repository::projects::Scope;
@@ -161,4 +161,22 @@ fn restoring_brings_back_replaced_images_and_leaves_other_designs_theirs() {
     let file = std::fs::read_dir(dir.join("assets")).expect("assets").next().expect("image").expect("entry").path();
     assert_eq!(std::fs::read(&file).expect("file"), b"asset", "the restored picture reaches the project");
     assert_eq!(log(&root, "checkout").changes, Changes::Uncommitted);
+}
+
+#[test]
+fn restoring_a_pointer_from_git_lfs_into_version_2_is_refused() {
+    let (_tmp, root, db, id) = fixture();
+    let dir = root.join("designs/checkout");
+    let asset = sheet_model::assets::references(&db.get(&id).expect("design").document).into_iter().next().expect("image").into_owned();
+    as_version_1(&dir);
+    replace_image(&dir, &asset, b"version https://git-lfs.github.com/spec/v1\n");
+    commit(&root, "Version 1 in Git LFS");
+    let old = log(&root, "checkout").commits[0].hash.clone();
+    replace_image(&dir, &asset, b"asset");
+    sync(&db);
+    db.upgrade_project(&root).expect("upgrade");
+    commit(&root, "Upgrade");
+    let revision = db.revision(&id).expect("revision").expect("design");
+    assert!(db.restore_commit(&id, &old, revision, Some("main")).expect_err("a pointer").to_string().contains("Git LFS"));
+    assert_eq!((db.revision(&id).expect("revision"), db.asset_bytes(&asset).expect("read").expect("asset").1), (Some(revision), b"asset".to_vec()));
 }

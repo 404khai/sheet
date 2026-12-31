@@ -341,3 +341,37 @@ fn resolving_touches_nothing_behind_a_linked_folder() {
     db.resolve_conflict(&id, &db.conflict(&id).expect("conflict"), 0).expect_err("a linked folder");
     assert_eq!(fs::read_dir(&shared).expect("shared").count(), 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn resolving_leaves_a_linked_design_folder_alone() {
+    let (_tmp, root, db, id) = diverged();
+    fails(&root, &["merge", "-q", "try"]);
+    sync(&db);
+    let conflict = db.conflict(&id).expect("conflict");
+    let kept = db.design_files(&id).expect("files").expect("linked").folder.expect("folder");
+    let other = root.join("designs").join(if kept == "payment" { "checkout-page" } else { "payment" });
+    fs::rename(&other, root.join("elsewhere")).expect("move");
+    std::os::unix::fs::symlink(root.join("elsewhere"), &other).expect("link");
+    let files = || fs::read_dir(root.join("elsewhere/assets")).expect("assets").count();
+    let before = files();
+    db.resolve_conflict(&id, &conflict, 0).expect("resolve");
+    assert_eq!(files(), before);
+}
+
+#[test]
+fn a_pointer_from_git_lfs_is_not_named_as_an_image() {
+    let theirs = |db: &Db, id: &str, asset: &str, dir: &Path| {
+        replace_image(dir, asset, b"version https://git-lfs.github.com/spec/v1\n");
+        sync(db);
+        style(db, id, "color", "red");
+    };
+    let ours = |db: &Db, id: &str, _: &str, dir: &Path| {
+        db.upgrade_project(dir.ancestors().nth(2).expect("root")).expect("upgrade");
+        style(db, id, "color", "blue");
+    };
+    let (_tmp, _root, db, id, _) = merged(true, theirs, ours);
+    let before = db.revision(&id).expect("revision");
+    assert!(db.resolve_conflict(&id, &db.conflict(&id).expect("conflict"), 0).expect_err("a pointer").to_string().contains("Git LFS"));
+    assert_eq!(db.revision(&id).expect("revision"), before);
+}

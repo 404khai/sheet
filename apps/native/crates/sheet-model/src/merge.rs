@@ -110,35 +110,28 @@ fn same(key: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
 }
 
 /// The names of both sides in the order to write them. Setting a declaration moves it to the end so
-/// that it wins, and what the branch set comes after what Main did, as if it was set last.
+/// that it wins. What the branch set comes after what only Main has, as if it was set last, and keeps
+/// its place among the branch's own. The others are in Main's order.
 fn written_order<'a>(base: &Entries, main: &'a Entries, branch: &'a Entries) -> Vec<&'a String> {
-    // What a side added, moved or set.
-    let placed = |side: &'a Entries| {
-        let mut placed: HashSet<&String> = side.keys().collect();
-        let mut left = side.keys().filter(|key| base.contains_key(*key)).peekable();
-        for key in base.keys().filter(|key| side.contains_key(*key)) {
-            // One that already was last stays there when it is set.
-            if left.next_if(|next| *next == key).is_some() && side[key] == base[key] {
-                placed.remove(key);
-            }
+    // What the branch added, moved or set.
+    let mut set: HashSet<&String> = branch.keys().collect();
+    let mut left = branch.keys().filter(|key| base.contains_key(*key)).peekable();
+    for key in base.keys().filter(|key| branch.contains_key(*key)) {
+        // One that already was last stays there when it is set.
+        if left.next_if(|next| *next == key).is_some() && branch[key] == base[key] {
+            set.remove(key);
         }
-        placed
-    };
-    let (on_main, on_branch) = (placed(main), placed(branch));
-    // What the branch took out has no place to keep.
-    let stays = |key: &String| on_main.contains(key) || branch.contains_key(key) || !base.contains_key(key);
-    let mut keys: Vec<&String> = main.keys().filter(|key| !on_branch.contains(*key) && stays(key)).collect();
-    let mut before = HashSet::new();
-    for key in branch.keys() {
-        let set = on_branch.contains(key);
-        if set || !keys.contains(&key) {
-            // After what comes first on the branch, and after what only Main has.
-            let first = |other: &&String| before.contains(*other) || (set && on_main.contains(*other) && !branch.contains_key(*other));
-            let at = keys.iter().rposition(first).map_or(0, |at| at + 1);
-            keys.insert(at, key);
-        }
-        before.insert(key);
     }
+    let mut at = 0;
+    let places: HashMap<&String, _> = branch
+        .keys()
+        .map(|key| {
+            at += usize::from(set.contains(key));
+            (key, (at, !set.contains(key)))
+        })
+        .collect();
+    let mut keys: Vec<&String> = main.keys().filter(|key| !set.contains(*key)).chain(branch.keys().filter(|key| set.contains(*key))).collect();
+    keys.sort_by_key(|key| places.get(*key).copied().unwrap_or((0, true)));
     keys
 }
 

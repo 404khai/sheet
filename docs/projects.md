@@ -65,7 +65,7 @@ You can still merge a branch in version 1 after the upgrade, though conflicts ar
 - A design ID belongs to one folder at a time. Opening a second checkout of the same project, such as a worktree, moves its designs to that checkout. Give parallel agents their own `SHEET_DATA_DIR`.
 - Copying a design folder by hand doesn't make a new design, because both copies share an ID. Duplicate it in Sheet.
 - Replace images in Sheet, not in `assets/`. In version 2, Sheet reports a file whose contents don't match its name and stops syncing that design until you restore the file. In version 1, Sheet loads the new image, but you may need to reopen the design to see it.
-- Sheet reads the images of a checkout that uses Git LFS, but not from commits. History, **Restore** and **Resolve…** then report the image.
+- Sheet reads the images of a checkout that uses Git LFS, but not from commits. In version 2, History, **Restore** and **Resolve…** report the image.
 
 ## Agents
 

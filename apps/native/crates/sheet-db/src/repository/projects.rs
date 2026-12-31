@@ -212,7 +212,7 @@ fn scan(dir: &Path) -> Result<Option<Files>> {
 }
 
 /// The version of the files in `dir`, or the current one where there are none.
-fn written_format(dir: &Path) -> Result<u32> {
+pub(super) fn written_format(dir: &Path) -> Result<u32> {
     let path = dir.join(JSON[0]);
     if !is_file(&path) {
         return Ok(FORMAT);
@@ -759,7 +759,11 @@ impl Db {
             entries.insert(id.to_string(), entry);
             // Restoring a commit can bring back other bytes under the same ID.
             if disk.get(&path) != Some(&hash) && !next.contains_key(&path) {
-                contents.push((path.clone(), file_bytes(format, &media, self.asset_bytes(&id)?.ok_or_else(missing)?.1)));
+                let bytes = self.asset_bytes(&id)?.ok_or_else(missing)?.1;
+                if format > 1 && snapshot::is_lfs_pointer(&bytes) {
+                    return Err(error(format!("Image {id} was read before Git LFS fetched it. Replace it to sync this design.")));
+                }
+                contents.push((path.clone(), file_bytes(format, &media, bytes)));
             }
             next.insert(path, hash);
         }
@@ -1026,6 +1030,10 @@ impl Db {
 
     /// Replaces a design's conflicted files with `outcome`. Of `folders`, only the linked one stays.
     pub(super) fn settle_files(&self, id: &str, outcome: &Snapshot, folders: &[(String, BTreeSet<String>)]) -> Result<()> {
+        // Version 1 takes a pointer for the image, and version 2 would name the file after it.
+        if outcome.format > 1 && outcome.assets.values().any(|(_, bytes)| snapshot::is_lfs_pointer(bytes)) {
+            return Err(error("This design has images in Git LFS, which Sheet can't read from commits. Resolve its files in Git."));
+        }
         let _lock = self.project_lock()?;
         let mut link = self.link(id, false)?.ok_or_else(|| error("This design is not in a project."))?;
         if git_busy(&link.root) {
@@ -1054,7 +1062,7 @@ impl Db {
         let parent = link.root.join(FOLDER);
         self.write_design(link, disk, Some(outcome.format))?;
         for (dir, images) in folders.iter().filter(|(f, _)| Some(f) != kept.as_ref()).map(|(f, images)| (parent.join(f), images)) {
-            if header_id(&dir).as_deref() != Some(id) {
+            if !is_dir(&dir) || header_id(&dir).as_deref() != Some(id) {
                 continue;
             }
             let mut files: BTreeSet<_> = scan(&dir)?.unwrap_or_default().into_keys().collect();
