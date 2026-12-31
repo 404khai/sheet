@@ -8,7 +8,6 @@ use rune::{Cursor, Drag, El, Pixels, SurfaceFit, Tx, col, el, row};
 use sheet_db::Db;
 use sheet_model::{Document, PageId};
 use sheet_render::Images;
-use sheet_server::AgentKind;
 use similar::{ChangeTag, TextDiff};
 
 use super::{App, Editor, Turn};
@@ -20,14 +19,13 @@ pub(super) struct Snapshot {
     revision: i64,
     doc: Arc<Document>,
     page: PageId,
-    agent: AgentKind,
+    identity: String,
 }
 
 impl Snapshot {
     pub fn new(ed: &Editor, db: &Db) -> Option<Self> {
         let (revision, doc) = db.live_document(&ed.design.id).ok()?;
-        let agent = AgentKind::from_client(ed.chat.provider.as_ref()?.agent.id());
-        Some(Self { revision, doc, page: ed.page.clone(), agent })
+        Some(Self { revision, doc, page: ed.page.clone(), identity: ed.chat.identity.clone() })
     }
 }
 
@@ -126,9 +124,9 @@ fn range(db: &Db, start: &Snapshot, end: i64) -> Option<(i64, i64)> {
         return None;
     }
     let edits = db.edits_between(&start.doc.id, start.revision, end).ok()??;
-    let writer = &edits.first()?.author;
-    (AgentKind::from_client(writer) == start.agent && edits.iter().all(|edit| edit.agent && edit.author == *writer))
-        .then_some((start.revision, end))
+    // External clients of the same kind can have identical display names,
+    // especially with stdio. Never group a write by its display name.
+    edits.iter().all(|edit| edit.agent && edit.chat.as_ref() == Some(&start.identity)).then_some((start.revision, end))
 }
 
 impl Review {
@@ -414,7 +412,7 @@ mod tests {
         app.create_named("Example");
         let db = app.db.as_ref().expect("db");
         let ed = app.editor().expect("editor");
-        let start = Snapshot { revision: ed.revision(), doc: ed.doc.clone(), page: None, agent: AgentKind::Claude };
+        let start = Snapshot { revision: ed.revision(), doc: ed.doc.clone(), page: None, identity: "chat_one".into() };
         let edit = |author: &str, rev: i64| {
             let tx = sheet_model::Transaction::new(
                 "Name",
@@ -422,9 +420,9 @@ mod tests {
             );
             db.apply(&ed.design.id, rev, &tx, author).expect("write");
         };
-        edit("Claude", 0);
+        edit("Claude#chat_one", 0);
         assert_eq!(range(db, &start, 1), Some((0, 1)));
-        edit("Claude 2", 1);
+        edit("Claude#chat_two", 1);
         assert!(range(db, &start, 2).is_none());
         edit("editor", 2);
         assert!(range(db, &start, 3).is_none());

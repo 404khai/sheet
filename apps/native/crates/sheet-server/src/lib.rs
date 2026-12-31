@@ -283,6 +283,8 @@ struct Sessions {
 }
 
 struct Session {
+    /// Non-secret attribution only. Never used to grant access or identify an MCP transport.
+    chat: Option<String>,
     number: usize,
     agent: Arc<Agent>,
     participation: Participation,
@@ -327,7 +329,7 @@ impl Sessions {
         let name = if number == 1 { kind.label().to_owned() } else { format!("{} {number}", kind.label()) };
         let agent = Arc::new(Agent { session: sid.to_owned(), kind, name });
         let participation = if kind == AgentKind::Other { Participation::New } else { Participation::Established };
-        self.active.insert(sid.to_owned(), Session { number, agent: agent.clone(), participation, last_seen, told: HashMap::new() });
+        self.active.insert(sid.to_owned(), Session { chat: None, number, agent: agent.clone(), participation, last_seen, told: HashMap::new() });
         agent
     }
 
@@ -752,7 +754,15 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>, named
                     }
                     let sid = format!("mcp_{:032x}", u128::from_be_bytes(bytes));
                     let kind = AgentKind::from_client(client);
-                    new_session = Some(shared.sessions.lock().unwrap_or_else(|e| e.into_inner()).add(&sid, kind));
+                    let mut sessions = shared.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                    new_session = Some(sessions.add(&sid, kind));
+                    if let Some((_, tag)) = named.and_then(|client| client.split_once('.'))
+                        && let Some(id) = tag.strip_prefix("chat_")
+                        && id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit())
+                        && let Some(entry) = sessions.active.get_mut(&sid)
+                    {
+                        entry.chat = Some(tag.to_owned());
+                    }
                 }
                 let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
                 json!({ "jsonrpc": "2.0", "id": id, "result": {

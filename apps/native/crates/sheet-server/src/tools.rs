@@ -445,13 +445,24 @@ impl Ctx<'_> {
         }).collect())
     }
 
+    /// Only log a chat tag for the actual MCP session that supplied it.
+    /// Keep the public label and the private transport ID out of each other.
+    fn writer(&self) -> String {
+        if let Some(sessions) = self.presence.sessions()
+            && let Ok(sessions) = sessions.lock()
+            && let Some(tag) = sessions.active.get(&self.agent.session).and_then(|s| s.chat.as_deref()) {
+            return format!("{}#{tag}", self.agent.name);
+        }
+        self.agent.name.clone()
+    }
+
     /// Applies `tx` to the target at `expected`.
     pub(crate) fn apply_target(&self, design: &str, expected: i64, tx: &Transaction, receipt: Option<sheet_db::Receipt<'_>>) -> Result<(Applied, Option<Arc<Document>>), ToolError> {
         let db = self.db;
         let before = db.snapshot_at(design, expected).or_else(|| {
             load(db, design).ok().filter(|(_, revision)| *revision == expected).map(|(doc, _)| doc)
         });
-        let mut applied = db.apply_canvas(design, expected, tx, &self.agent.name, receipt)?;
+        let mut applied = db.apply_canvas(design, expected, tx, &self.writer(), receipt)?;
         if let (Some(before), Applied::Applied { document, changed, .. }) = (before.as_ref(), &mut applied) {
             changed.retain(|id| before.nodes.get(id) != document.nodes.get(id));
             if tx.operations.iter().all(|op| matches!(op, Operation::NodePatch { .. })) {
@@ -1186,7 +1197,7 @@ impl Call<'_> {
             }
             "captureWebsite" => {
                 let order = || self.presence.committing();
-                let (result, applied, _order) = crate::capture::capture(db, &self.agent.name, args, order)?;
+                let (result, applied, _order) = crate::capture::capture(db, &self.writer(), args, order)?;
                 if let Applied::Applied { revision, changed, .. } = &applied {
                     self.record(str_arg(args, "designId")?, *revision, changed);
                 }

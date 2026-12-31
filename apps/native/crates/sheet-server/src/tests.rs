@@ -4585,3 +4585,22 @@ fn scoped_style_reads_preserve_inheritance_sources_and_cross_frame_rules() {
         }
     }
 }
+
+#[test]
+fn a_chat_write_carries_its_session_tag_without_changing_the_public_agent_label() {
+    let dir = tempfile::tempdir().expect("library");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("open");
+    let shared = crate::Shared::new(path, Default::default());
+    let id = db.create("Card").expect("design").id;
+    let input = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"mcp"}}}),
+        mcp_request(2, "writeHtml", json!({"designId":id,"html":"<div>Card</div>","expectedRevision":0})),
+    ].iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+    let mut out = Vec::new();
+    let tag = "chat_abcde12345abcde12345abcde1234567";
+    crate::serve_stdio_as(&shared, &db, input.as_bytes(), &mut out, Some(&format!("codex.{tag}")));
+    let edits = db.edits_between(&id, 0, 1).expect("log").expect("revision");
+    assert_eq!(edits[0].chat.as_deref(), Some(tag));
+    assert_eq!(db.recent_agent_edit(&id,1).expect("activity").as_deref(),Some("Codex"));
+}

@@ -2,13 +2,15 @@ use crate::{Event, FileEdit, Models, Permission, Tool};
 use serde_json::{Value, json};
 use sheet_setup::Endpoint;
 
-pub(super) fn server(name: &str, endpoint: &Endpoint, http: bool) -> Vec<Value> {
+pub(super) fn server(name: &str, endpoint: &Endpoint, identity: &str, http: bool) -> Vec<Value> {
     match endpoint {
         Endpoint::Stdio { command, database } => vec![json!({
-            "name":name, "command":command, "args":["--stdio",format!("--database={database}")], "env":[]
+            "name":name, "command":command, "args":["--stdio",format!("--client={identity}"),format!("--database={database}")], "env":[]
         })],
         Endpoint::Http(url) if http => {
-            vec![json!({"type":"http","name":name,"url":url,"headers":[]})]
+            vec![
+                json!({"type":"http","name":name,"url":format!("{url}?client={identity}"),"headers":[]}),
+            ]
         }
         // This provider can still use its own configured HTTP server. The
         // chooser requires a matching Sheet config before launching it.

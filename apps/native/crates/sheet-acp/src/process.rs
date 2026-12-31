@@ -93,6 +93,7 @@ impl Client {
         project: Option<PathBuf>,
         name: String,
         endpoint: Endpoint,
+        identity: String,
     ) -> Result<(), String> {
         // A library design has no project. Never expose the app data directory
         // or an unrelated project as the agent's default workspace.
@@ -260,6 +261,7 @@ impl Client {
                             let servers = protocol::server(
                                 &name,
                                 &endpoint,
+                                &identity,
                                 caps["mcpCapabilities"]["http"] == true,
                             );
                             pending = Pending::New;

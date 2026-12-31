@@ -589,15 +589,22 @@ pub(crate) fn view(t: &Theme, app: &App, ed: &Editor, width: f32) -> El {
         .maintain_visible_content_position(rune::MaintainVisibleContentPosition::follow_bottom(28.))
         .scroll_edge_fade(8.);
     if c.turns.is_empty() && c.session.is_some() {
-        thread = thread.child(el().grow(1.)).child(starters(t, ed)).child(el().grow(1.));
+        thread =
+            thread.child(el().key("chat/lead").grow(1.)).child(starters(t, ed)).child(el().key("chat/tail").grow(1.));
     }
     for (i, msg) in c.turns.iter().enumerate() {
         thread = thread.child(turn(t, ed, msg, i, width));
     }
     thread = thread.children(permission(t, c));
     if let Some(error) = &c.error {
-        let mut note =
-            col().w_full().gap(8.).child(label(error.clone(), ty::SM, t.destructive).wrap().w_full().selectable(true));
+        let mut note = col()
+            .key("chat/error")
+            .w_full()
+            .padding(13.)
+            .radius(13.)
+            .fill(t.field)
+            .gap(8.)
+            .child(label(error.clone(), ty::MEDIUM, t.ink).wrap().w_full().selectable(true));
         if c.session.is_none() {
             let retry = provider.clone();
             note = note

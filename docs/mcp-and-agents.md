@@ -31,7 +31,7 @@ Sheet starts the selected process in the design's project folder, or in a tempor
 
 Drag across the preview to compare the same area before and after the turn. Click **Before** or **After** for an unobstructed view, and the split icon to reset. Expand the summary to see changed layers and any text diffs the provider reported. **Follow up** references the earlier request in your next message.
 
-The comparison covers saved canvas changes during the turn, including simultaneous edits. **Undo** reverts the displayed range in one transaction only while it is current and the log shows one matching agent writer. If a newer edit arrives or the writers differ, use the editor's ordinary Undo history to review individual steps. Chat Undo never rewrites source files.
+The comparison covers saved canvas changes during the turn, including simultaneous edits. **Undo** reverts the displayed range in one transaction only while it is current and the log ties every revision to this chat’s MCP session. If a newer edit arrives, the agent used its external MCP configuration, or the writers differ, use the editor's ordinary Undo history to review individual steps. Chat Undo never rewrites source files.
 
 ## Starting the MCP server
 

@@ -107,7 +107,7 @@ pub struct AgentEdit {
 
 /// A saved edit as its writer sent it, and whether that writer is an agent.
 pub struct LoggedEdit {
-    pub author: String,
+    pub chat: Option<String>,
     pub agent: bool,
     pub transaction: sheet_model::Transaction,
 }
@@ -1199,7 +1199,11 @@ impl Db {
              AND author_user_id <> 'editor' AND author_user_id NOT LIKE 'guest:%' AND created_at >= ?6 ORDER BY revision",
         ).and_then(|mut stmt| stmt.query_map(
             params![LOCAL_USER, design, MAIN, after, through, now_ms() - 2500],
-            |row| Ok(AgentEdit { author: row.get(0)?, at_ms: row.get(1)?, layer: row.get(2)? }),
+            |row| {
+                let mut author: String = row.get(0)?;
+                if let Some(i) = author.find("#chat_") { author.truncate(i); }
+                Ok(AgentEdit { author, at_ms: row.get(1)?, layer: row.get(2)? })
+            },
         )?.collect()).map_err(sql("check for recent agent edits"))
     }
 
@@ -1218,7 +1222,8 @@ impl Db {
         )?.collect::<Result<Vec<(i64, bool, String, String)>, _>>()).map_err(sql("read the edits since a revision"))?;
         if !edits.iter().map(|(revision, ..)| *revision).eq(after + 1..=through) { return Ok(None); }
         Ok(edits.into_iter().map(|(_, agent, author, body)| {
-            Some(LoggedEdit { agent, author, transaction: serde_json::from_str(&body).ok()? })
+            let chat = author.split_once('#').map(|(_, tag)| tag.to_owned());
+            Some(LoggedEdit { agent, chat, transaction: serde_json::from_str(&body).ok()? })
         }).collect())
     }
 

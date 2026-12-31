@@ -22,12 +22,19 @@ fn stdio_pins_the_running_library_and_http_requires_capability() {
         database: "/path with spaces/library".into(),
     };
     assert_eq!(
-        protocol::server("sheet", &target, false)[0]["args"],
-        json!(["--stdio", "--database=/path with spaces/library"])
+        protocol::server("sheet", &target, "codex.chat_test", false)[0]["args"],
+        json!([
+            "--stdio",
+            "--client=codex.chat_test",
+            "--database=/path with spaces/library"
+        ])
     );
     let target = Endpoint::Http("http://127.0.0.1:4100/mcp".into());
-    assert!(protocol::server("sheet", &target, false).is_empty());
-    assert_eq!(protocol::server("sheet", &target, true)[0]["type"], "http");
+    assert!(protocol::server("sheet", &target, "codex.chat_test", false).is_empty());
+    assert_eq!(
+        protocol::server("sheet", &target, "codex.chat_test", true)[0]["type"],
+        "http"
+    );
 }
 
 #[cfg(unix)]
@@ -56,7 +63,14 @@ echo '{"id":4,"result":{"stopReason":"cancelled"}}'
         executable: "/bin/sh".into(),
         args: &["-c", SCRIPT],
     };
-    let s = Session::start(provider, None, "sheet", Endpoint::Http("local".into())).expect("start");
+    let s = Session::start(
+        provider,
+        None,
+        "sheet",
+        Endpoint::Http("local".into()),
+        "chat_test",
+    )
+    .expect("start");
     let next = || {
         s.events
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -87,8 +101,14 @@ fn installed_agent_opens_a_real_session() {
         .into_iter()
         .find(|p| p.agent.id() == name)
         .expect("agent");
-    let session =
-        Session::start(provider, None, "sheet-dev", Endpoint::Http(endpoint)).expect("process");
+    let session = Session::start(
+        provider,
+        None,
+        "sheet-dev",
+        Endpoint::Http(endpoint),
+        "chat_test",
+    )
+    .expect("process");
     loop {
         match session
             .events

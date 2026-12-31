@@ -51,6 +51,7 @@ impl Providers {
 pub(crate) struct Chat {
     provider: Option<Provider>,
     session: Option<Session>,
+    identity: String,
     project: Option<std::path::PathBuf>,
     models: Models,
     ready: bool,
@@ -291,7 +292,8 @@ fn connect(app: &mut App, provider: Provider, tx: &mut Tx) {
     chat.ready = false;
     chat.error = None;
     chat.models = Models::default();
-    match Session::start(provider, root, MCP_SERVER_NAME, endpoint) {
+    chat.identity = sheet_model::new_id("chat");
+    match Session::start(provider, root, MCP_SERVER_NAME, endpoint, &chat.identity) {
         Ok(session) => {
             chat.session = Some(session);
             tx.focus("chat/draft", false);

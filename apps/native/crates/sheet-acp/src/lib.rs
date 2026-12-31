@@ -148,11 +148,13 @@ impl Session {
         project: Option<PathBuf>,
         name: &str,
         endpoint: Endpoint,
+        chat: &str,
     ) -> std::io::Result<Self> {
         let (input, incoming) = mpsc::channel();
         let (output, events) = mpsc::channel();
         let sender = input.clone();
         let name = name.to_owned();
+        let identity = format!("{}.{chat}", provider.agent.id());
         std::thread::Builder::new()
             .name("sheet-acp".into())
             .spawn(move || {
@@ -161,7 +163,7 @@ impl Session {
                     incoming,
                     output,
                 };
-                if let Err(message) = client.run(provider, project, name, endpoint) {
+                if let Err(message) = client.run(provider, project, name, endpoint, identity) {
                     let _ = client.output.send(Event::Failed(message));
                 }
             })?;
