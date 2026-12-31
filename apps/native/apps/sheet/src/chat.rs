@@ -163,6 +163,9 @@ impl Chat {
     }
 
     fn poll(&mut self, shown: bool, tx: &mut Tx, db: &sheet_db::Db, images: &sheet_render::Images) -> bool {
+        if self.session.is_none() && self.turns.is_empty() && self.loading.is_none() {
+            return false;
+        }
         let mut changed = self.poll_attachments();
         if let Some(started) = self.started
             && let Some(turn) = self.turns.last_mut()
@@ -300,6 +303,9 @@ impl Editor {
         let mut attachments = std::mem::take(&mut chat.attachments);
         for attachment in &mut attachments {
             blocks.push(attachment.block.take());
+        }
+        if let Some(previous) = chat.turns.last_mut() {
+            previous.review.release();
         }
         chat.turns.push(Turn {
             review,

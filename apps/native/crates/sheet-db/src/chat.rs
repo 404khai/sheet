@@ -6,6 +6,21 @@ use sheet_model::Document;
 use std::collections::HashSet;
 
 impl Db {
+    /// This runs on the UI thread after a reply. Avoid loading or deserializing
+    /// the transactions until an actual undo requests them.
+    pub fn chat_owns_range(&self, design: &str, tag: &str, from: i64, to: i64) -> Result<bool, DbError> {
+        if to <= from {
+            return Ok(false);
+        }
+        self.conn.query_row(
+            "SELECT count(*)=?5-?4 AND count(DISTINCT revision)=?5-?4
+                AND count(CASE WHEN substr(author_user_id,instr(author_user_id,'#')+1)=?6 AND instr(author_user_id,'#')>0 THEN 1 END)=?5-?4
+             FROM canvas_transaction WHERE user_id=?1 AND design_id=?2 AND target_key=?3
+             AND revision>?4 AND revision<=?5 AND base_revision<revision",
+            params![crate::LOCAL_USER,design,crate::MAIN,from,to,tag], |row|row.get(0)
+        ).map_err(sql("check the author of canvas changes"))
+    }
+
     pub fn begin_chat(&self, chat: &str, focus: &EditorFocus) -> Result<(), DbError> {
         let ids = serde_json::to_string(&focus.selection).map_err(|e| DbError::Invalid(e.to_string()))?;
         self.conn

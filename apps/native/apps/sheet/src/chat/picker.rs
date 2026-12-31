@@ -23,7 +23,7 @@ impl Picker {
     }
 }
 
-fn contains(doc: &Document, ancestor: &str, id: &str) -> bool {
+pub(super) fn contains(doc: &Document, ancestor: &str, id: &str) -> bool {
     let mut at = doc.nodes.get(id);
     while let Some(node) = at {
         if node.id() == ancestor {

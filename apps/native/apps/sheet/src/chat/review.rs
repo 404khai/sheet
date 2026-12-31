@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use rune::{Cursor, Drag, El, Pixels, SurfaceFit, Tx, col, el, row};
+use rune::{Color, Cursor, Drag, El, Pixels, SurfaceFit, Tx, col, el, row};
 use sheet_db::Db;
 use sheet_model::{Document, PageId};
 use sheet_render::Images;
@@ -13,19 +13,26 @@ use similar::{ChangeTag, TextDiff};
 use super::{App, Editor, Turn};
 use crate::icons::icon;
 use crate::theme::{Theme, ty};
-use crate::widgets::{icon_button, label};
+use crate::widgets::{Felt, icon_button, label};
 
 pub(super) struct Snapshot {
     revision: i64,
     doc: Arc<Document>,
     page: PageId,
     identity: String,
+    targets: Vec<String>,
 }
 
 impl Snapshot {
     pub fn new(ed: &Editor, db: &Db) -> Option<Self> {
         let (revision, doc) = db.live_document(&ed.design.id).ok()?;
-        Some(Self { revision, doc, page: ed.page.clone(), identity: ed.chat.identity.clone() })
+        Some(Self {
+            revision,
+            doc,
+            page: ed.page.clone(),
+            identity: ed.chat.identity.clone(),
+            targets: ed.chat.targets.clone(),
+        })
     }
 }
 
@@ -36,12 +43,16 @@ pub(super) struct Review {
     changes: Option<Changes>,
     expanded: bool,
     split: f32,
+    zoom: Option<usize>,
     undone: bool,
+    source: Option<Source>,
+    rendering: Option<mpsc::Receiver<(usize, Option<[Pixels; 2]>)>>,
 }
 
 struct Changes {
     range: Option<(i64, i64)>,
-    layers: Vec<(char, String)>,
+    layers: Vec<Layer>,
+    focus: usize,
     previews: Option<[Pixels; 2]>,
     files: Vec<File>,
     canvas: bool,
@@ -87,46 +98,142 @@ fn files(edits: Vec<sheet_acp::FileEdit>) -> Vec<File> {
         .collect()
 }
 
-fn previews(before: Snapshot, after: Arc<Document>, changed: &[String], images: Images) -> Option<[Pixels; 2]> {
-    let docs = [before.doc, after];
-    let page = changed
-        .first()
-        .and_then(|id| {
-            docs.iter().rev().find(|doc| doc.nodes.contains_key(id)).map(|doc| sheet_render::page_of(doc, id))
-        })
-        .unwrap_or(before.page);
-    let images = images.for_thumbnail();
-    let prepared = docs.each_ref().map(|doc| sheet_render::lay_out(doc, &page, &images));
-    // Fit the union in a single camera so moves and deletions remain visible.
-    let mut bounds: Option<[f32; 4]> = None;
-    for (_, layout) in &prepared {
-        let rects = changed.iter().filter_map(|id| layout.by_node.get(id).map(|&i| layout.boxes[i].rect));
-        for [x, y, w, h] in rects.chain(changed.is_empty().then(|| sheet_render::content_bounds(layout)).flatten()) {
-            if w <= 0. || h <= 0. {
-                continue;
-            }
-            let [l, t, r, b] = bounds.unwrap_or([x, y, x + w, y + h]);
-            bounds = Some([l.min(x), t.min(y), r.max(x + w), b.max(y + h)]);
+/// Paint bounds already include this box's CSS transform, effects and overflow.
+/// Apply only the ancestors' transforms, in inside-out order. A text run can
+/// borrow the inline formatting container's box.
+fn painted(
+    doc: &Document,
+    styled: &sheet_css::StyledTree,
+    layout: &sheet_layout::Layout,
+    id: &str,
+) -> Option<[f32; 4]> {
+    let mut at = Some(id);
+    let b = loop {
+        let id = at?;
+        if let Some(i) = layout.by_node.get(id) {
+            break &layout.boxes[*i];
         }
+        at = doc.nodes.get(id)?.parent_id();
+    };
+    let [l, t, r, bottom] = b.paint_bounds;
+    let mut rect = [l, t, r - l, bottom - t];
+    let mut parent = styled.nodes[b.styled].parent;
+    while let Some(i) = parent {
+        let n = &styled.nodes[i];
+        if !n.style.transforms().is_empty()
+            && let Some(bound) = n.node_id().and_then(|id| layout.by_node.get(id)).map(|&i| &layout.boxes[i])
+            && !bound.anonymous
+        {
+            rect = sheet_render::paint::BoxTransform::new(bound.rect, &n.style).bounds(rect);
+        }
+        parent = n.parent;
+    }
+    Some(rect)
+}
+
+fn region(rects: impl Iterator<Item = [f32; 4]>) -> Option<[f32; 4]> {
+    let mut bounds: Option<[f32; 4]> = None;
+    for [x, y, w, h] in rects {
+        if w <= 0. || h <= 0. {
+            continue;
+        }
+        let [l, t, r, b] = bounds.unwrap_or([x, y, x + w, y + h]);
+        bounds = Some([l.min(x), t.min(y), r.max(x + w), b.max(y + h)]);
     }
     let [l, t, r, b] = bounds?;
-    let width = ((r - l) * 1.16).max((b - t) * 2.6).max(64.);
+    let width = ((r - l) * 1.20).max((b - t) * 2.85).max(64.);
     let height = width / 2.45;
-    let region = [(l + r - width) * 0.5, (t + b - height) * 0.5, width, height];
-    let [left, right] = prepared;
+    Some([(l + r - width) * 0.5, (t + b - height) * 0.5, width, height])
+}
+
+#[derive(Clone)]
+struct Source {
+    docs: [Arc<Document>; 2],
+    page: PageId,
+}
+
+impl Source {
+    fn render(self, focus: Option<&str>, images: &Images) -> Option<[Pixels; 2]> {
+        // Never fit unrelated frames together. Use a single local crop for
+        // this change, shared between both revisions even for a long move.
+        let page = focus
+            .and_then(|id| {
+                self.docs.iter().rev().find(|doc| doc.nodes.contains_key(id)).map(|doc| sheet_render::page_of(doc, id))
+            })
+            .unwrap_or(self.page);
+        let images = images.synchronous();
+        let trees = self.docs.each_ref().map(|doc| sheet_render::lay_out(doc, &page, &images));
+        let crop = region(self.docs.iter().zip(&trees).filter_map(|(doc, (styled, layout))| match focus {
+            Some(id) => painted(doc, styled, layout, id),
+            None => sheet_render::content_bounds(layout),
+        }))?;
+        let [left, right] = trees;
+        let [a, b] = self.docs;
+        let draw = |doc, tree| sheet_render::capture::review_tile(doc, tree, &page, crop, &images).ok();
+        Some([draw(a, left)?, draw(b, right)?])
+    }
+}
+
+struct Layer {
+    id: String,
+    frame: String,
+    glyph: &'static str,
+    mark: char,
+    old: String,
+    new: String,
+}
+
+fn layer(docs: &[Arc<Document>; 2], id: &str) -> Layer {
     let [a, b] = docs;
-    let paint = |doc, tree| sheet_render::capture::review_tile(doc, tree, &page, region, &images).ok();
-    Some([paint(a, left)?, paint(b, right)?])
+    let doc = if b.nodes.contains_key(id) { b } else { a };
+    let mut at = id;
+    while let Some(parent) = doc.nodes.get(at).and_then(|n| n.parent_id()) {
+        if doc.is_page_node(parent) {
+            break;
+        }
+        at = parent;
+    }
+    let name = |d: &Document| if d.nodes.contains_key(id) { super::picker::name(d, id) } else { String::new() };
+    let old = name(a);
+    let new = name(b);
+    let mark = if !a.nodes.contains_key(id) {
+        '+'
+    } else if !b.nodes.contains_key(id) {
+        '−'
+    } else {
+        '•'
+    };
+    Layer { id: id.to_owned(), frame: doc.layer_name(at), glyph: super::picker::glyph(doc, id), mark, old, new }
+}
+
+fn changed_layers(source: &Source, targets: &[String]) -> Vec<Layer> {
+    let [a, b] = &source.docs;
+    let mut ids = Vec::new();
+    for (id, node) in b.nodes.iter() {
+        if a.nodes.get(id) != Some(node) || a.layer_state(id) != b.layer_state(id) {
+            ids.push(id);
+        }
+    }
+    ids.extend(a.nodes.keys().filter(|id| !b.nodes.contains_key(*id)));
+    let mut layers = ids.into_iter().map(|id| layer(&source.docs, id)).collect::<Vec<_>>();
+    // A text patch is the useful close-up even if its parent was also renamed.
+    layers.sort_by_cached_key(|l| {
+        let doc = if b.nodes.contains_key(&l.id) { b } else { a };
+        let in_target = targets.is_empty() || targets.iter().any(|target| super::picker::contains(doc, target, &l.id));
+        let text = l.mark == '•' && l.old != l.new && matches!(doc.nodes.get(&l.id), Some(sheet_model::Node::Text(_)));
+        (!in_target, !text, l.mark != '•', l.frame.clone(), l.id.clone())
+    });
+    layers
 }
 
 fn range(db: &Db, start: &Snapshot, end: i64) -> Option<(i64, i64)> {
     if !(1..=200).contains(&(end - start.revision)) {
         return None;
     }
-    let edits = db.edits_between(&start.doc.id, start.revision, end).ok()??;
+    let owns = db.chat_owns_range(&start.doc.id, &start.identity, start.revision, end).ok()?;
     // External clients of the same kind can have identical display names,
     // especially with stdio. Never group a write by its display name.
-    edits.iter().all(|edit| edit.agent && edit.chat.as_ref() == Some(&start.identity)).then_some((start.revision, end))
+    owns.then_some((start.revision, end))
 }
 
 impl Review {
@@ -134,11 +241,29 @@ impl Review {
         Self { before: Snapshot::new(ed, db), split: 0.5, ..Self::default() }
     }
 
+    pub fn release(&mut self) {
+        self.source = None;
+    }
     pub fn waiting(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.rendering.is_some()
     }
 
     pub fn poll(&mut self) -> bool {
+        if let Some(rx) = &self.rendering {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Ok((n, pair)) => {
+                    if let Some(changes) = &mut self.changes {
+                        changes.previews = pair;
+                        changes.focus = n;
+                        self.split = 0.5;
+                    }
+                }
+                Err(_) => {}
+            }
+            self.rendering = None;
+            return true;
+        }
         let Some(rx) = &self.pending else { return false };
         match rx.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return false,
@@ -163,7 +288,9 @@ impl Turn {
                 return None;
             }
             let undo = range(db, &before, to);
-            Some((before, after, undo))
+            let source = Source { docs: [before.doc, after], page: before.page };
+            self.review.source = Some(source.clone());
+            Some((source, before.targets, undo))
         });
         if canvas.is_none() && edits.is_empty() {
             return;
@@ -173,25 +300,14 @@ impl Turn {
         let images = images.clone();
         let _ = sheet_render::workers::spawn_background(move || {
             let mut result =
-                Changes { range: None, layers: vec![], previews: None, files: files(edits), canvas: false };
-            if let Some((before, after, undo)) = canvas
-                && before.doc.differs(&after)
+                Changes { range: None, focus: 0, layers: vec![], previews: None, files: files(edits), canvas: false };
+            if let Some((source, targets, undo)) = canvas
+                && source.docs[0].differs(&source.docs[1])
             {
                 result.canvas = true;
                 result.range = undo;
-                let mut ids = Vec::new();
-                for (id, node) in after.nodes.iter() {
-                    let old = before.doc.nodes.get(id);
-                    if old != Some(node) || before.doc.layer_state(id) != after.layer_state(id) {
-                        ids.push(id.clone());
-                        result.layers.push((if old.is_some() { '•' } else { '+' }, after.layer_name(id)));
-                    }
-                }
-                for id in before.doc.nodes.keys().filter(|id| !after.nodes.contains_key(*id)) {
-                    ids.push(id.clone());
-                    result.layers.push(('−', before.doc.layer_name(id)));
-                }
-                result.previews = previews(before, after, &ids, images);
+                result.layers = changed_layers(&source, &targets);
+                result.previews = source.render(result.layers.first().map(|l| l.id.as_str()), &images);
             }
             let _ = send.send((result.canvas || !result.files.is_empty()).then_some(result));
         });
@@ -202,6 +318,45 @@ fn update(app: &mut App, i: usize, f: impl FnOnce(&mut Review)) {
     if let Some(msg) = app.editor_mut().and_then(|e| e.chat.turns.get_mut(i)) {
         f(&mut msg.review);
     }
+}
+
+// A wipe through the middle of a name would show a word that never existed.
+fn text_pair(t: &Theme, i: usize, pair: &[Pixels; 2], zoom: Option<usize>, width: f32) -> El {
+    let mut group = row().w_full().gap(6.).animated_changes();
+    for (n, title) in [tr!("Before"), tr!("After")].into_iter().enumerate() {
+        if zoom.is_some_and(|selected| selected != n) {
+            continue;
+        }
+        let w = if zoom.is_some() { width } else { (width - 6.) * 0.5 };
+        let h = (w / 3.72).clamp(32., 94.);
+        let image = el()
+            .size(w, h)
+            .clip_rounded(10.)
+            .radius(10.)
+            .fill(t.canvas)
+            .pixels_fit(&pair[n], SurfaceFit::Fill)
+            .child(el().absolute(0., 0.).size(w, h).radius(10.).border(0.8, t.edge).inert());
+        let tile = col()
+            .key(format!("chat/text/{i}/{n}"))
+            .w(w)
+            .gap(5.)
+            .focusable(true)
+            .label(title)
+            .felt()
+            .press_scale(0.98)
+            .hover_group_pointer()
+            .frame_motion(crate::theme::mo::ENTER)
+            .child(
+                row().w_full().items_center().px(3.).h(20.).child(label(title, ty::LABEL, t.muted_fg).grow(1.)).child(
+                    icon(if zoom.is_some() { "arrows-collapse" } else { "arrows-expand" }, 11., t.muted_fg)
+                        .group_color(t.ink),
+                ),
+            )
+            .child(image)
+            .on_press(move |s: &mut App| update(s, i, |r| r.zoom = if r.zoom == Some(n) { None } else { Some(n) }));
+        group = group.child(tile);
+    }
+    group
 }
 
 fn slider(t: &Theme, i: usize, images: &[Pixels; 2], split: f32, w: f32) -> El {
@@ -264,50 +419,135 @@ fn slider(t: &Theme, i: usize, images: &[Pixels; 2], split: f32, w: f32) -> El {
     }))
 }
 
-fn details(t: &Theme, changes: &Changes) -> El {
-    let mut list = col().key("chat/change-list").w_full().gap(4.);
-    let line = |mark, text: &str, style| {
-        let color = match mark {
-            '+' => t.success,
-            '−' => t.destructive,
-            _ => t.muted_fg,
-        };
-        row()
+fn details(t: &Theme, changes: &Changes, turn: usize) -> El {
+    let mut list = col().key("chat/change-list").w_full().gap(4.).pt(5.);
+    let mut previous = "";
+    for (n, layer) in changes.layers.iter().take(80).enumerate() {
+        if layer.frame != previous {
+            list = list.child(
+                row()
+                    .gap(5.)
+                    .items_center()
+                    .h(24.)
+                    .w_full()
+                    .child(icon("frame-tool", 12., t.muted_fg))
+                    .child(label(layer.frame.clone(), ty::LABEL, t.muted_fg).truncate().min_w(0.).grow(1.)),
+            );
+            previous = &layer.frame;
+        }
+        let mut line = row()
+            .key(format!("chat/change/{turn}/{n}"))
             .w_full()
-            .gap(6.)
-            .child(label(mark.to_string(), ty::MONO_SM, color))
-            .child(label(text.to_owned(), style, t.ink).grow(1.).min_w(0.).wrap().selectable(true))
-    };
-    for (mark, layer) in changes.layers.iter().take(80) {
-        list = list.child(line(*mark, layer, ty::SM));
+            .min_h(32.)
+            .items_center()
+            .gap(7.)
+            .px(8.)
+            .py(5.)
+            .radius(8.)
+            .hover(t.hover)
+            .focusable(true)
+            .label(layer.new.clone())
+            .fill(if n == changes.focus { t.selection.alpha(0.09) } else { Color::TRANSPARENT })
+            .child(icon(layer.glyph, 13., if n == changes.focus { t.selection } else { t.muted_fg }));
+        if layer.mark == '•' && layer.old != layer.new {
+            line = line
+                .child(
+                    label(layer.old.clone(), ty::SM, t.muted_fg)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate()
+                        .help_when_truncated(layer.old.clone()),
+                )
+                .child(icon("arrow-right", 12., t.muted_fg))
+                .child(
+                    label(layer.new.clone(), ty::MEDIUM, t.ink)
+                        .min_w(0.)
+                        .grow(1.)
+                        .truncate()
+                        .help_when_truncated(layer.new.clone()),
+                );
+        } else {
+            let (name, status, ink) = match layer.mark {
+                '+' => (&layer.new, tr!("Added"), t.success),
+                '−' => (&layer.old, tr!("Removed"), t.destructive),
+                _ => (&layer.new, tr!("Edited"), t.muted_fg),
+            };
+            line = line
+                .child(
+                    label(name.clone(), ty::SM, t.ink).min_w(0.).grow(1.).truncate().help_when_truncated(name.clone()),
+                )
+                .child(label(status, ty::XS, ink));
+        }
+        list = list.child(line.child(icon("chevron-right", 12., t.muted_fg)).on_press(move |s: &mut App| {
+            if let Some(ed) = s.editor_mut() {
+                ed.compare_layer(turn, n);
+            }
+        }));
     }
     if changes.layers.len() > 80 {
         list = list.child(label(tr!("{{0}} more", changes.layers.len() - 80), ty::SM, t.muted_fg));
     }
     for file in &changes.files {
-        list = list.child(
+        let mut diff = col().w_full().py(5.).radius(10.).clip_rounded(10.).fill(t.field).child(
             row()
                 .w_full()
-                .gap(5.)
+                .h(29.)
+                .px(9.)
+                .gap(6.)
                 .items_center()
+                .child(icon("code-xml", 14., t.muted_fg))
                 .child(label(file.path.clone(), ty::SM, t.ink).min_w(0.).grow(1.).truncate().help(file.path.clone()))
                 .child(label(format!("+{}", file.plus), ty::MONO_XS, t.success))
                 .child(label(format!("−{}", file.minus), ty::MONO_XS, t.destructive)),
         );
         for (mark, text) in &file.lines {
-            list = list.child(line(*mark, text, ty::MONO_XS));
+            let color = if *mark == '+' { t.success } else { t.destructive };
+            diff = diff.child(
+                row()
+                    .w_full()
+                    .px(9.)
+                    .py(3.)
+                    .gap(8.)
+                    .fill(color.alpha(0.08))
+                    .child(label(mark.to_string(), ty::MONO_XS, color))
+                    .child(label(text.clone(), ty::MONO_XS, t.ink).grow(1.).min_w(0.).wrap().selectable(true)),
+            );
         }
         let more = file.plus + file.minus - file.lines.len();
         if more > 0 {
-            list = list.child(label(tr!("{{0}} more", more), ty::SM, t.muted_fg));
+            diff = diff.child(label(tr!("{{0}} more", more), ty::SM, t.muted_fg).padding(6.));
         }
+        list = list.child(diff);
     }
     list
 }
 
+impl Editor {
+    fn compare_layer(&mut self, turn: usize, n: usize) {
+        let Some(review) = self.chat.turns.get_mut(turn).map(|t| &mut t.review) else { return };
+        let Some(changes) = review.changes.as_mut() else { return };
+        let Some(layer) = changes.layers.get(n) else { return };
+        let id = layer.id.clone();
+        if let Some(source) = &review.source {
+            if n == changes.focus || review.rendering.is_some() {
+                return;
+            }
+            let source = source.clone();
+            let images = self.images.clone();
+            let (send, recv) = mpsc::channel();
+            review.rendering = Some(recv);
+            let _ = sheet_render::workers::spawn_background(move || {
+                let _ = send.send((n, source.render(Some(&id), &images)));
+            });
+        } else if self.doc.nodes.contains_key(&id) {
+            self.focus_target(None, Some(&id));
+        }
+    }
+}
+
 pub(super) fn card(t: &Theme, ed: &Editor, i: usize, width: f32) -> Option<El> {
     let r = &ed.chat.turns.get(i)?.review;
-    if r.waiting() {
+    if r.pending.is_some() {
         return Some(super::panel::loading(t, tr!("Preparing comparison…")));
     }
     let changes = r.changes.as_ref()?;
@@ -316,20 +556,33 @@ pub(super) fn card(t: &Theme, ed: &Editor, i: usize, width: f32) -> Option<El> {
         .w_full()
         .padding(10.)
         .gap(8.)
-        .radius(14.)
+        .radius(16.)
         .continuous_corners()
-        .fill(t.field)
+        .border(0.75, t.edge)
+        .fill(t.float)
         .transition(rune::Transition::offset(0., 6.).combined(rune::Transition::opacity()))
         .transition_motion(crate::theme::mo::ENTER, rune::Anim::INSTANT)
         .enter_in_instant();
     if let Some(pair) = &changes.previews {
-        card = card.child(slider(t, i, pair, r.split, width - 50.));
+        let text_change = changes.layers.get(changes.focus).is_some_and(|l| l.mark == '•' && l.old != l.new);
+        let comparison = if text_change {
+            text_pair(t, i, pair, r.zoom, width - 50.)
+        } else {
+            slider(t, i, pair, r.split, width - 50.)
+        };
+        card = card.child(comparison);
+    }
+    if r.rendering.is_some() {
+        card = card.child(super::panel::loading(t, tr!("Preparing comparison…")));
     }
     let n = changes.layers.len();
     let mut summary = match n {
         0 if changes.canvas => tr!("Canvas changes").to_owned(),
         0 => String::new(),
-        1 => changes.layers[0].1.clone(),
+        1 => {
+            let layer = &changes.layers[0];
+            if layer.new.is_empty() { layer.old.clone() } else { layer.new.clone() }
+        }
         _ => tr!("{{0}} layers", n),
     };
     let files = changes.files.len();
@@ -385,13 +638,31 @@ pub(super) fn card(t: &Theme, ed: &Editor, i: usize, width: f32) -> Option<El> {
                 }),
         );
     }
-    Some(card.child(actions).children(r.expanded.then(|| details(t, changes))))
+    Some(card.child(actions).children(r.expanded.then(|| details(t, changes, i))))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use sheet_acp::FileEdit;
+
+    #[test]
+    fn crop_includes_both_positions_after_parent_and_child_transforms() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create_named("Transforms");
+        app.with_editor(|ed,db|{
+            let html=r#"<div style="width:220px;height:120px;transform:translateX(300px)"><div style="width:100px;height:100px;transform:translateX(1000px)"></div></div>"#;
+            let plan=ed.doc.import_html(html,sheet_model::html::Target::Append{parent:None}).expect("plan");
+            let root=plan.roots[0].clone();
+            ed.transact(db,sheet_model::Transaction::new("Insert",plan.operations));
+            let id=&ed.index.children(&root)[0];
+            let after=painted(&ed.doc,&ed.styled,&ed.layout,id).expect("nested box");
+            let [left,top,..]=ed.layout.boxes[ed.layout.by_node[id]].rect;
+            assert!((after[0]-left-1300.).abs()<1.0,"{after:?}");
+            let [x,_,w,_]=region([[left+300.,top,100.,100.],after].into_iter()).expect("joint crop");
+            assert!(x<=left+300. && x+w>=left+1400.);
+        });
+    }
 
     #[test]
     fn intermediate_writes_to_one_file_count_once_and_reverted_files_disappear() {
@@ -412,7 +683,13 @@ mod tests {
         app.create_named("Example");
         let db = app.db.as_ref().expect("db");
         let ed = app.editor().expect("editor");
-        let start = Snapshot { revision: ed.revision(), doc: ed.doc.clone(), page: None, identity: "chat_one".into() };
+        let start = Snapshot {
+            revision: ed.revision(),
+            doc: ed.doc.clone(),
+            page: None,
+            identity: "chat_one".into(),
+            targets: vec![],
+        };
         let edit = |author: &str, rev: i64| {
             let tx = sheet_model::Transaction::new(
                 "Name",
