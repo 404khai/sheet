@@ -42,7 +42,7 @@ fn stdio_pins_the_running_library_and_http_requires_capability() {
 fn real_pipes_route_one_session_and_round_trip_approval_model_and_cancel() {
     const SCRIPT: &str = r#"
 read -r init
-echo '{"id":1,"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true}}}}'
+echo '{"id":1,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true},"promptCapabilities":{"image":true}}}}'
 read -r new
 echo '{"id":2,"result":{"sessionId":"abc","models":{"currentModelId":"a","availableModels":[{"modelId":"b","name":"B"}]}}}'
 read -r model
@@ -79,7 +79,7 @@ echo '{"id":4,"result":{"stopReason":"cancelled"}}'
     assert!(matches!(next(), Event::Models(_)));
     assert!(matches!(next(), Event::Ready { images: true }));
     s.model("b".into());
-    assert!(matches!(next(), Event::Models(m) if m.current == "b"));
+    assert!(matches!(next(), Event::Configured(m) if m.current == "b"));
     s.prompt(vec![json!({"type":"text","text":"draw"})]);
     let Event::Permission(p) = next() else {
         panic!("permission")
@@ -124,4 +124,17 @@ fn installed_agent_opens_a_real_session() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn effort_uses_the_providers_option_and_value_ids() {
+    let v = json!({"configOptions":[{"id":"reasoning_effort","category":"thought_level",
+        "currentValue":"xhigh","type":"select","options":[{"value":"low","name":"Low"},
+        {"value":"xhigh","name":"Extra High"}]},{"id":"model","currentValue":"s",
+        "options":[{"value":"s","name":"Sonnet"}]}]});
+    let models = protocol::models(&v).expect("options");
+    let effort = models.effort.expect("reasoning");
+    assert_eq!(effort.id, "reasoning_effort");
+    assert_eq!(effort.current, "xhigh");
+    assert_eq!(effort.choices[1].1, "Extra High");
 }

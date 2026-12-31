@@ -2,6 +2,7 @@
 //! the design is the regular Sheet MCP server and its transaction log.
 mod attachments;
 mod panel;
+pub(crate) mod picker;
 mod review;
 pub(crate) use panel::{preference, setup, view};
 
@@ -49,6 +50,9 @@ impl Providers {
 
 #[derive(Default)]
 pub(crate) struct Chat {
+    pub(crate) enabled: bool,
+    picker: picker::Picker,
+    targets: Vec<String>,
     provider: Option<Provider>,
     session: Option<Session>,
     identity: String,
@@ -63,6 +67,7 @@ pub(crate) struct Chat {
     error: Option<String>,
     draft: TextEdit,
     follow: Option<usize>,
+    session_breaks: Vec<usize>,
     attachments: Vec<Attachment>,
     loading: Option<Receiver<Result<Vec<Attachment>, String>>>,
     started: Option<Instant>,
@@ -137,7 +142,9 @@ impl Chat {
 
     pub(crate) fn release(&self, db: &sheet_db::Db) {
         if self.started.is_some() {
-            if let Err(e) = db.finish_chat(&self.identity) { eprintln!("Could not release chat selection ({e})"); }
+            if let Err(e) = db.finish_chat(&self.identity) {
+                eprintln!("Could not release chat selection ({e})");
+            }
         }
     }
 
@@ -175,7 +182,9 @@ impl Chat {
                 && self.started.is_some()
                 && let Some(turn) = self.turns.last_mut()
             {
-                if let Err(e) = db.finish_chat(&self.identity) { self.error = Some(e.to_string()); }
+                if let Err(e) = db.finish_chat(&self.identity) {
+                    self.error = Some(e.to_string());
+                }
                 turn.review(db, images);
                 tx.wake_after(Duration::from_millis(50));
             }
@@ -184,8 +193,13 @@ impl Chat {
                     self.ready = true;
                     self.images = images;
                 }
-                Event::Models(models) => {
+                Event::Models(models) => self.models = models,
+                Event::Configured(models) => {
                     self.models = models;
+                    self.switching = false;
+                }
+                Event::ConfigError(message) => {
+                    self.error = Some(message);
                     self.switching = false;
                 }
                 Event::Permission(p) => {
@@ -238,7 +252,7 @@ impl Editor {
     }
 
     fn ask(&mut self, db: &sheet_db::Db, tx: &mut Tx) {
-        if !self.chat.can_send() {
+        if !self.chat.can_send() || self.chat.picker.open() {
             return;
         }
         // Keep a session tied to the folder the user picked when opening it.
@@ -248,23 +262,33 @@ impl Editor {
             self.chat.error = Some(tr!("The project folder changed. Reconnect before sending.").to_owned());
             return;
         }
-        let selected: Vec<_> = self.selection().cloned().collect();
-        let focus = sheet_db::EditorFocus { design_id:self.design.id.clone(), page_id:self.page.clone(), selection:selected.clone() };
+        let selected = self.chat.targets.clone();
+        if selected.iter().any(|id| !self.doc.nodes.contains_key(id)) {
+            self.chat.error = Some(tr!("Remove missing layers before sending.").to_owned());
+            return;
+        }
+        let focus = sheet_db::EditorFocus {
+            design_id: self.design.id.clone(),
+            page_id: self.page.clone(),
+            selection: selected.clone(),
+        };
         if let Err(e) = db.begin_chat(&self.chat.identity, &focus) {
             self.chat.error = Some(e.to_string());
             return;
         }
-        let selection = selected.iter().map(|id| self.doc.layer_name(id)).collect::<Vec<_>>().join(", ");
+        let selection = selected.iter().map(|id| picker::name(&self.doc, id)).collect::<Vec<_>>().join(", ");
         let mut context =
             json!({"designId":self.design.id, "name":self.design.name, "pageId":self.page, "selectedNodeIds":selected});
         let review = review::Review::start(self, db);
         let chat = &mut self.chat;
         if let Some(turn) = chat.follow.take().and_then(|i| chat.turns.get(i)) {
-            context["followUpTo"] = json!(turn.question);
+            context["followUpTo"] = json!({"request":turn.question,"reply":turn.reply});
         }
         let Some(session) = chat.session.as_ref() else { return };
         let question = chat.draft.text.trim().to_owned();
-        let scope = if selected.is_empty() { "Work in this design." } else {
+        let scope = if selected.is_empty() {
+            "Work in this design."
+        } else {
             "STRICT SELECTION: Edit ONLY selectedNodeIds and their descendants. Read each subtree by rootId. Never replace matching names across frames. No shared CSS, variables or component changes. If you cannot complete the request within these boundaries, ask the user to change the selection."
         };
         let mut blocks = vec![json!({"type":"text","text":format!(
@@ -286,6 +310,7 @@ impl Editor {
             stop: None,
         });
         chat.draft = TextEdit::new("");
+        chat.picker = Default::default();
         chat.error = None;
         chat.started = Some(Instant::now());
         session.prompt(blocks);
@@ -298,12 +323,17 @@ fn connect(app: &mut App, provider: Provider, tx: &mut Tx) {
     let Some(endpoint) = app.agent_endpoint() else { return };
     let Some(ed) = app.editor_mut() else { return };
     let root = ed.files.as_ref().map(|files| files.root.clone());
+    if ed.chat.choosing {
+        ed.chat = Chat::default();
+    }
+    ed.chat.enabled = true;
+    ed.chat.provider = Some(provider.clone());
+    ed.reference_selection();
     let chat = &mut ed.chat;
-    if chat.choosing {
-        *chat = Chat::default();
+    if !chat.turns.is_empty() && chat.session_breaks.last() != Some(&chat.turns.len()) {
+        chat.session_breaks.push(chat.turns.len());
     }
     chat.project = root.clone();
-    chat.provider = Some(provider.clone());
     chat.ready = false;
     chat.error = None;
     chat.models = Models::default();
@@ -334,6 +364,7 @@ fn choose_mode(app: &mut App, enabled: bool) {
         Screen::Editor(e) => Some(e),
         _ => None,
     }) {
+        ed.chat.enabled = enabled;
         if enabled {
             ed.show_chat();
         } else if ed.left == LeftTab::Chat {

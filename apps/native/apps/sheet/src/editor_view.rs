@@ -2756,6 +2756,8 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                 }
             }
             ed.select(hit.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(id) = &hit { ed.reference(id); }
             // The layers panel follows: unfold down to the layer and bring its row into view.
             if (!cfg!(target_os = "macos") || ed.left_open) && let Some(id) = hit.as_deref() {
                 navigation::reveal_row(ed, id, tx);
@@ -2823,6 +2825,8 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                     let shift = d.press_mods().shift;
                     if now.is_some() || d.dx.hypot(d.dy) > crate::snapping::SLOP {
                         ed.select_marquee(frame.as_deref(), drag_rect(start, at), shift);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        ed.reference_selection();
                     } else if let Some(frame) = frame {
                         // The drag belongs to the innermost frame, but a click
                         // still drills down or Shift-toggles at the current depth.

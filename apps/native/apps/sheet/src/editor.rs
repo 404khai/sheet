@@ -2697,6 +2697,8 @@ impl Editor {
 
     /// Shift toggles one sibling. Clicking another container starts a new selection.
     pub fn select_pointer(&mut self, id: NodeId, shift: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let target = id.clone();
         let siblings = self.selected.as_ref().and_then(|sel| self.doc.nodes.get(sel))
             .zip(self.doc.nodes.get(&id)).is_some_and(|(a, b)| a.parent_id() == b.parent_id());
         if !shift || !siblings {
@@ -2715,6 +2717,8 @@ impl Editor {
             }
         }
         self.refresh_common_styles();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.chat_pointer(&target);
     }
 
     fn focus_selection(&mut self) {

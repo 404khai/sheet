@@ -1,4 +1,4 @@
-use crate::{Event, FileEdit, Models, Permission, Tool};
+use crate::{Effort, Event, FileEdit, Models, Permission, Tool};
 use serde_json::{Value, json};
 use sheet_setup::Endpoint;
 
@@ -12,8 +12,7 @@ pub(super) fn server(name: &str, endpoint: &Endpoint, identity: &str, http: bool
                 json!({"type":"http","name":name,"url":format!("{url}?client={identity}"),"headers":[]}),
             ]
         }
-        // This provider can still use its own configured HTTP server. The
-        // chooser requires a matching Sheet config before launching it.
+        // Never silently fall back to an unscoped, external connection.
         Endpoint::Http(_) => vec![],
     }
 }
@@ -25,39 +24,73 @@ fn string(v: &Value) -> Option<String> {
     v.as_str().map(String::from)
 }
 
-pub(super) fn models(result: &Value) -> Option<Models> {
-    if let Some(model) =
-        items(&result["configOptions"]).find(|c| c["category"] == "model" || c["id"] == "model")
-    {
-        let mut choices = Vec::new();
-        let mut add = |item: &Value| {
-            if let (Some(value), Some(name)) = (string(&item["value"]), string(&item["name"])) {
-                choices.push((value, name));
-            }
-        };
-        for group in items(&model["options"]) {
-            if group["options"].is_array() {
-                items(&group["options"]).for_each(&mut add);
-            } else {
-                add(group);
-            }
+fn choices(option: &Value) -> Vec<(String, String)> {
+    let mut choices = Vec::new();
+    let mut add = |item: &Value| {
+        if let (Some(value), Some(name)) = (string(&item["value"]), string(&item["name"])) {
+            choices.push((value, name));
         }
+    };
+    for group in items(&option["options"]) {
+        if group["options"].is_array() {
+            items(&group["options"]).for_each(&mut add);
+        } else {
+            add(group);
+        }
+    }
+    choices
+}
+
+pub(super) fn models(result: &Value) -> Option<Models> {
+    let options = &result["configOptions"];
+    let effort = items(options).find_map(|opt| {
+        let id = string(&opt["id"])?;
+        let key = id.to_ascii_lowercase().replace(['-', '_'], "");
+        if opt["category"] != "thought_level"
+            && !matches!(
+                key.as_str(),
+                "reasoningeffort"
+                    | "effort"
+                    | "thoughtlevel"
+                    | "thinkinglevel"
+                    | "reasoning"
+                    | "thinking"
+                    | "modelreasoningeffort"
+            )
+        {
+            return None;
+        }
+        let current = string(&opt["currentValue"])?;
+        let choices = choices(opt);
+        (!choices.is_empty()).then_some(Effort {
+            id,
+            current,
+            choices,
+        })
+    });
+    if let Some(model) = items(options).find(|c| c["category"] == "model" || c["id"] == "model") {
+        let choices = choices(model);
         if !choices.is_empty() {
             return Some(Models {
                 config: Some(string(&model["id"])?),
                 current: string(&model["currentValue"])?,
                 choices,
+                effort,
             });
         }
     }
     let model = &result["models"];
+    if model.is_null() && effort.is_none() {
+        return None;
+    }
     let choices = items(&model["availableModels"])
         .filter_map(|v| Some((string(&v["modelId"])?, string(&v["name"])?)))
         .collect();
     Some(Models {
         config: None,
-        current: string(&model["currentModelId"])?,
+        current: string(&model["currentModelId"]).unwrap_or_default(),
         choices,
+        effort,
     })
 }
 

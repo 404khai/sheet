@@ -1,7 +1,7 @@
+use super::picker;
 use super::{App, Attachment, Chat, Editor, Turn, attachments, choose_mode, connect, settings};
 use crate::files::DropFiles;
 use crate::icons::{agent_logo_color, icon};
-use crate::menu::{Anchor, Item, Menu};
 use crate::theme::{Theme, mo, ty};
 use crate::widgets::{Felt, Seg, icon_button, label, secondary, segmented_commit};
 use rune::{El, ScrollSpec, SurfaceFit, Tx, col, el, row, text_input};
@@ -218,35 +218,26 @@ fn chooser(t: &Theme, app: &App, width: f32) -> El {
         .child(footer)
 }
 
-fn model_picker(s: &mut App) {
-    let Some(ed) = s.editor() else { return };
-    let mut menu = Menu::new(Anchor::Above("chat/model".into()), |s, value, _| {
-        if let Some(ed) = s.editor_mut()
-            && !ed.chat.busy()
-            && let Some(session) = &ed.chat.session
-        {
-            ed.chat.switching = true;
-            session.model(value.into());
-        }
-    });
-    let models = &ed.chat.models;
-    for (id, name) in &models.choices {
-        menu = menu.item(Item::new(id, name).checked(*id == models.current));
-    }
-    s.menu = Some(menu);
-}
-
 fn strip(t: &Theme, items: &[Attachment], editing: bool) -> El {
-    let mut strip = row().key("chat/attachments").w_full().items_center().gap(6.).animated_changes();
+    let mut strip = row()
+        .key("chat/attachments")
+        .w_full()
+        .h(52.)
+        .items_center()
+        .gap(6.)
+        .scroll_x()
+        .scroll_x_wheel(true)
+        .animated_changes();
     for (i, a) in items.iter().enumerate() {
-        let mut tile = el().size(42., 42.).radius(8.).clip_rounded(8.).center().fill(t.secondary).help(a.name.clone());
+        let mut tile =
+            el().size(52., 52.).radius(11.).clip_rounded(11.).center().fill(t.secondary).help(a.name.clone());
         tile = match &a.preview {
             Some(px) => tile.pixels_fit(px, SurfaceFit::Fill),
             None => tile.child(
                 col()
                     .w_full()
                     .items_center()
-                    .child(icon("file", 14., t.ink))
+                    .child(icon("file", 18., t.selection))
                     .child(label(a.name.clone(), ty::XS, t.ink).max_w(38.).truncate()),
             ),
         };
@@ -257,7 +248,7 @@ fn strip(t: &Theme, items: &[Attachment], editing: bool) -> El {
                 .label(tr!("Remove {{0}}", a.name))
                 .child(
                     el().size(16., 16.)
-                        .absolute(25., 1.)
+                        .absolute(33., 3.)
                         .center()
                         .radius(8.)
                         .fill(t.float)
@@ -280,7 +271,7 @@ fn submit(s: &mut App, tx: &mut Tx) {
     s.with_editor(|ed, db| ed.ask(db, tx));
 }
 
-fn composer(t: &Theme, ed: &Editor) -> El {
+fn composer(t: &Theme, ed: &Editor, width: f32) -> El {
     let c = &ed.chat;
     let input = text_input(&c.draft, BODY)
         .key("chat/draft")
@@ -290,17 +281,21 @@ fn composer(t: &Theme, ed: &Editor) -> El {
         .placeholder(tr!("Ask for a design change…"), t.muted_fg)
         .on_input_paste(attachments::paste)
         .on_edit(|s: &mut App| s.editor_edit(|ed| Some(&mut ed.chat.draft)))
+        .on_input_change(picker::changed)
         .on_submit(submit);
     let mut form = col()
         .key("chat/composer")
         .w_full()
-        .padding(10.)
-        .gap(9.)
-        .radius(16.)
+        .px(11.)
+        .pt(13.)
+        .pb(10.)
+        .gap(12.)
+        .radius(19.)
         .continuous_corners()
         .fill(t.float)
-        .border(1., t.input)
-        .focus_within_ring(1.3, 0., t.selection.alpha(0.72))
+        .border(0.75, t.input)
+        .box_shadow(crate::theme::elevation(t)[1])
+        .focus_within_ring(1., 0., t.selection.alpha(0.5))
         .animated_changes()
         .on_files(|_, _, _, _| (), |s, _, files, _| attachments::drop_files(s, files));
     if let Some(turn) = c.follow.and_then(|i| c.turns.get(i)) {
@@ -318,22 +313,8 @@ fn composer(t: &Theme, ed: &Editor) -> El {
                 })),
         );
     }
-    if let Some(id) = &ed.selected {
-        let name = ed.doc.layer_name(id);
-        let count = ed.selection().count();
-        let name = if count > 1 { tr!("{{0}} layers", count) } else { name };
-        form = form.child(
-            row()
-                .key("chat/selection")
-                .gap(5.)
-                .items_center()
-                .px(6.)
-                .h(23.)
-                .radius(7.)
-                .fill(t.selection.alpha(0.09))
-                .child(icon("layers", 13., t.selection))
-                .child(label(name, ty::SM, t.selection).shrink().min_w(0.).truncate()),
-        );
+    if !c.targets.is_empty() {
+        form = form.child(picker::references(t, ed, width));
     }
     if !c.attachments.is_empty() {
         form = form.child(strip(t, &c.attachments, true));
@@ -345,43 +326,42 @@ fn composer(t: &Theme, ed: &Editor) -> El {
         .key("chat/controls")
         .w_full()
         .items_center()
-        .gap(5.)
+        .gap(4.)
         .animated_changes()
         .child(
             icon_button(t, "chat/attach", "plus", tr!("Attach files"))
+                .radius(15.)
+                .size(30., 30.)
+                .fill(t.field)
                 .label(tr!("Attach files"))
-                .disabled(!c.ready || c.loading.is_some() || c.attachments.len() >= 4)
+                .disabled(c.loading.is_some() || c.attachments.len() >= 4 || !c.ready)
                 .on_press(attachments::pick),
         )
+        .child(
+            el().key("chat/mention")
+                .label(tr!("Mention a layer"))
+                .help(tr!("Mention a layer"))
+                .size(26., 28.)
+                .center()
+                .radius(10.)
+                .hover(t.hover)
+                .focusable(true)
+                .felt()
+                .press_scale(0.92)
+                .child(label("@", rune::TextStyle { size: 17., ..ty::MEDIUM }, t.muted_fg))
+                .on_press(picker::mention),
+        )
         .child(el().grow(1.));
-    let model = c
-        .models
-        .choices
-        .iter()
-        .find(|(id, _)| id == &c.models.current)
-        .map(|(_, n)| n.as_str())
-        .unwrap_or(&c.models.current);
-    if !model.is_empty() {
-        let name = if c.switching { tr!("Switching…") } else { model };
+    if c.session.is_some() && !c.ready {
         controls = controls.child(
             row()
-                .key("chat/model")
-                .label(tr!("Choose model"))
-                .help(model.to_owned())
-                .h(28.)
-                .shrink()
-                .min_w(0.)
-                .px(6.)
+                .gap(5.)
                 .items_center()
-                .gap(4.)
-                .radius(7.)
-                .focusable(true)
-                .hover(t.hover)
-                .disabled(c.busy() || c.models.choices.is_empty())
-                .child(label(name.to_owned(), ty::SM, t.ink).truncate().shrink().min_w(0.))
-                .child(icon("chevron-down", 12., t.muted_fg))
-                .on_press(model_picker),
+                .child(icon("loader-ring", 13., t.selection).looping(rune::LoopSpec::rotation(0.9)))
+                .child(label(tr!("Connecting…"), ty::SM, t.muted_fg)),
         );
+    } else {
+        controls = controls.children(picker::trigger(t, c));
     }
     let button = el()
         .size(29., 29.)
@@ -411,12 +391,38 @@ fn composer(t: &Theme, ed: &Editor) -> El {
             .key("chat/send")
             .label(tr!("Send message"))
             .help(tr!("Send message"))
-            .fill(if c.can_send() { t.selection } else { t.secondary })
-            .disabled(!c.can_send())
-            .child(icon("send", 16., if c.can_send() { rune::Color::WHITE } else { t.muted_fg }))
+            .fill(if c.can_send() && !c.picker.open() { t.selection } else { t.secondary })
+            .disabled(!c.can_send() || c.picker.open())
+            .child(rune::icon(&SEND, 16.).color(if c.can_send() { rune::Color::WHITE } else { t.muted_fg }))
             .on_press(submit)
     };
-    form.child(rune::auto_grow(input, 2, 6).w_full()).child(controls.child(send))
+    static SEND: rune::Icon = rune::Icon::svg(
+        "chat-up",
+        r#"<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17V3M4 9l6-6 6 6"/></svg>"#,
+    );
+    let form = form.child(rune::auto_grow(input, 2, 5).w_full()).child(controls.child(send));
+    let mut context = row().w_full().h(31.).items_center().gap(6.).px(12.);
+    if let Some(branch) = ed.git.branch.as_ref() {
+        context = context
+            .child(icon("git-branch", 12., t.muted_fg))
+            .child(label(branch.clone(), ty::XS, t.muted_fg).max_w(82.).truncate());
+    }
+    let page = ed
+        .page
+        .as_deref()
+        .map(|id| ed.doc.layer_name(id))
+        .or_else(|| ed.doc.metadata.page_one_name.clone())
+        .unwrap_or_else(|| tr!("Page 1").to_owned());
+    context = context
+        .child(icon("file", 12., t.muted_fg))
+        .child(label(ed.design.name.clone(), ty::SM, t.muted_fg).min_w(0.).shrink().truncate())
+        .child(label("/", ty::SM, t.muted_fg))
+        .child(label(page.to_owned(), ty::SM, t.muted_fg).min_w(0.).shrink().truncate());
+    col()
+        .w_full()
+        .animated_changes()
+        .child(el().w_full().px(9.).child(context.radius(13.).fill(t.field).pb(7.).h(39.)))
+        .child(form.mt(-9.))
 }
 
 fn turn(t: &Theme, ed: &Editor, msg: &Turn, i: usize, width: f32) -> El {
@@ -588,12 +594,33 @@ pub(crate) fn view(t: &Theme, app: &App, ed: &Editor, width: f32) -> El {
         .scroll(ScrollSpec::default())
         .maintain_visible_content_position(rune::MaintainVisibleContentPosition::follow_bottom(28.))
         .scroll_edge_fade(8.);
-    if c.turns.is_empty() && c.session.is_some() {
+    if c.turns.is_empty() && c.session.is_some() && !c.picker.open() && c.draft.text.is_empty() {
         thread =
             thread.child(el().key("chat/lead").grow(1.)).child(starters(t, ed)).child(el().key("chat/tail").grow(1.));
     }
-    for (i, msg) in c.turns.iter().enumerate() {
-        thread = thread.child(turn(t, ed, msg, i, width));
+    for i in 0..=c.turns.len() {
+        if c.session_breaks.contains(&i) {
+            thread = thread.child(
+                col()
+                    .key(format!("chat/session-break/{i}"))
+                    .w_full()
+                    .gap(5.)
+                    .child(el().w_full().h(1.).fill(t.line))
+                    .child(label(tr!("New session"), ty::MEDIUM, t.ink))
+                    .child(
+                        label(
+                            tr!("The agent can’t see earlier messages. Use Follow up to share a reply."),
+                            ty::SM,
+                            t.muted_fg,
+                        )
+                        .w_full()
+                        .wrap(),
+                    ),
+            );
+        }
+        if let Some(msg) = c.turns.get(i) {
+            thread = thread.child(turn(t, ed, msg, i, width));
+        }
     }
     thread = thread.children(permission(t, c));
     if let Some(error) = &c.error {
@@ -609,7 +636,7 @@ pub(crate) fn view(t: &Theme, app: &App, ed: &Editor, width: f32) -> El {
             let retry = provider.clone();
             note = note
                 .child(
-                    label(tr!("Check the agent’s sign-in and ACP setup, then reconnect."), ty::SM, t.muted_fg)
+                    label(tr!("Check sign-in and ACP setup. Reconnecting starts a fresh session."), ty::SM, t.muted_fg)
                         .w_full()
                         .wrap(),
                 )
@@ -623,14 +650,10 @@ pub(crate) fn view(t: &Theme, app: &App, ed: &Editor, width: f32) -> El {
     arrive(col().key("chat/session").w_full().px(10.).pb(10.).min_h(0.).grow(1.))
         .child(header)
         .child(thread)
-        .child(composer(t, ed))
+        .child(composer(t, ed, width))
 }
 
 fn starters(t: &Theme, ed: &Editor) -> El {
-    let c = &ed.chat;
-    if !c.ready {
-        return row().w_full().justify_center().child(loading(t, tr!("Connecting…")));
-    }
     let blank = ed.doc.nodes.is_empty();
     let options = if blank {
         [

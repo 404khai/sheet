@@ -522,3 +522,17 @@ fn chat_undo_is_one_reversible_edit_and_refuses_a_later_revision() {
     assert!(!ed.undo_chat(&db, from, to));
     assert_eq!(saved(&db, &ed), "Next year");
 }
+
+#[test]
+fn chat_undo_refuses_an_older_agent_step_after_a_missing_revision() {
+    let (db,mut ed,id)=poster();
+    write(&db,&id,"Claude",vec![title("First")]);
+    ed.reload(&db);
+    let mut doc=(*ed.doc).clone();
+    doc.metadata.page_one_name=Some("Imported".into());
+    let from=db.save(&id,&doc,ed.revision()).expect("unlogged revision");
+    write(&db,&id,"Claude",vec![title("Last")]);
+    ed.reload(&db);
+    assert!(!ed.undo_chat(&db,from,from+1));
+    assert_eq!(saved(&db,&ed),"Last");
+}

@@ -87,7 +87,15 @@ pub fn discover(home: &Path) -> Vec<Provider> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct Effort {
+    pub id: String,
+    pub current: String,
+    pub choices: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Models {
+    pub effort: Option<Effort>,
     pub current: String,
     pub choices: Vec<(String, String)>,
     config: Option<String>,
@@ -120,6 +128,8 @@ pub struct Tool {
 pub enum Event {
     Ready { images: bool },
     Models(Models),
+    Configured(Models),
+    ConfigError(String),
     Text(String),
     Tool(Tool),
     Permission(Permission),
@@ -132,6 +142,7 @@ enum Input {
     Exit(String),
     Prompt(Vec<Value>),
     Model(String),
+    Effort(String),
     Permission(Value, Option<String>),
     Cancel,
     Close,
@@ -178,6 +189,9 @@ impl Session {
     }
     pub fn model(&self, id: String) {
         let _ = self.input.send(Input::Model(id));
+    }
+    pub fn effort(&self, value: String) {
+        let _ = self.input.send(Input::Effort(value));
     }
     pub fn answer(&self, id: Value, option: Option<String>) {
         let _ = self.input.send(Input::Permission(id, option));

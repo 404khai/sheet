@@ -619,7 +619,10 @@ impl App {
                 }
                 ed.global_assets = self.prefs.global_assets;
                 #[cfg(not(target_arch = "wasm32"))]
-                if !self.prefs.agent_chat && ed.left == editor::LeftTab::Chat { ed.set_left(editor::LeftTab::Layers); }
+                {
+                    ed.chat.enabled = self.prefs.agent_chat;
+                    if !self.prefs.agent_chat && ed.left == editor::LeftTab::Chat { ed.set_left(editor::LeftTab::Layers); }
+                }
                 // A parked tab can miss uploads while another design consumes the database change.
                 if ed.left == editor::LeftTab::Assets && !ed.refresh_assets(db) { *last_db_stamp = None; }
                 ed.publish_focus(db);
@@ -1166,6 +1169,10 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     } else if let Some(tour) = &s.git_tour {
         root = root.child(git_tour::view(s, &s.theme(cx), tour, cx.window_size()));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(ed) = s.editor() {
+        root = root.children(chat::picker::overlay(&s.theme(cx),ed,cx.window_height()));
+    }
     if let Some(p) = &s.palette {
         root = root.child(palette::view(&s.theme(cx), p, &s.prefs.shortcuts));
     }
@@ -1246,6 +1253,8 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if chat::picker::key(s,ev,tx) { return true; }
     shortcuts::field_chord(ev) && s.prefs.shortcuts.command(ev, tx).is_some_and(|cmd| cmd.switch_tab(s, tx))
 }
 

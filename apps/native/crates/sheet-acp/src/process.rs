@@ -82,6 +82,7 @@ enum Pending {
     Initialize,
     New,
     Model(String),
+    Effort(String),
     Prompt,
     Idle,
 }
@@ -189,6 +190,24 @@ impl Client {
                     }
                     pending = Pending::Model(value);
                 }
+                Input::Effort(value) if matches!(pending, Pending::Idle) => {
+                    let Some(option) = models
+                        .effort
+                        .as_ref()
+                        .filter(|o| o.choices.iter().any(|(id, _)| id == &value))
+                    else {
+                        emit(Event::Configured(models.clone()))?;
+                        continue;
+                    };
+                    id += 1;
+                    deadline = timeout();
+                    request(
+                        id,
+                        "session/set_config_option",
+                        json!({"sessionId":session,"configId":option.id,"value":value}),
+                    )?;
+                    pending = Pending::Effort(value);
+                }
                 Input::Permission(key, option) => {
                     let outcome = match option {
                         Some(value) => json!({"outcome":"selected","optionId":value}),
@@ -228,7 +247,7 @@ impl Client {
                                 models = m.clone();
                                 // A provider can publish the new selector before
                                 // acknowledging the request. Keep Send disabled.
-                                if matches!(pending, Pending::Model(_)) {
+                                if matches!(pending, Pending::Model(_) | Pending::Effort(_)) {
                                     continue;
                                 }
                             }
@@ -244,6 +263,17 @@ impl Client {
                         continue;
                     }
                     if let Some(error) = v.get("error").filter(|_| !cancelling) {
+                        if matches!(pending, Pending::Model(_) | Pending::Effort(_)) {
+                            pending = Pending::Idle;
+                            deadline = None;
+                            emit(Event::ConfigError(
+                                error["message"]
+                                    .as_str()
+                                    .unwrap_or("Could not change this option.")
+                                    .to_owned(),
+                            ))?;
+                            continue;
+                        }
                         return Err(error["message"]
                             .as_str()
                             .unwrap_or("ACP request failed")
@@ -264,6 +294,9 @@ impl Client {
                                 &identity,
                                 caps["mcpCapabilities"]["http"] == true,
                             );
+                            if servers.is_empty() {
+                                return Err("This agent cannot connect to Sheet over HTTP. Choose Stdio in Settings → Agents and set up this agent again.".into());
+                            }
                             pending = Pending::New;
                             deadline = timeout();
                             id += 1;
@@ -284,7 +317,16 @@ impl Client {
                             if let Some(options) = protocol::models(result) {
                                 models = options;
                             }
-                            emit(Event::Models(models.clone()))?;
+                            emit(Event::Configured(models.clone()))?;
+                        }
+                        Pending::Effort(value) => {
+                            if let Some(opt) = &mut models.effort {
+                                opt.current = value;
+                            }
+                            if let Some(options) = protocol::models(result) {
+                                models = options;
+                            }
+                            emit(Event::Configured(models.clone()))?;
                         }
                         Pending::Prompt => {
                             let reason = if cancelling {
