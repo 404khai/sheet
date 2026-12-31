@@ -41,6 +41,7 @@ fn board(total: usize, size: (f32, f32)) -> Runtime<App> {
     app.create();
     app.with_editor(|ed, db| {
         insert(ed, db, &markup(total));
+        ed.left_open = false;
         ed.select(None);
         ed.fitted = false;
     });
