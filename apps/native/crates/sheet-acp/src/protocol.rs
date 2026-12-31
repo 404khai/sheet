@@ -97,7 +97,13 @@ pub(super) fn models(result: &Value) -> Option<Models> {
 pub(super) fn permission(id: Value, params: &Value) -> Permission {
     let tool = &params["toolCall"];
     let options = items(&params["options"])
-        .filter_map(|o| Some((string(&o["optionId"])?, string(&o["name"])?)))
+        .filter_map(|o| {
+            Some(crate::PermissionOption {
+                id: string(&o["optionId"])?,
+                name: string(&o["name"])?,
+                kind: string(&o["kind"]).unwrap_or_default(),
+            })
+        })
         .collect();
     let detail = match &tool["rawInput"] {
         Value::Null => String::new(),

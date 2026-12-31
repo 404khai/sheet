@@ -1,5 +1,6 @@
 //! Desktop chat belongs to its design tab. The only path from an agent into
 //! the design is the regular Sheet MCP server and its transaction log.
+mod approval;
 mod attachments;
 mod panel;
 pub(crate) mod picker;
@@ -64,6 +65,7 @@ pub(crate) struct Chat {
     choosing: bool,
     stopping: bool,
     permissions: VecDeque<Permission>,
+    inspect_request: bool,
     error: Option<String>,
     draft: TextEdit,
     follow: Option<usize>,
@@ -123,6 +125,7 @@ impl Chat {
     }
 
     fn answer(&mut self, option: Option<String>) {
+        self.inspect_request = false;
         if let Some(p) = self.permissions.pop_front()
             && let Some(s) = &self.session
         {

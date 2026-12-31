@@ -1,4 +1,9 @@
 {
+  "Approval needed": "承認が必要です",
+  "Command": "コマンド",
+  "Details": "詳細",
+  "Outline": "アウトライン",
+  "View the full request in Details": "リクエスト全体は詳細で確認できます",
   "Container": "コンテナ",
   "Missing layer": "見つからないレイヤー",
   "New session": "新しいセッション",

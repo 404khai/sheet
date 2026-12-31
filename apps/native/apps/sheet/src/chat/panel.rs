@@ -1,12 +1,12 @@
 use super::picker;
-use super::{App, Attachment, Chat, Editor, Turn, attachments, choose_mode, connect, settings};
+use super::{App, Attachment, Editor, Turn, attachments, choose_mode, connect, settings};
 use crate::files::DropFiles;
 use crate::icons::{agent_logo_color, icon};
 use crate::theme::{Theme, mo, ty};
 use crate::widgets::{Felt, Seg, icon_button, label, secondary, segmented_commit};
 use rune::{El, ScrollSpec, SurfaceFit, Tx, col, el, row, text_input};
 
-const BODY: rune::TextStyle = rune::TextStyle { weight: 400., ..ty::MEDIUM };
+pub(super) const BODY: rune::TextStyle = rune::TextStyle { weight: 400., ..ty::MEDIUM };
 
 pub(crate) fn preference(t: &Theme, app: &App) -> El {
     let choices = [("canvas", tr!("Canvas")), ("chat", tr!("Canvas + Chat"))]
@@ -118,7 +118,7 @@ fn mark(t: &Theme) -> El {
     )
 }
 
-fn arrive(e: El) -> El {
+pub(super) fn arrive(e: El) -> El {
     e.transition(rune::Transition::offset(0., 5.).combined(rune::Transition::opacity()))
         .transition_motion(mo::ENTER, rune::Anim::INSTANT)
         .enter_in_instant()
@@ -530,34 +530,6 @@ fn turn(t: &Theme, ed: &Editor, msg: &Turn, i: usize, width: f32) -> El {
     }
 }
 
-fn permission(t: &Theme, c: &Chat) -> Option<El> {
-    let p = c.permissions.front()?;
-    let mut card = arrive(col().key("chat/permit").w_full().padding(12.).gap(8.).fill(t.field).radius(12.))
-        .child(label(tr!("Permission requested"), ty::LABEL, t.muted_fg))
-        .child(label(p.title.clone(), ty::MEDIUM, t.ink).w_full().wrap());
-    if !p.detail.is_empty() {
-        card = card.child(label(p.detail.clone(), ty::MONO_XS, t.ink).w_full().wrap().selectable(true));
-    }
-    for (id, name) in &p.options {
-        let option = id.clone();
-        card = card.child(secondary(t, &format!("chat/permission/{id}"), name.clone()).w_full().on_press(
-            move |s: &mut App| {
-                if let Some(e) = s.editor_mut() {
-                    e.chat.answer(Some(option.clone()));
-                }
-            },
-        ));
-    }
-    if !p.options.is_empty() {
-        return Some(card);
-    }
-    Some(card.child(secondary(t, "chat/deny", tr!("Cancel")).w_full().on_press(|s: &mut App| {
-        if let Some(e) = s.editor_mut() {
-            e.chat.answer(None);
-        }
-    })))
-}
-
 pub(crate) fn view(t: &Theme, app: &App, ed: &Editor, width: f32) -> El {
     let c = &ed.chat;
     let Some(provider) = c.provider.as_ref().filter(|_| !c.choosing) else { return chooser(t, app, width) };
@@ -622,7 +594,7 @@ pub(crate) fn view(t: &Theme, app: &App, ed: &Editor, width: f32) -> El {
             thread = thread.child(turn(t, ed, msg, i, width));
         }
     }
-    thread = thread.children(permission(t, c));
+    thread = thread.children(super::approval::card(t, c));
     if let Some(error) = &c.error {
         let mut note = col()
             .key("chat/error")

@@ -84,7 +84,7 @@ echo '{"id":4,"result":{"stopReason":"cancelled"}}'
     let Event::Permission(p) = next() else {
         panic!("permission")
     };
-    s.answer(p.id, Some(p.options[0].0.clone()));
+    s.answer(p.id, Some(p.options[0].id.clone()));
     assert!(matches!(next(), Event::Text(text) if text=="hello"));
     s.cancel();
     assert!(matches!(next(), Event::Finished(reason) if reason=="cancelled"));

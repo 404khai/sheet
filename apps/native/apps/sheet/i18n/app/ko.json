@@ -1,4 +1,9 @@
 {
+  "Approval needed": "승인 필요",
+  "Command": "명령",
+  "Details": "세부 정보",
+  "Outline": "윤곽선",
+  "View the full request in Details": "세부 정보에서 전체 요청 보기",
   "Container": "컨테이너",
   "Missing layer": "누락된 레이어",
   "New session": "새 세션",

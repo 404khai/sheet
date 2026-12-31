@@ -106,7 +106,14 @@ pub struct Permission {
     pub id: Value,
     pub title: String,
     pub detail: String,
-    pub options: Vec<(String, String)>,
+    pub options: Vec<PermissionOption>,
+}
+
+#[derive(Debug)]
+pub struct PermissionOption {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
 }
 
 #[derive(Debug)]

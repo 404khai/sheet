@@ -1,4 +1,9 @@
 {
+  "Approval needed": "需要批准",
+  "Command": "命令",
+  "Details": "详情",
+  "Outline": "轮廓",
+  "View the full request in Details": "在详情中查看完整请求",
   "Container": "容器",
   "Missing layer": "图层已丢失",
   "New session": "新会话",
