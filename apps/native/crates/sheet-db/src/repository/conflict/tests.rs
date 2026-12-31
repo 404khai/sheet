@@ -280,3 +280,15 @@ fn an_image_that_both_sides_replaced_is_a_choice() {
         assert_eq!(fs::read_dir(root.join("designs/checkout/assets")).expect("assets").count(), 1, "the other image's file goes");
     }
 }
+
+#[test]
+fn resolving_leaves_a_file_that_neither_side_lists() {
+    let (_tmp, root, db, id, asset) = merged(false, |db, id, _, _| style(db, id, "color", "red"), |db, id, _, _| style(db, id, "color", "blue"));
+    // Where version 1 would have the image.
+    let mine = root.join(format!("designs/checkout/assets/root-{asset}"));
+    fs::write(&mine, "mine").expect("write");
+    let conflict = db.conflict(&id).expect("conflict");
+    db.resolve_conflict(&id, &conflict, 0).expect("resolve");
+    sync(&db);
+    assert_eq!((error_of(&db, &id), fs::read_to_string(&mine).expect("file")), (None, "mine".into()));
+}

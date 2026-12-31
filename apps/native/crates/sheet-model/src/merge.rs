@@ -125,7 +125,9 @@ fn written_order<'a>(base: &Entries, main: &'a Entries, branch: &'a Entries) -> 
         placed
     };
     let (on_main, on_branch) = (placed(main), placed(branch));
-    let mut keys: Vec<&String> = main.keys().filter(|key| !on_branch.contains(*key)).collect();
+    // What the branch took out has no place to keep.
+    let stays = |key: &String| on_main.contains(key) || branch.contains_key(key) || !base.contains_key(key);
+    let mut keys: Vec<&String> = main.keys().filter(|key| !on_branch.contains(*key) && stays(key)).collect();
     let mut at = 0;
     // Where Main put a declaration says nothing about the branch's.
     for key in branch.keys().filter(|key| !on_main.contains(*key) || on_branch.contains(*key)) {

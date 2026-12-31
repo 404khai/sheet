@@ -2,6 +2,7 @@
 //! from their commits and merged as documents; only the design's files are written.
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use sheet_model::Document;
 use sheet_model::merge::{Side, merge};
@@ -22,7 +23,7 @@ pub struct Conflict {
     folders: [String; 2],
 }
 
-type Images = BTreeMap<String, (String, Vec<u8>)>;
+type Images = BTreeMap<String, (String, Arc<[u8]>)>;
 
 #[derive(PartialEq, Eq)]
 struct Commits {
@@ -64,7 +65,7 @@ pub(super) fn find(root: &Path, rev: &str, folder: &str, id: &str) -> Result<Opt
 
 /// The images of both sides, and whether they fit together. One that both replaced is `keep`'s.
 fn images(base: &Images, [ours, theirs]: [&Images; 2], keep: Side) -> (Images, bool) {
-    let same = |a: &(String, Vec<u8>), b: &(String, Vec<u8>)| snapshot::same_image((&a.0, &a.1), (&b.0, &b.1));
+    let same = |a: &(String, Arc<[u8]>), b: &(String, Arc<[u8]>)| snapshot::same_image((&a.0, &a.1), (&b.0, &b.1));
     let mut settled = true;
     let mut merged = ours.clone();
     for (id, image) in theirs {
@@ -99,7 +100,7 @@ fn outcome(base: &Snapshot, sides: [&Snapshot; 2], keep: Side) -> Result<(Snapsh
     if document.is_none() {
         assets.extend(kept.assets.clone());
     }
-    Ok((Snapshot { document: document.clone().unwrap_or_else(|| kept.document.clone()), assets, format }, settled && fit && document.is_some()))
+    Ok((Snapshot { document: document.clone().unwrap_or_else(|| kept.document.clone()), assets, images: sides.iter().flat_map(|side| side.images.clone()).collect(), format }, settled && fit && document.is_some()))
 }
 
 impl Db {
@@ -112,7 +113,7 @@ impl Db {
         let side = |rev: &str| find(root, rev, folder, id)?.ok_or_else(|| error("One side does not have this design. Resolve its files in Git."));
         let ((our_folder, ours), (their_folder, theirs)) = (side(&commits.ours)?, side(&commits.theirs)?);
         let base = commits.base.as_deref().map(|rev| find(root, rev, folder, id)).transpose()?.flatten();
-        let base = base.map_or_else(|| Snapshot { document: Document::empty(id, "", 0.), assets: Images::new(), format: 1 }, |(_, s)| s);
+        let base = base.map_or_else(|| Snapshot { document: Document::empty(id, "", 0.), assets: Images::new(), images: Default::default(), format: 1 }, |(_, s)| s);
         let (main, settled) = outcome(&base, [&ours, &theirs], Side::Main)?;
         let (branch, _) = outcome(&base, [&ours, &theirs], Side::Branch)?;
         Ok(Conflict { names: [name(root, &commits.ours)?, name(root, &commits.theirs)?], outcomes: [main, branch], settled, commits, folders: [our_folder, their_folder] })
@@ -121,13 +122,11 @@ impl Db {
     /// Writes one outcome to the design's files. Committing the merge stays with Git.
     pub fn resolve_conflict(&self, id: &str, conflict: &Conflict, keep: usize) -> Result<()> {
         let root = self.design_files(id)?.ok_or_else(|| error("This design is not in a project."))?.root;
-        if keep >= conflict.outcomes.len() {
-            return Err(error("Choose a side."));
-        }
+        let Some(outcome) = conflict.outcomes.get(keep) else { return Err(error("Choose a side.")) };
         if commits(&root)?.as_ref() != Some(&conflict.commits) {
             return Err(error("The merge changed meanwhile. Open the conflict again."));
         }
-        self.settle_files(id, &conflict.outcomes, keep, &conflict.folders)
+        self.settle_files(id, outcome, &conflict.folders)
     }
 }
 

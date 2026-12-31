@@ -61,7 +61,7 @@ fn html(text: &str) -> String {
 
 fn side(snapshot: Option<Snapshot>) -> (Arc<Document>, Images) {
     match snapshot {
-        Some(s) => (Arc::new(s.document), Images::embedded(Arc::new(move |id| s.assets.get(id).map(|(_, bytes)| bytes.clone())))),
+        Some(s) => (Arc::new(s.document), Images::embedded(Arc::new(move |id| s.assets.get(id).map(|(_, bytes)| bytes.to_vec())))),
         None => (Arc::new(Document::empty("empty", "", 0.)), Images::embedded(Arc::new(|_| None))),
     }
 }

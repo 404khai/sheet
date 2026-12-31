@@ -678,23 +678,7 @@ fn an_upgrade_that_stopped_after_the_header_removes_the_old_images() {
 }
 
 #[test]
-fn a_small_folder_cannot_fill_the_library() {
-    let (_tmp, root, db) = setup();
-    let photo = vec![7; 7 * 1024 * 1024];
-    let (_, assets, dir) = pictures(&db, &root, &[&photo]);
-    let asset = &assets[0];
-    let line = |id: &str| format!("\"{id}\": \"image/svg+xml;sha256={}\"", digest(&photo));
-    let many = |one: &dyn Fn(&str) -> String| (0..80).map(|n| one(&format!("asset_{n}"))).collect::<Vec<_>>().join(",");
-    edit(&dir.join("document.json"), &line(asset), &format!("{},{}", line(asset), many(&line)));
-    let url = |id: &str| format!("url(asset:{id})");
-    edit(&frame_file(&dir), &url(asset), &format!("{},{}", url(asset), many(&url)));
-    let clone = Db::in_memory().expect("db");
-    clone.open_project(&root).expect("open");
-    assert!(!clone.asset_exists("asset_0").expect("look up"));
-}
-
-#[test]
-fn an_upgrade_writes_nothing_when_a_design_lacks_an_image() {
+fn an_upgrade_writes_nothing_when_one_design_cannot_be_written() {
     let (_tmp, root, db) = setup();
     for name in ["A", "B", "C"] {
         design(&db, &root, name);
@@ -706,9 +690,21 @@ fn an_upgrade_writes_nothing_when_a_design_lacks_an_image() {
     let dirs = ["a", "b", "c"].map(|folder| root.join("designs").join(folder));
     dirs.iter().for_each(|dir| as_version_1(dir));
     sync(&db);
+    let refuses = || {
+        assert!(db.upgrade_project(&root).expect_err("one can't").to_string().contains("nothing was upgraded"));
+        assert!(dirs.iter().all(|dir| !dir.join("document.json").exists() || header(dir)["format"] == 1));
+    };
+    // A file in the way, a design whose header is gone, and an image that isn't in the library.
+    let folder = db.design_files(&id).expect("read").expect("files").path().expect("folder");
+    fs::write(image_file(&folder, b"icon"), "mine").expect("write");
+    refuses();
+    fs::remove_file(image_file(&folder, b"icon")).expect("move");
+    fs::rename(folder.join("document.json"), root.join("aside")).expect("move");
+    refuses();
+    fs::rename(root.join("aside"), folder.join("document.json")).expect("move back");
+    sync(&db);
     db.delete_asset(&asset).expect("delete");
-    assert!(db.upgrade_project(&root).expect_err("missing").to_string().contains("nothing was upgraded"));
-    assert!(dirs.iter().all(|dir| header(dir)["format"] == 1));
+    refuses();
 }
 
 #[test]
@@ -803,7 +799,7 @@ fn an_image_that_a_merge_removed_is_found_in_the_history() {
         assert_eq!(files(&clone, &id).error, None);
         assert_eq!(clone.asset_bytes(&assets[0]).expect("read").expect("asset").1, b"icon");
         let head = crate::repository::history::resolved_head(&root).expect("head").expect("commit");
-        assert_eq!(crate::repository::history::at(&root, "home", &id, &head).expect("read").expect("design").assets[&assets[0]].1, b"icon");
+        assert_eq!(crate::repository::history::at(&root, "home", &id, &head).expect("read").expect("design").assets[&assets[0]].1[..], *b"icon");
         clone
     };
     lose();
@@ -940,4 +936,34 @@ fn line_endings_do_not_part_designs_that_share_an_svg() {
     sync(&db);
     assert_eq!((revisions(), files(&db, &id).error, files(&db, &twin).error), (before, None, None));
     assert_eq!(db.list(Listing::Active).expect("designs").len(), 2);
+}
+
+#[test]
+fn a_lost_image_is_found_in_a_commit_that_is_on_no_branch() {
+    let (_tmp, root, db) = setup();
+    repository(&root);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "Start"]);
+    git(&root, &["switch", "-q", "--detach"]);
+    let (_, assets, dir) = pictures(&db, &root, &[b"icon"]);
+    commit(&root, "Add");
+    fs::remove_file(image_file(&dir, b"icon")).expect("remove");
+    commit(&root, "Lose the file");
+    let head = crate::repository::history::resolved_head(&root).expect("head").expect("commit");
+    git(&root, &["switch", "-q", "main"]);
+    let design = crate::repository::revisions::read(&root, &head, "designs/home").expect("read").expect("design");
+    assert_eq!(design.assets[&assets[0]].1[..], *b"icon");
+}
+
+#[test]
+fn an_order_with_every_digit_comes_back_as_it_was() {
+    let (_tmp, root, db) = setup();
+    let id = db.create_in_project("Home", Some(&root)).expect("create").id;
+    let mut node = frame("Home");
+    if let Node::Element(n) = &mut node {
+        n.order = 1.5999999999999999;
+    }
+    insert(&db, &id, node);
+    sync(&db);
+    let orders = |db: &Db| db.get(&id).expect("design").document.nodes.values().map(Node::order).collect::<Vec<_>>();
+    assert_eq!(orders(&fresh(&root)), [1.5999999999999999]);
 }

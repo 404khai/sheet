@@ -370,7 +370,6 @@ fn an_upgrade_merges_with_edits_in_the_earlier_version() {
 
             let merge = git(&repo.root, &["merge", "-q", "--no-edit", "try"]);
             let clean = merge.status.success();
-            eprintln!("{what}, upgraded here {upgraded_here}: {}", if clean { "clean" } else { "conflict" });
             if clean {
                 repo.sync();
                 // What came from version 1 is upgraded with the next edit.
@@ -462,6 +461,37 @@ fn two_records_for_the_same_layers_are_a_choice() {
     };
     repo.diverge(|| link("b", "card"), || link("inner", "part"));
     conflicts(&repo, "instances.json");
+
+    // An override of a copy that the other side gave to an instance of its own.
+    let repo = Repo::new();
+    repo.edit(json!([define("card", &["one", "two", "three"]), define("part", &["four", "five"]),
+        { "type": "instance.create", "id": "use", "rootId": "use-root", "componentId": "card", "parentId": "frame", "order": 9 }]));
+    repo.commit("Use the card");
+    let copy = repo.doc().instances["use"].bindings.iter().find(|(_, template)| *template == "three").expect("copy").0.clone();
+    let link = || {
+        let doc = repo.doc();
+        repo.edit(json!([sheet_model::relink::LayerIndex::new(&doc).plan(&doc, "two", "part").expect("link")]));
+    };
+    repo.diverge(link, || repo.edit(json!([{ "type": "instance.setOverride", "instanceId": "use", "id": copy,
+        "override": { "kind": "attributes", "attributes": {}, "properties": { "color": "blue" } } }])));
+    conflicts(&repo, "instances.json");
+    assert_eq!(repo.style(&copy, "color").as_deref(), Some("blue"));
+}
+
+/// Git calls the driver with a new frame's path and the other side's version of the old frame.
+#[test]
+fn a_frame_that_git_takes_for_a_renamed_one_is_a_conflict() {
+    let replace = |repo: &Repo| repo.edit(json!([delete("frame"), layer("copy", None, 1.), layer("a1", Some("copy"), 1.), layer("b1", Some("copy"), 2.),
+        layer("inner1", Some("b1"), 1.), layer("c1", Some("copy"), 3.)]));
+    for theirs in [json!([layer("new", Some("frame"), 9.)]), json!([style("a", "left", "1px")])] {
+        for replaced_here in [true, false] {
+            let repo = Repo::new();
+            let edit = || repo.edit(theirs.clone());
+            if replaced_here { repo.diverge(|| replace(&repo), edit) } else { repo.diverge(edit, || replace(&repo)) };
+            assert_eq!(git(&repo.root, &["merge", "-q", "--no-edit", "try"]).status.code(), Some(1));
+            repo.resolve(0);
+        }
+    }
 }
 
 /// What Sheet cannot read, or would not write back whole, is left to Git's own merge.

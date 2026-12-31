@@ -2,6 +2,7 @@
 //! never from filesystem paths supplied by a document.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -35,7 +36,9 @@ pub(super) struct Header {
 #[derive(Clone)]
 pub struct Snapshot {
     pub document: Document,
-    pub assets: BTreeMap<String, (String, Vec<u8>)>,
+    pub assets: BTreeMap<String, (String, Arc<[u8]>)>,
+    /// Where its files have the images.
+    pub(super) images: BTreeSet<String>,
     /// The version of its files.
     pub(super) format: u32,
 }
@@ -112,8 +115,7 @@ impl Snapshot {
     pub(super) fn from_files(dir: &Path, mut files: BTreeMap<String, Vec<u8>>, lost: impl Fn(&str) -> Result<Option<Vec<u8>>>) -> Result<Self> {
         let (document, entries, format) = read_document(dir, &mut files)?;
         let mut assets = BTreeMap::new();
-        let mut checked = BTreeMap::new();
-        let mut left = MAX_BYTES;
+        let mut checked: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
         for id in assets::references(&document) {
             let entry = entries.get(&*id).ok_or_else(|| unlisted(&id))?;
             let path = asset_path(&id, entry)?;
@@ -126,14 +128,12 @@ impl Snapshot {
                         (None, None) => None,
                     };
                     let bytes = image_bytes(&path, entry, bytes.ok_or_else(|| missing(&path, dir))?)?;
-                    checked.entry(path).or_insert(bytes)
+                    checked.entry(path).or_insert(bytes.into())
                 }
             };
-            // A small checkout can list one large file many times.
-            left = left.checked_sub(bytes.len() as u64).ok_or_else(|| error("Design exceeds 512 MiB."))?;
             assets.insert(id.to_string(), (media_type(entry).to_owned(), bytes.clone()));
         }
-        Ok(Self { document, assets, format })
+        Ok(Self { document, assets, images: checked.into_keys().collect(), format })
     }
 }
 

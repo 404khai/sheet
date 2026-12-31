@@ -938,7 +938,6 @@ impl Db {
         }
         let mut images = Vec::new();
         let mut contents: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
-        let mut left = MAX_BYTES;
         for id in assets::references(&doc) {
             let entry = entries.get(&*id).ok_or_else(|| snapshot::unlisted(&id))?;
             let path = asset_path(&id, entry)?;
@@ -946,20 +945,20 @@ impl Db {
             let hash = disk.get(&path);
             let held = || Ok::<_, crate::DbError>(digest.is_some() && self.asset_type(&id)?.as_deref() == Some(media) && self.file_digest(FORMAT, &id, media)?.as_deref() == digest);
             // Only a file with the right contents, or none, can be left unread.
-            if if digest.is_some() { hash.is_none_or(|h| Some(h.as_str()) == digest) && held()? } else { hash.is_some() && link.files.get(&path) == hash && self.asset_exists(&id)? } {
+            let known = match digest {
+                Some(digest) => hash.is_none_or(|h| h == digest) && held()?,
+                None => hash.is_some() && link.files.get(&path) == hash && self.asset_exists(&id)?,
+            };
+            if known {
                 continue;
             }
             let bytes = match contents.get(&path) {
-                Some(bytes) => {
-                    // A small checkout can list one large file many times.
-                    left = left.checked_sub(bytes.len() as u64).ok_or_else(|| error("The design's images exceed 512 MiB."))?;
-                    bytes.clone()
-                }
+                Some(bytes) => bytes.clone(),
                 None => {
                     let bytes = match (hash, digest) {
                         (Some(_), _) => Some(fs::read(dir.join(&path)).map_err(io(&dir))?),
                         // The next edit writes the file.
-                        (None, Some(digest)) => super::revisions::lost_image(&link.root, digest)?,
+                        (None, Some(digest)) => super::revisions::lost_image(&link.root, "HEAD", digest)?,
                         (None, None) => None,
                     };
                     let bytes = bytes.ok_or_else(|| error(format!("{path} is missing. Add the image or remove the layer that uses it.")))?;
@@ -1020,9 +1019,8 @@ impl Db {
         result
     }
 
-    /// Replaces a design's conflicted files with outcome `keep`. Of `folders`, only the linked one stays.
-    pub(super) fn settle_files(&self, id: &str, outcomes: &[Snapshot; 2], keep: usize, folders: &[String]) -> Result<()> {
-        let outcome = &outcomes[keep];
+    /// Replaces a design's conflicted files with `outcome`. Of `folders`, only the linked one stays.
+    pub(super) fn settle_files(&self, id: &str, outcome: &Snapshot, folders: &[String]) -> Result<()> {
         let _lock = self.project_lock()?;
         let mut link = self.link(id, false)?.ok_or_else(|| error("This design is not in a project."))?;
         if git_busy(&link.root) {
@@ -1034,14 +1032,13 @@ impl Db {
         }
         let mut disk = scan(&dir)?.unwrap_or_default();
         // A conflicted header lists no images, but both sides' are here.
-        let images = image_files(outcomes)?;
-        for path in &images {
+        for path in &outcome.images {
             if is_file(&dir.join(path)) {
                 disk.insert(path.clone(), hash_file(&dir.join(path))?);
             }
         }
         let used = assets::references(&outcome.document);
-        let kept: Vec<_> = outcome.assets.iter().filter(|(id, _)| used.contains(id.as_str())).map(|(id, (mime, bytes))| (id.clone(), mime.clone(), bytes.as_slice().into())).collect();
+        let kept: Vec<_> = outcome.assets.iter().filter(|(id, _)| used.contains(id.as_str())).map(|(id, (mime, bytes))| (id.clone(), mime.clone(), bytes.clone())).collect();
         self.install(&mut link, outcome.document.clone(), &kept, disk.clone(), false)?;
         let kept = link.folder.clone();
         let parent = link.root.join(FOLDER);
@@ -1051,7 +1048,7 @@ impl Db {
                 continue;
             }
             let mut files: BTreeSet<_> = scan(&dir)?.unwrap_or_default().into_keys().collect();
-            files.extend(images.iter().cloned());
+            files.extend(outcome.images.iter().cloned());
             remove_files(&dir, files.iter().filter(|f| is_file(&dir.join(f))))?;
         }
         Ok(())
@@ -1083,6 +1080,11 @@ impl Db {
         if git_busy(&root) {
             return Err(error("Another Git command is running. Try again when it finishes."));
         }
+        for id in self.sync_ids(Scope::Everything)? {
+            if let Some(DesignFiles { folder: Some(folder), error: Some(e), .. }) = self.design_files(&id)?.filter(|files| files.root == root) {
+                return Err(error(format!("{FOLDER}/{folder} is not in sync, so nothing was upgraded. {e}")));
+            }
+        }
         let mut designs = Vec::new();
         for folder in folders(&root)? {
             let dir = root.join(FOLDER).join(&folder);
@@ -1103,8 +1105,13 @@ impl Db {
             }
             if written_format(&dir)? != FORMAT {
                 for id in assets::references(&self.current_design(&link.id)?.1) {
-                    if self.asset_digest(&id)?.is_none() {
-                        return Err(error(format!("Image {id} of {FOLDER}/{folder} is missing from the library, so nothing was upgraded. Replace it, then try again.")));
+                    let missing = || error(format!("Image {id} of {FOLDER}/{folder} is missing from the library, so nothing was upgraded. Replace it, then try again."));
+                    let media = self.asset_type(&id)?.ok_or_else(missing)?;
+                    let hash = self.file_digest(FORMAT, &id, &media)?.ok_or_else(missing)?;
+                    let path = asset_path(&id, &image_entry(FORMAT, &media, &hash))?;
+                    let file = dir.join(&path);
+                    if file.symlink_metadata().is_ok() && !(is_file(&file) && hash_file(&file)? == hash) {
+                        return Err(error(format!("Sheet did not write {FOLDER}/{folder}/{path} and needs that name, so nothing was upgraded. Move it out of the design's folder.")));
                     }
                 }
                 designs.push((link, disk, folder));
@@ -1125,18 +1132,6 @@ impl Db {
             .query_row("SELECT EXISTS (SELECT 1 FROM asset WHERE id = ?1 AND user_id = ?2)", [id, LOCAL_USER], |r| r.get(0))
             .map_err(sql("look up image"))
     }
-}
-
-/// Where the files of both versions keep the images of `outcomes`.
-fn image_files(outcomes: &[Snapshot; 2]) -> Result<BTreeSet<String>> {
-    let mut files = BTreeSet::new();
-    for (id, (media, bytes)) in outcomes.iter().flat_map(|outcome| &outcome.assets) {
-        let digest = digest(&file_bytes(FORMAT, media, bytes.clone()));
-        for format in 1..=FORMAT {
-            files.insert(asset_path(id, &image_entry(format, media, &digest))?);
-        }
-    }
-    Ok(files)
 }
 
 fn read(dir: &Path) -> Result<(Document, BTreeMap<String, String>, u32)> {

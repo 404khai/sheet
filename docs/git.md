@@ -42,7 +42,10 @@ Choose the files in a `.gitattributes` next to `designs/` and commit it:
 ```
 designs/*/*.json merge=sheet
 designs/*/frames/*.json merge=sheet
+designs/*/assets/* -text -merge
 ```
+
+The last line keeps Git from changing image files or writing conflict markers into an SVG.
 
 Then give Git the command, once in each clone. On macOS:
 
