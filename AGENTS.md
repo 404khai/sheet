@@ -66,6 +66,22 @@ release with the expected files from all four platform builds. Pull requests run
 
 ---
 
+## Changelog
+
+- Always update the [in-app changelog](apps/native/apps/sheet/releases/README.md)
+  in the same PR as a user-visible feature, fix, or behavior change. Add or
+  revise an entry in `apps/native/apps/sheet/releases/unreleased.json`.
+  Describe what people can do or what now works. Combine related updates.
+- Before a release, review the entries against the changes that will ship,
+  move them to `X.Y.Z.json` in that directory using the exact native Cargo
+  version, and reset `unreleased.json` to `[]`. During release preparation,
+  put further changes for that release in its versioned file. Never rewrite
+  notes for an already published version.
+- Add the versioned titles and descriptions to all four `i18n/app` catalogs,
+  preview `whats-new` and `whats-new-dark`, and run the release dialog tests.
+  The [release guide](apps/native/apps/sheet/releases/README.md) includes
+  the writing prompt and commands.
+
 ## Canvas Invariants
 
 1. **The `Document` in `sheet-model` is the only writable source of truth**, normalized by node id, with the JSON shape the database stores.
@@ -111,6 +127,7 @@ Conventional Commits with scopes: `feat(native): …`, `fix(server): …`, `chor
 | Editor state and actions | `apps/native/apps/sheet/src/editor.rs` |
 | Editor views | `apps/native/apps/sheet/src/editor_view.rs`, `panels.rs` |
 | Settings | `apps/native/apps/sheet/src/settings.rs` |
+| Changelog and What’s New | `apps/native/apps/sheet/releases/`, `apps/native/apps/sheet/src/whats_new.rs` |
 | Interface languages | `apps/native/apps/sheet/src/i18n.rs` and `i18n/app/*.json` (wrap new UI text in `tr!` and add it to every catalog); the website's are in `apps/site/src/messages.ts` |
 | MCP tools | `apps/native/crates/sheet-server/src/tools.rs` (+ `tools.json`) |
 | Hand-off links | `apps/native/crates/sheet-server/src/handoff.rs` |

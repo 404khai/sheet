@@ -2079,5 +2079,21 @@
   "Truchet": "Truchet",
   "Warp": "Warp",
   "Wave": "Wave",
-  "Zigzag": "Zigzag"
+  "Zigzag": "Zigzag",
+  "What’s new": "What’s new",
+  "Full release notes": "Full release notes",
+  "What’s new in Sheet {{0}}": "What’s new in Sheet {{0}}",
+  "Select layers together": "Select layers together",
+  "Drag across the canvas or inside a frame to select multiple layers.": "Drag across the canvas or inside a frame to select multiple layers.",
+  "Shaders and effects": "Shaders and effects",
+  "Edit a shader fill and stack effects on the same layer.": "Edit a shader fill and stack effects on the same layer.",
+  "Responsive components": "Responsive components",
+  "Fit components to their container and export React TSX.": "Fit components to their container and export React TSX.",
+  "Mobile previews": "Mobile previews",
+  "Swipe and scroll in Live, then export your screens to Expo.": "Swipe and scroll in Live, then export your screens to Expo.",
+  "Undo agent edits": "Undo agent edits",
+  "Step back through an agent’s changes just like your own.": "Step back through an agent’s changes just like your own.",
+  "Links to layers": "Links to layers",
+  "Open a design directly on a page, frame or layer.": "Open a design directly on a page, frame or layer.",
+  "Open {{0}} in your browser to read the release notes.": "Open {{0}} in your browser to read the release notes."
 }

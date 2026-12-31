@@ -97,6 +97,8 @@ pub fn setting(t: &Theme, store: &Store) -> El {
 }
 
 pub fn prompt(app: &App, t: &Theme, height: f32) -> Option<El> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.whats_new == crate::whats_new::Dialog::Visible { return None; }
     if !app.web_capture_prompt_enabled || app.prefs.web_capture_opened
         || app.onboarding.is_some() || app.git_tour.is_some()
         || app.settings.is_some() || app.palette.is_some() || app.db.is_err()
