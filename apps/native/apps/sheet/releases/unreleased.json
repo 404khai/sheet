@@ -1,0 +1,22 @@
+[
+  {
+    "icon": "sparkles",
+    "title": "What’s new in Sheet",
+    "detail": "See highlights after an update and revisit them in Settings → About."
+  },
+  {
+    "icon": "git-branch",
+    "title": "Merge designs by layer",
+    "detail": "Use the Sheet Git merge driver to combine changes to different layers."
+  },
+  {
+    "icon": "images",
+    "title": "Smaller project folders",
+    "detail": "Repeated copies of the same image now share one file per design."
+  },
+  {
+    "icon": "settings",
+    "title": "Background access",
+    "detail": "Control whether agents can connect after you quit from Settings → Agents."
+  }
+]
