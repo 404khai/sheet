@@ -1990,6 +1990,8 @@ fn save_on_quit(app: &mut App) {
             eprintln!("sheet: could not save the text being typed in “{}” on quit ({}).", ed.design.name, ed.status.as_deref().unwrap_or("the design did not accept it"));
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if db.retry_chat_cleanup(true) { eprintln!("Sheet could not release all chat selections on quit."); }
     if let Err(e) = db.clear_editor_focus() {
         eprintln!("sheet: could not clear editor selection on quit ({e}). It will expire automatically.");
     }

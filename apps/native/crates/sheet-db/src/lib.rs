@@ -300,6 +300,9 @@ pub struct Db {
     shared: Arc<snapshots::Shared>,
     /// The last focus write owned by this connection, used for conditional release.
     focus_stamp: std::cell::Cell<Option<i64>>,
+    // Owned by the library, so a busy writer cannot strand a scope when
+    // the originating conversation or design tab has already closed.
+    retiring_chats: std::cell::RefCell<std::collections::BTreeSet<String>>,
     outbox: remote::Outbox,
 }
 
@@ -447,7 +450,7 @@ impl Db {
         }
         Self::configure(&conn)?;
         let shared = snapshots::Shared::for_file(conn.path());
-        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared, focus_stamp: Default::default(), outbox: Default::default() })
+        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared, focus_stamp: Default::default(), retiring_chats: Default::default(), outbox: Default::default() })
     }
 
     fn configure(conn: &Connection) -> Result<(), DbError> {
@@ -479,7 +482,7 @@ impl Db {
         .map_err(sql("create the local user"))?;
         drafts::migrate(&conn)?;
         let shared = snapshots::Shared::for_file(conn.path());
-        Ok(Db { conn, asset_dir, shared, focus_stamp: Default::default(), outbox: Default::default() })
+        Ok(Db { conn, asset_dir, shared, focus_stamp: Default::default(), retiring_chats: Default::default(), outbox: Default::default() })
     }
 
     pub fn list(&self, listing: Listing) -> Result<Vec<DesignSummary>, DbError> {
@@ -1545,7 +1548,7 @@ impl Db {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|source| DbError::Open { path: path.into(), source })?;
         conn.busy_timeout(BUSY_TIMEOUT).map_err(sql("set busy timeout"))?;
-        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared: Arc::default(), focus_stamp: Default::default(), outbox: Default::default() })
+        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared: Arc::default(), focus_stamp: Default::default(), retiring_chats: Default::default(), outbox: Default::default() })
     }
 
     /// Names the bytes stored under an asset's ID, which loading a project's files can replace.

@@ -32,12 +32,35 @@ impl Db {
                 params![chat, focus.design_id, focus.page_id, ids, now_ms()],
             )
             .map_err(sql("set the chat selection"))?;
+        // A new turn in the same session supersedes any deferred deletion.
+        self.retiring_chats.borrow_mut().remove(chat);
         Ok(())
     }
 
     pub fn finish_chat(&self, chat: &str) -> Result<(), DbError> {
+        let result = self.try_write(|| self.delete_chat(chat));
+        if result.is_err() {
+            self.retiring_chats.borrow_mut().insert(chat.to_owned());
+        } else {
+            self.retiring_chats.borrow_mut().remove(chat);
+        }
+        result
+    }
+
+    fn delete_chat(&self, chat: &str) -> Result<(), DbError> {
         self.conn.execute("DELETE FROM chat_turn WHERE chat = ?", [chat]).map_err(sql("release the chat selection"))?;
         Ok(())
+    }
+
+    /// Keep the original identities across reconnects. A final synchronous
+    /// attempt at exit gets the normal SQLite busy timeout.
+    pub fn retry_chat_cleanup(&self, quitting: bool) -> bool {
+        let mut pending = self.retiring_chats.borrow_mut();
+        pending.retain(|tag| {
+            let removed = if quitting { self.delete_chat(tag) } else { self.try_write(|| self.delete_chat(tag)) };
+            removed.is_err()
+        });
+        !pending.is_empty()
     }
 
     pub fn chat_focus(&self, chat: &str) -> Result<EditorFocus, DbError> {
@@ -113,6 +136,28 @@ pub(super) fn check(before: &Document, after: &Document, selection: &[String]) -
 mod tests {
     use super::*;
     use sheet_model::{Node, Operation, Transaction, ops::NodePatch};
+
+    #[test]
+    fn closing_a_busy_chat_retries_its_original_identity_without_clearing_a_new_turn() {
+        let dir = tempfile::tempdir().expect("library");
+        let path = dir.path().join("chat.db");
+        let db = Db::open(&path).expect("open");
+        let writer = rusqlite::Connection::open(&path).expect("second writer");
+        let focus = EditorFocus { design_id: "first".into(), ..Default::default() };
+        db.begin_chat("old", &focus).expect("start");
+        db.begin_chat("reused", &focus).expect("start");
+        writer.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        assert!(db.finish_chat("old").expect_err("busy").is_busy());
+        assert!(db.finish_chat("reused").expect_err("busy").is_busy());
+        assert!(db.retry_chat_cleanup(false));
+        writer.execute_batch("ROLLBACK").expect("unlock");
+        db.begin_chat("new", &focus).expect("reconnect");
+        db.begin_chat("reused", &focus).expect("follow-up");
+        assert!(!db.retry_chat_cleanup(false));
+        assert!(db.chat_focus("old").is_err());
+        assert_eq!(db.chat_focus("new").expect("fresh scope"), focus);
+        assert_eq!(db.chat_focus("reused").expect("new turn"), focus);
+    }
 
     #[test]
     fn one_selected_frame_never_changes_a_namesake_in_another_frame() {

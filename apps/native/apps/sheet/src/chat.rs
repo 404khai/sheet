@@ -193,7 +193,7 @@ impl Chat {
                 && self.started.is_some()
                 && let Some(turn) = self.turns.last_mut()
             {
-                if let Err(e) = db.finish_chat(&self.identity) {
+                if let Err(e) = db.finish_chat(&self.identity) && !e.is_busy() {
                     self.error = Some(e.to_string());
                 }
                 turn.review(db, images);
@@ -443,6 +443,7 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
     }
     let settings = app.settings.is_some();
     let Ok(db) = &app.db else { return changed };
+    if db.retry_chat_cleanup(false) { tx.wake_after(Duration::from_millis(250)); }
     if let Screen::Editor(ed) = &mut app.screen {
         changed |= ed.chat.poll(ed.left == LeftTab::Chat && ed.left_open && !settings, tx, db, &ed.images);
     }
