@@ -1,5 +1,10 @@
 [
   {
+    "icon": "bot",
+    "title": "Chat beside the canvas",
+    "detail": "Start a fresh chat with your last agent, type @ to pick a frame on this page and review the edits."
+  },
+  {
     "icon": "sparkles",
     "title": "What’s new in Sheet",
     "detail": "See highlights after an update and revisit them in Settings → About."
