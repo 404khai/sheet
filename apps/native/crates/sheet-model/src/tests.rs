@@ -2699,6 +2699,31 @@ mod merges {
         }
     }
 
+    /// Whoever keeps one side's values wants them to look as they do there.
+    #[test]
+    fn a_side_that_is_kept_keeps_its_order() {
+        let main = [("margin", "1px"), ("margin-left", "8px"), ("color", "red")];
+        for (what, branch, kept_main, took_branch) in [
+            ("in another order", &[("margin-left", "12px"), ("margin", "2px"), ("width", "1px")][..], "margin:1px margin-left:8px color:red width:1px", "color:red margin-left:12px margin:2px width:1px"),
+            ("in the same order, one alike", &[("margin", "1px"), ("margin-left", "12px")], "margin:1px margin-left:8px color:red", "color:red margin:1px margin-left:12px"),
+            ("in another order, one alike", &[("margin-left", "12px"), ("margin", "1px")], "margin:1px margin-left:8px color:red", "color:red margin-left:12px margin:1px"),
+            ("with one of its own between them", &[("margin-left", "12px"), ("top", "1px"), ("margin", "2px")], "margin:1px margin-left:8px color:red top:1px", "color:red margin-left:12px top:1px margin:2px"),
+        ] {
+            let (main_merged, branch_merged) = both_ways(&declared(&[]), &declared(&main), &declared(branch));
+            for (merged, expected) in [(main_merged, kept_main), (branch_merged, took_branch)] {
+                let written = |props: &crate::Props| props.iter().map(|(name, value)| format!("{name}:{value}")).collect::<Vec<_>>().join(" ");
+                assert_eq!(written(&merged.document.element("card").expect("card").styles), expected, "{what}, inline");
+                assert_eq!(written(&merged.document.stylesheets["sheet"].rules["rule"].declarations), expected, "{what}, in a rule");
+            }
+        }
+
+        // A choice of its own for each. What both sides put first stays first.
+        let [base, main, branch] = [declared(&[]), declared(&main[..2]), declared(&[("margin", "2px"), ("margin-left", "12px")])];
+        let picks = merge(&base, &main, &branch, &BTreeMap::new()).expect("review").conflicts.into_iter().map(|c| (c.id, if c.path.ends_with("margin") { Side::Branch } else { Side::Main })).collect();
+        let mixed = merge(&base, &main, &branch, &picks).expect("mixed").document;
+        assert_eq!(mixed.element("card").expect("card").styles.iter().map(|(name, value)| format!("{name}:{value}")).collect::<Vec<_>>(), ["margin:2px", "margin-left:8px"]);
+    }
+
     /// The merge as reviewed (Main wins by default) and with the branch picked for everything.
     fn both_ways(base: &Document, main: &Document, branch: &Document) -> (Merged, Merged) {
         let review = merge(base, main, branch, &BTreeMap::new()).expect("review merges");

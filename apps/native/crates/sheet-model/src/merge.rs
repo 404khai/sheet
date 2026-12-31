@@ -111,8 +111,9 @@ fn same(key: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
 
 /// The names of both sides in the order to write them. Setting a declaration moves it to the end so
 /// that it wins. What the branch set comes after what only Main has, as if it was set last, and keeps
-/// its place among the branch's own. The others are in Main's order.
-fn written_order<'a>(base: &Entries, main: &'a Entries, branch: &'a Entries) -> Vec<&'a String> {
+/// its place among the branch's own. The others are in Main's order. `kept` is whether Main's side of
+/// a conflict was taken for some of `merged`: then all that Main has like this looks as it does there.
+fn written_order<'a>(base: &Entries, main: &'a Entries, branch: &'a Entries, merged: &Entries, kept: bool) -> Vec<&'a String> {
     // What the branch added, moved or set.
     let mut set: HashSet<&String> = branch.keys().collect();
     let mut left = branch.keys().filter(|key| base.contains_key(*key)).peekable();
@@ -122,17 +123,30 @@ fn written_order<'a>(base: &Entries, main: &'a Entries, branch: &'a Entries) -> 
             set.remove(key);
         }
     }
+    let mains = |key: &String| kept && main.contains_key(key) && main.get(key) == merged.get(key);
+    set.retain(|key| !mains(key));
+    let mut places: HashMap<&String, _> = HashMap::new();
     let mut at = 0;
-    let places: HashMap<&String, _> = branch
-        .keys()
-        .map(|key| {
-            at += usize::from(set.contains(key));
-            (key, (at, !set.contains(key)))
-        })
-        .collect();
+    for key in branch.keys() {
+        at += usize::from(set.contains(key));
+        if !kept || branch.get(key) == merged.get(key) {
+            places.insert(key, (at, !set.contains(key)));
+        }
+    }
     let mut keys: Vec<&String> = main.keys().filter(|key| !set.contains(*key)).chain(branch.keys().filter(|key| set.contains(*key))).collect();
     keys.sort_by_key(|key| places.get(*key).copied().unwrap_or((0, true)));
-    keys
+    if !kept {
+        return keys;
+    }
+    // An order that both sides have, or that Main has among its own, goes before the branch's.
+    let [on_main, on_branch] = [main, branch].map(|side| side.keys().enumerate().map(|(at, key)| (key, at)).collect::<HashMap<_, _>>());
+    let first = |places: &HashMap<&String, usize>, a: &String, b: &String| matches!((places.get(a), places.get(b)), (Some(a), Some(b)) if a < b);
+    let before = |a: &String, b: &String| first(&on_main, a, b) && (first(&on_branch, a, b) || (mains(a) && mains(b)));
+    let mut ordered = Vec::new();
+    while let Some(next) = (0..keys.len()).find(|&at| !keys.iter().any(|other| before(other, keys[at]))) {
+        ordered.push(keys.remove(next));
+    }
+    ordered
 }
 
 /// `None` is a missing value (absent key or deleted entry).
@@ -157,17 +171,18 @@ fn merge_value(base: Option<&Value>, left: Option<&Value>, right: Option<&Value>
             Some(Value::Object(b)) => b,
             _ => &empty,
         };
-        let keys = if DECLARATIONS.contains(&field) || field == "attributes" {
-            written_order(b, l, r)
-        } else {
-            l.keys().chain(r.keys()).collect::<BTreeSet<_>>().into_iter().collect()
-        };
         let mut out = Map::new();
-        for k in keys {
+        let mut kept = false;
+        for k in l.keys().chain(r.keys()).collect::<BTreeSet<_>>() {
             let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
-            if let Some(v) = merge_value(b.get(k), l.get(k), r.get(k), scope, target, &p, cx) {
-                out.insert(k.clone(), v);
-            }
+            let asked = cx.conflicts.len();
+            let Some(v) = merge_value(b.get(k), l.get(k), r.get(k), scope, target, &p, cx) else { continue };
+            kept |= cx.conflicts.len() > asked && l.get(k) == Some(&v);
+            out.insert(k.clone(), v);
+        }
+        if DECLARATIONS.contains(&field) || field == "attributes" {
+            let keys = written_order(b, l, r, &out, kept);
+            out = keys.into_iter().filter_map(|k| out.remove_entry(k)).collect();
         }
         return Some(Value::Object(out));
     }
