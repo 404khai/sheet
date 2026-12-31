@@ -2717,6 +2717,13 @@ mod merges {
             }
         }
 
+        // Keeping a deletion is keeping Main's side as well.
+        let deleted = declared(&[("margin", "1px"), ("margin-left", "8px")]);
+        let edited = declared(&[("margin-left", "8px"), ("margin", "1px"), ("color", "blue")]);
+        let (kept_main, took_branch) = both_ways(&declared(&[("color", "red")]), &deleted, &edited);
+        let names = |merged: &Merged| merged.document.element("card").expect("card").styles.keys().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!((names(&kept_main), names(&took_branch)), (vec!["margin".to_owned(), "margin-left".into()], vec!["margin-left".into(), "margin".into(), "color".into()]));
+
         // A choice of its own for each. What both sides put first stays first.
         let [base, main, branch] = [declared(&[]), declared(&main[..2]), declared(&[("margin", "2px"), ("margin-left", "12px")])];
         let picks = merge(&base, &main, &branch, &BTreeMap::new()).expect("review").conflicts.into_iter().map(|c| (c.id, if c.path.ends_with("margin") { Side::Branch } else { Side::Main })).collect();

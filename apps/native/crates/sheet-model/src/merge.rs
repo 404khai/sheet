@@ -112,7 +112,8 @@ fn same(key: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
 /// The names of both sides in the order to write them. Setting a declaration moves it to the end so
 /// that it wins. What the branch set comes after what only Main has, as if it was set last, and keeps
 /// its place among the branch's own. The others are in Main's order. `kept` is whether Main's side of
-/// a conflict was taken for some of `merged`: then all that Main has like this looks as it does there.
+/// a conflict was taken, for a value or a deletion: then all that has Main's value in `merged` looks
+/// as it does there.
 fn written_order<'a>(base: &Entries, main: &'a Entries, branch: &'a Entries, merged: &Entries, kept: bool) -> Vec<&'a String> {
     // What the branch added, moved or set.
     let mut set: HashSet<&String> = branch.keys().collect();
@@ -176,9 +177,11 @@ fn merge_value(base: Option<&Value>, left: Option<&Value>, right: Option<&Value>
         for k in l.keys().chain(r.keys()).collect::<BTreeSet<_>>() {
             let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
             let asked = cx.conflicts.len();
-            let Some(v) = merge_value(b.get(k), l.get(k), r.get(k), scope, target, &p, cx) else { continue };
-            kept |= cx.conflicts.len() > asked && l.get(k) == Some(&v);
-            out.insert(k.clone(), v);
+            let v = merge_value(b.get(k), l.get(k), r.get(k), scope, target, &p, cx);
+            kept |= cx.conflicts.len() > asked && l.get(k) == v.as_ref();
+            if let Some(v) = v {
+                out.insert(k.clone(), v);
+            }
         }
         if DECLARATIONS.contains(&field) || field == "attributes" {
             let keys = written_order(b, l, r, &out, kept);
