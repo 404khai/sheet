@@ -65,15 +65,43 @@ struct File {
     lines: Vec<(char, String)>,
 }
 
-fn files(edits: Vec<sheet_acp::FileEdit>) -> Vec<File> {
-    let mut files = BTreeMap::new();
-    for edit in edits {
-        let pair = files.entry(edit.path).or_insert((edit.before, String::new()));
-        pair.1 = edit.after;
-    }
-    files
+fn merge_path_edits(edits: Vec<(String, String)>) -> Option<(String, String)> {
+    let mut chains: Vec<(String, String, usize)> = edits
         .into_iter()
+        .enumerate()
         .filter(|(_, (a, b))| a != b)
+        .map(|(seq, (a, b))| (a, b, seq))
+        .collect();
+    loop {
+        let link = chains.iter().enumerate().find_map(|(i, (_, after, _))| {
+            chains.iter().enumerate().find(|&(j, (before, _, _))| j != i && before == after).map(|(j, _)| (i, j))
+        });
+        let Some((i, j)) = link else { break };
+        let (first, second) = if i < j { (j, i) } else { (i, j) };
+        let a_chain = chains.remove(first);
+        let b_chain = chains.remove(second);
+        let (prev, next) = if i < j { (b_chain, a_chain) } else { (a_chain, b_chain) };
+        if prev.0 != next.1 {
+            chains.push((prev.0, next.1, prev.2.max(next.2)));
+        }
+    }
+    if chains.is_empty() {
+        return None;
+    }
+    chains.sort_by_key(|&(_, _, seq)| seq);
+    let before = chains.first()?.0.clone();
+    let after = chains.last()?.1.clone();
+    (before != after).then_some((before, after))
+}
+
+fn files(edits: Vec<sheet_acp::FileEdit>) -> Vec<File> {
+    let mut by_path: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for edit in edits {
+        by_path.entry(edit.path).or_default().push((edit.before, edit.after));
+    }
+    by_path
+        .into_iter()
+        .filter_map(|(path, list)| merge_path_edits(list).map(|pair| (path, pair)))
         .map(|(path, (a, b))| {
             let mut file = File { path, plus: 0, minus: 0, lines: vec![] };
             let diff = TextDiff::configure().timeout(Duration::from_millis(100)).diff_lines(&a, &b);
@@ -743,6 +771,81 @@ mod tests {
         let report = files(edits);
         assert_eq!(report.len(), 1);
         assert_eq!((report[0].plus, report[0].minus), (1, 1));
+    }
+
+    #[test]
+    fn fileless_completions_chains_and_cycles_order_by_content_continuity() {
+        let collect = |steps: &[(&str, Option<&str>, Option<(&str, &str)>)]| {
+            let mut turn = Turn {
+                id: "t".into(),
+                review: Review::default(),
+                question: String::new(),
+                selection: String::new(),
+                attachments: vec![],
+                reply: String::new(),
+                steps: vec![],
+                file_seq: Default::default(),
+                next_file_seq: 0,
+                expanded: false,
+                seconds: 0,
+                stop: None,
+            };
+            for &(id, status, edit) in steps {
+                turn.tool(sheet_acp::Tool {
+                    id: id.into(),
+                    title: None,
+                    status: status.map(str::to_owned),
+                    files: edit
+                        .map(|(a, b)| vec![FileEdit { path: "f.css".into(), before: a.into(), after: b.into() }])
+                        .unwrap_or_default(),
+                });
+            }
+            let mut completed: Vec<(u64, usize)> = turn
+                .steps
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.status.as_deref() == Some("completed") && !s.files.is_empty())
+                .map(|(idx, s)| (turn.file_seq.get(&s.id).copied().unwrap_or(0), idx))
+                .collect();
+            completed.sort_by_key(|&(seq, idx)| (seq, idx));
+            let edits: Vec<_> = completed.into_iter().flat_map(|(_, idx)| std::mem::take(&mut turn.steps[idx].files)).collect();
+            files(edits)
+        };
+
+        // 1. Fileless completion of A after B: A (x->y) in_progress, B (y->z) completed, A completes fileless => x->z.
+        let r1 = collect(&[
+            ("a", Some("in_progress"), Some(("x", "y"))),
+            ("b", Some("completed"), Some(("y", "z"))),
+            ("a", Some("completed"), None),
+        ]);
+        assert_eq!(r1.len(), 1);
+        assert_eq!(r1[0].lines, vec![('−', "x".into()), ('+', "z".into())]);
+
+        // 2. Pending proposal overwritten by B then applied by A: A (x->y) pending, B (x->w) completed, A completes fileless => x->y.
+        let r2 = collect(&[
+            ("a", Some("pending"), Some(("x", "y"))),
+            ("b", Some("completed"), Some(("x", "w"))),
+            ("a", Some("completed"), None),
+        ]);
+        assert_eq!(r2.len(), 1);
+        assert_eq!(r2[0].lines, vec![('−', "x".into()), ('+', "y".into())]);
+
+        // 3. 3-step chain out of order: c->d, a->b, b->c => a->d.
+        let r3 = collect(&[
+            ("c", Some("completed"), Some(("c", "d"))),
+            ("a", Some("completed"), Some(("a", "b"))),
+            ("b", Some("completed"), Some(("b", "c"))),
+        ]);
+        assert_eq!(r3.len(), 1);
+        assert_eq!(r3[0].lines, vec![('−', "a".into()), ('+', "d".into())]);
+
+        // 4. 3-step cycle cancels out: x->y, y->z, z->x => empty.
+        let r4 = collect(&[
+            ("a", Some("completed"), Some(("x", "y"))),
+            ("b", Some("completed"), Some(("y", "z"))),
+            ("c", Some("completed"), Some(("z", "x"))),
+        ]);
+        assert!(r4.is_empty());
     }
 
     #[test]
