@@ -161,6 +161,8 @@ pub struct Prefs {
     pub git_tour_seen: bool,
     /// The store opened from Sheet. Installation itself happens in Chrome.
     pub web_capture_opened: bool,
+    /// Earliest time to show the Home reminder again, in Unix milliseconds.
+    pub web_capture_snoozed_until_ms: i64,
     /// The interface size, as a page zoom: 1 is 100%, within [`UI_SCALE`].
     pub ui_scale: f32,
 }
@@ -207,7 +209,8 @@ impl Default for Prefs {
             shortcuts: Default::default(),
             theme: ThemeChoice::System, accent: Accent::Mono, language: Language::default(), app_icon: AppIcon::default(), automatic_updates: true, background_agents: true, vibrancy: true,
             agent_transport: AgentTransport::Http, liquid_glass: true, always_show_title_bar: true, global_assets: false, device_frames: false, layers_w: LAYERS_W,
-            inspector_w: INSPECTOR_W, onboarded: false, git_tour_seen: false, web_capture_opened: false, ui_scale: 1.0,
+            inspector_w: INSPECTOR_W, onboarded: false, git_tour_seen: false, web_capture_opened: false,
+            web_capture_snoozed_until_ms: 0, ui_scale: 1.0,
         }
     }
 }
@@ -242,6 +245,7 @@ impl Prefs {
             onboarded: v["onboarded"].as_bool().unwrap_or(false),
             git_tour_seen: v["gitTourSeen"].as_bool().unwrap_or(false),
             web_capture_opened: v["webCaptureOpened"].as_bool().unwrap_or(false),
+            web_capture_snoozed_until_ms: v["webCaptureSnoozedUntilMs"].as_i64().unwrap_or(0),
             ui_scale: v["uiScale"].as_f64().map_or(1.0, |k| ui_scale(k as f32)),
         }
     }
@@ -262,6 +266,7 @@ impl Prefs {
             "layersWidth": self.layers_w.round(),
             "inspectorWidth": self.inspector_w.round(), "onboarded": self.onboarded, "gitTourSeen": self.git_tour_seen, "uiScale": self.ui_scale,
             "webCaptureOpened": self.web_capture_opened,
+            "webCaptureSnoozedUntilMs": self.web_capture_snoozed_until_ms,
         })).map_err(|e| e.to_string())?;
         sheet_setup::write_atomic(path, &format!("{text}\n")).map_err(|e| format!("Settings could not be saved ({e}); they apply until Sheet quits."))
     }

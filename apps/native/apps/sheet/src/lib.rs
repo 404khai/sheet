@@ -177,8 +177,8 @@ pub struct App {
     pub settings: Option<settings::Settings>,
     updates: Option<updates::Updates>,
     update_toast: update_toast::UpdateToast,
-    /// “Not now” lasts only until the next launch.
-    web_capture_snoozed: bool,
+    /// Headless scenes opt in to showing the Web Capture reminder.
+    web_capture_prompt_enabled: bool,
     web_capture_store: web_capture::Store,
     /// Layers copied with ⌘C, as their subtrees (parents first).
     pub clipboard: sheet_model::clipboard::Layers,
@@ -370,7 +370,7 @@ impl App {
             settings: None,
             updates: None,
             update_toast: Default::default(),
-            web_capture_snoozed: headless,
+            web_capture_prompt_enabled: !headless,
             web_capture_store: Default::default(),
             clipboard: Default::default(),
             clipboard_html: String::new(),
@@ -1827,7 +1827,7 @@ pub fn main() {
     let maximize = cfg!(any(target_os = "linux", target_os = "windows")) && !rune::is_headless();
     let size = if maximize { (1120., 660.) } else { (1440., 900.) };
     let spec = AppSpec::<App> {
-        scenes: &[("web-capture", |s| s.web_capture_snoozed = false), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("history", scene_history), ("history-menu", scene_history_menu), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("icons", scene_icons), ("kits", |s| kits::scene(s, false)), ("kits-dark", |s| kits::scene(s, true)), ("kits-add", kits::scene_add), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("pair", pairing::scene), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("visibility", home::scene_visibility), ("project-menu", |s| breadcrumb::pick_project(s, breadcrumb::PROJECT)), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("git-tour", |s| scene_git_tour(s, git_tour::Step::Intro, ThemeChoice::Light)), ("git-tour-project", |s| scene_git_tour(s, git_tour::Step::Project, ThemeChoice::Light)), ("git-tour-branch", |s| scene_git_tour(s, git_tour::Step::Branch, ThemeChoice::Dark)), ("git-tour-commit", |s| scene_git_tour(s, git_tour::Step::Commit, ThemeChoice::Light)), ("git-tour-history", |s| scene_git_tour(s, git_tour::Step::History, ThemeChoice::Dark)), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
+        scenes: &[("web-capture", |s| s.web_capture_prompt_enabled = true), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("history", scene_history), ("history-menu", scene_history_menu), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("icons", scene_icons), ("kits", |s| kits::scene(s, false)), ("kits-dark", |s| kits::scene(s, true)), ("kits-add", kits::scene_add), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("pair", pairing::scene), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("visibility", home::scene_visibility), ("project-menu", |s| breadcrumb::pick_project(s, breadcrumb::PROJECT)), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("git-tour", |s| scene_git_tour(s, git_tour::Step::Intro, ThemeChoice::Light)), ("git-tour-project", |s| scene_git_tour(s, git_tour::Step::Project, ThemeChoice::Light)), ("git-tour-branch", |s| scene_git_tour(s, git_tour::Step::Branch, ThemeChoice::Dark)), ("git-tour-commit", |s| scene_git_tour(s, git_tour::Step::Commit, ThemeChoice::Light)), ("git-tour-history", |s| scene_git_tour(s, git_tour::Step::History, ThemeChoice::Dark)), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
         min_size: Some((960.0, 620.0)),
         on_key: Some(on_key),
         poll: Some(poll),

@@ -12,7 +12,7 @@ Use the **Sheet Web Capture** Chrome extension or the MCP `insert` tool with `op
 
    Stay on the tab until the panel says it is saved. `Esc` closes the panel, and stops a save that is still running. If the capture had already reached Sheet, the panel says how that save ended the next time you open it on that page.
 
-**Not now** hides the reminder until you restart Sheet. Once you open the store from Sheet, the reminder stops. The link in **Settings → About** stays available if you need it again.
+**Not now** hides the reminder for three days, even if you restart Sheet. Once you open the store from Sheet, the reminder stops. The link in **Settings → About** stays available if you need it again.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./images/web-capture-about-dark.png" />

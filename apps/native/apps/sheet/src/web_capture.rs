@@ -10,6 +10,7 @@ use crate::widgets::{action_toast, ghost, label, primary};
 use crate::{App, Screen};
 
 const STORE: &str = "https://chromewebstore.google.com/detail/sheet-web-capture/icmnokbonindkmpchfhdepkjoeahejjh";
+const SNOOZE_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 
 #[derive(Default)]
 pub enum Store {
@@ -96,16 +97,18 @@ pub fn setting(t: &Theme, store: &Store) -> El {
 }
 
 pub fn prompt(app: &App, t: &Theme, height: f32) -> Option<El> {
-    if app.web_capture_snoozed || app.prefs.web_capture_opened || app.onboarding.is_some() || app.git_tour.is_some()
+    if !app.web_capture_prompt_enabled || app.prefs.web_capture_opened
+        || app.onboarding.is_some() || app.git_tour.is_some()
         || app.settings.is_some() || app.palette.is_some() || app.db.is_err()
         || !matches!(&app.screen, Screen::Home(home) if home.confirm_delete.is_none())
+        || sheet_db::now_ms() < app.prefs.web_capture_snoozed_until_ms
     {
         return None;
     }
     let store = &app.web_capture_store;
     let actions = row().justify_end().items_center().gap(8.0)
         .child(ghost(t, "capture/later", tr!("Not now")).h(30.0)
-            .on_press(|app: &mut App| app.web_capture_snoozed = true))
+            .on_press(|app: &mut App| app.set_prefs(|p| p.web_capture_snoozed_until_ms = sheet_db::now_ms() + SNOOZE_MS)))
         .child(install_button(t, "capture/install", store));
     // At high interface scales a second row would cover Home’s New design button.
     let card = if height < 600.0 {
@@ -122,7 +125,7 @@ mod tests {
 
     fn launch(dir: &std::path::Path) -> rune::Runtime<App> {
         let mut app = App::init_at(dir.join("sheet.db"), true);
-        app.web_capture_snoozed = false;
+        app.web_capture_prompt_enabled = true;
         let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
         rt.frame(0.);
         rt
@@ -185,7 +188,7 @@ mod tests {
     #[test]
     fn prompt_leaves_new_design_clear_at_maximum_scale() {
         let mut app = App::init_at(":memory:".into(), true);
-        app.web_capture_snoozed = false;
+        app.web_capture_prompt_enabled = true;
         app.prefs.ui_scale = crate::settings::UI_SCALE.1;
         let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
         rt.frame(0.);
@@ -195,15 +198,23 @@ mod tests {
     }
 
     #[test]
-    fn not_now_only_snoozes_this_launch_even_if_settings_are_saved() {
+    fn not_now_snoozes_the_reminder_for_three_days_across_launches() {
         let dir = tempfile::tempdir().expect("settings folder");
         let mut rt = launch(dir.path());
+        let before = sheet_db::now_ms();
         rt.click("capture/later");
-        rt.update(|app, _| app.set_prefs(|p| p.onboarded = true));
         rt.frame(0.5);
+        let after = sheet_db::now_ms();
         assert!(rt.find("capture/toast").is_none());
         assert!(rt.take_url_requests().is_empty());
         drop(rt);
+
+        let mut next = launch(dir.path());
+        assert!(next.find("capture/toast").is_none());
+        let until = next.state.prefs.web_capture_snoozed_until_ms;
+        assert!((before..=after).contains(&(until - 72 * 60 * 60 * 1000)));
+        next.update(|app, _| app.set_prefs(|p| p.web_capture_snoozed_until_ms = sheet_db::now_ms()));
+        drop(next);
         assert!(launch(dir.path()).find("capture/install").is_some());
     }
 
