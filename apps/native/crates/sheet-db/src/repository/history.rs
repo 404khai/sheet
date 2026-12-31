@@ -7,7 +7,8 @@ use std::time::SystemTime;
 use rusqlite::TransactionBehavior;
 use sheet_model::Document;
 
-use super::projects::FOLDER;
+use super::projects::{FOLDER, written_format};
+use super::snapshot::is_lfs_pointer;
 use super::{Result, Snapshot, command, error, process, revisions, same};
 use crate::{Db, sql};
 
@@ -195,10 +196,14 @@ impl Db {
     pub fn restore_commit(&self, id: &str, hash: &str, expected: i64, expected_branch: Option<&str>) -> Result<Restored> {
         let files = self.design_files(id)?.ok_or_else(|| error("Add this design to a project to use its Git history."))?;
         let folder = files.folder.ok_or_else(|| error("This design has no files yet. Save it first."))?;
-        let Some(Snapshot { mut document, assets }) = at(&files.root, &folder, id, hash)? else {
+        let Some(Snapshot { mut document, assets, .. }) = at(&files.root, &folder, id, hash)? else {
             return Err(error("This design is not in that commit, so there is nothing to restore."));
         };
         let _lock = self.project_lock()?;
+        // Version 1 takes a pointer for the image, and version 2 would name the file after it.
+        if assets.values().any(|(_, bytes)| is_lfs_pointer(bytes)) && written_format(&files.root.join(FOLDER).join(&folder))? > 1 {
+            return Err(error("That commit has images in Git LFS, which Sheet can't read from commits. Check it out in Git instead."));
+        }
         let uncommitted = read(&files.root, &folder, id)?.is_none_or(|h| h.changes != Changes::None);
         let mut staged = Vec::new();
         let writer = self.shared.writer();

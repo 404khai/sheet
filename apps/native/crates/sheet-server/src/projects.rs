@@ -6,7 +6,8 @@ use sheet_db::{Db, DbError, repository::projects::Scope};
 
 const HELP: &str = "sheet project open <folder>
 sheet project list
-sheet project sync";
+sheet project sync
+sheet project upgrade <folder>";
 
 pub fn run(args: impl Iterator<Item = String>) -> i32 {
     let args: Vec<_> = args.collect();
@@ -38,6 +39,10 @@ fn execute(args: &[&str]) -> Result<String, DbError> {
         ["sync"] => {
             let pending = db()?.sync_projects(Scope::Everything)?;
             Ok(serde_json::json!({"synced": !pending}).to_string())
+        }
+        ["upgrade", folder] => {
+            let designs = db()?.upgrade_project(Path::new(folder))?;
+            Ok(serde_json::json!({"upgraded": designs}).to_string())
         }
         _ => Err(DbError::Invalid(HELP.into())),
     }

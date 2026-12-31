@@ -546,7 +546,7 @@ type Side = (Arc<Document>, sheet_render::Images);
 
 fn side(snapshot: Option<Snapshot>) -> Side {
     match snapshot {
-        Some(s) => (Arc::new(s.document), sheet_render::Images::embedded(Arc::new(move |id| s.assets.get(id).map(|(_, bytes)| bytes.clone())))),
+        Some(s) => (Arc::new(s.document), sheet_render::Images::embedded(Arc::new(move |id| s.assets.get(id).map(|(_, bytes)| bytes.to_vec())))),
         None => (Arc::new(Document::empty("empty", "", 0.)), sheet_render::Images::embedded(Arc::new(|_| None))),
     }
 }

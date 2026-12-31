@@ -49,6 +49,53 @@ pub(super) fn fixture() -> (tempfile::TempDir, PathBuf, Db, String) {
     (tmp, root, db, id)
 }
 
+fn every_file(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    for folder in ["", "frames/", "assets/"] {
+        for entry in fs::read_dir(dir.join(folder)).into_iter().flatten().flatten().filter(|e| e.path().is_file()) {
+            files.insert(format!("{folder}{}", entry.file_name().to_string_lossy()), fs::read(entry.path()).expect("file"));
+        }
+    }
+    files
+}
+
+/// Rewrites a design's files the way a Sheet that only knows version 1 does.
+pub(crate) fn as_version_1(dir: &Path) {
+    let files = every_file(dir);
+    let Snapshot { document, assets, .. } = Snapshot::from_files(dir, files.clone(), |_| Ok(None)).expect("design");
+    for path in files.keys() {
+        fs::remove_file(dir.join(path)).expect("remove");
+    }
+    let types = assets.iter().map(|(id, (media, _))| (id.clone(), media.clone())).collect();
+    let write = |path: &str, bytes: &[u8]| {
+        fs::create_dir_all(dir.join(path).parent().expect("folder")).expect("folder");
+        fs::write(dir.join(path), bytes).expect("write");
+    };
+    for (id, (media, bytes)) in &assets {
+        write(&snapshot::asset_path(id, media).expect("path"), bytes);
+    }
+    snapshot::write_document(&document, 1, types, |path, bytes| {
+        write(path, bytes);
+        Ok(())
+    })
+    .expect("document");
+}
+
+/// Puts other bytes under image `id` in a design's files, as a commit of someone else does.
+pub(super) fn replace_image(dir: &Path, id: &str, bytes: &[u8]) {
+    let header = fs::read_to_string(dir.join("document.json")).expect("header");
+    let value: serde_json::Value = serde_json::from_str(&header).expect("json");
+    let old = value["assets"][id].as_str().expect("image");
+    let new = snapshot::image_entry(value["format"].as_u64().expect("format") as u32, snapshot::media_type(old), &snapshot::digest(bytes));
+    let key = format!("\"{id}\": ");
+    let header = header.replace(&format!("{key}\"{old}\""), &format!("{key}\"{new}\""));
+    fs::write(dir.join(snapshot::asset_path(id, &new).expect("path")), bytes).expect("image");
+    if old != new && !header.contains(old) {
+        fs::remove_file(dir.join(snapshot::asset_path(id, old).expect("path"))).expect("old image");
+    }
+    fs::write(dir.join("document.json"), header).expect("header");
+}
+
 fn sides(root: &Path, base: &str, head: &str) -> Vec<(Option<String>, Option<String>)> {
     let mut out = Vec::new();
     revisions::compare(root, base, head, |before, after| {

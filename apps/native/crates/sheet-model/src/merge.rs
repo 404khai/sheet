@@ -95,15 +95,81 @@ fn conflict_id(scope: Scope, target: &str, path: &str) -> String {
     format!("{}:{target}:{}", scope.name(), if path.is_empty() { "$" } else { path })
 }
 
+/// The fields with declarations, where a later shorthand overrides an earlier longhand.
+const DECLARATIONS: [&str; 2] = ["styles", "declarations"];
+
+/// Whether the values of the field `key` are the same. JSON objects are equal in any order, and
+/// declarations are not.
+fn same(key: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (Some(Value::Object(a)), Some(Value::Object(b))) => {
+            a.len() == b.len() && a.iter().all(|(key, value)| same(key, Some(value), b.get(key))) && (!DECLARATIONS.contains(&key) || a.keys().eq(b.keys()))
+        }
+        _ => a == b,
+    }
+}
+
+/// The names of both sides in the order to write them. Setting a declaration moves it to the end so
+/// that it wins. What the branch set comes after what only Main has, as if it was set last, and keeps
+/// its place among the branch's own. The others are in Main's order. `kept` is whether Main's side of
+/// a conflict was taken, for a value or a deletion: then all that has Main's value in `merged` looks
+/// as it does there.
+fn written_order<'a>(base: &Entries, main: &'a Entries, branch: &'a Entries, merged: &Entries, kept: bool) -> Vec<&'a String> {
+    // What the branch added, moved or set.
+    let mut set: HashSet<&String> = branch.keys().collect();
+    let mut left = branch.keys().filter(|key| base.contains_key(*key)).peekable();
+    for key in base.keys().filter(|key| branch.contains_key(*key)) {
+        // One that already was last stays there when it is set.
+        if left.next_if(|next| *next == key).is_some() && branch[key] == base[key] {
+            set.remove(key);
+        }
+    }
+    let mains = |key: &String| kept && main.contains_key(key) && main.get(key) == merged.get(key);
+    set.retain(|key| !mains(key));
+    let mut places: HashMap<&String, _> = HashMap::new();
+    let mut at = 0;
+    for key in branch.keys() {
+        at += usize::from(set.contains(key));
+        if !kept || branch.get(key) == merged.get(key) {
+            places.insert(key, (at, !set.contains(key)));
+        }
+    }
+    let mut keys: Vec<&String> = main.keys().filter(|key| !set.contains(*key)).chain(branch.keys().filter(|key| set.contains(*key))).collect();
+    keys.sort_by_key(|key| places.get(*key).copied().unwrap_or((0, true)));
+    if !kept {
+        return keys;
+    }
+    // Only surviving names constrain the order. Keep what both sides agree on and Main's order
+    // among its own values. In order of priority, keep the rest in the branch's order, after
+    // names absent from the branch, and after names the branch put before them. Drop one condition
+    // at a time if none is free to go next. The fixed orders both follow Main so cannot cycle.
+    keys.retain(|key| merged.contains_key(*key));
+    let [on_main, on_branch] = [main, branch].map(|side| side.keys().enumerate().map(|(at, key)| (key, at)).collect::<HashMap<_, _>>());
+    let first = |places: &HashMap<&String, usize>, a: &String, b: &String| matches!((places.get(a), places.get(b)), (Some(a), Some(b)) if a < b);
+    let fixed = |a: &String, b: &String| first(&on_main, a, b) && (first(&on_branch, a, b) || (mains(a) && mains(b)));
+    let by_side = |a: &String, b: &String| fixed(a, b) || (!mains(a) && !mains(b) && first(&on_branch, a, b));
+    let incoming_last = |a: &String, b: &String| by_side(a, b) || (!branch.contains_key(a) && !mains(b));
+    let as_written = |a: &String, b: &String| incoming_last(a, b) || (!mains(b) && first(&on_branch, a, b));
+    fn free(keys: &[&String], before: impl Fn(&String, &String) -> bool) -> Option<usize> {
+        keys.iter().position(|key| !keys.iter().any(|other| before(other, key)))
+    }
+    let mut ordered = Vec::new();
+    while let Some(next) = free(&keys, as_written).or_else(|| free(&keys, incoming_last)).or_else(|| free(&keys, by_side)).or_else(|| free(&keys, fixed)) {
+        ordered.push(keys.remove(next));
+    }
+    ordered
+}
+
 /// `None` is a missing value (absent key or deleted entry).
 fn merge_value(base: Option<&Value>, left: Option<&Value>, right: Option<&Value>, scope: Scope, target: &str, path: &str, cx: &mut Ctx<'_>) -> Option<Value> {
-    if left == right {
+    let field = path.rsplit('.').next().unwrap_or_default();
+    if same(field, left, right) {
         return left.cloned();
     }
-    if base == left {
+    if same(field, base, left) {
         return right.cloned();
     }
-    if base == right {
+    if same(field, base, right) {
         return left.cloned();
     }
     if let (Some(Value::Object(l)), Some(Value::Object(r))) = (left, right)
@@ -116,13 +182,20 @@ fn merge_value(base: Option<&Value>, left: Option<&Value>, right: Option<&Value>
             Some(Value::Object(b)) => b,
             _ => &empty,
         };
-        let keys: BTreeSet<&String> = b.keys().chain(l.keys()).chain(r.keys()).collect();
         let mut out = Map::new();
-        for k in keys {
+        let mut kept = false;
+        for k in l.keys().chain(r.keys()).collect::<BTreeSet<_>>() {
             let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
-            if let Some(v) = merge_value(b.get(k), l.get(k), r.get(k), scope, target, &p, cx) {
+            let asked = cx.conflicts.len();
+            let v = merge_value(b.get(k), l.get(k), r.get(k), scope, target, &p, cx);
+            kept |= cx.conflicts.len() > asked && l.get(k) == v.as_ref();
+            if let Some(v) = v {
                 out.insert(k.clone(), v);
             }
+        }
+        if DECLARATIONS.contains(&field) || field == "attributes" {
+            let keys = written_order(b, l, r, &out, kept);
+            out = keys.into_iter().filter_map(|k| out.remove_entry(k)).collect();
         }
         return Some(Value::Object(out));
     }
@@ -209,7 +282,7 @@ impl Collection {
     /// Whether one side deleted the entry and the other never changed it. It is nobody's
     /// conflict, so it goes or stays with whatever holds it.
     fn untouched(&self, id: &str) -> bool {
-        self.deleted(id).is_some_and(|kept| self.base.get(id) == Some(kept))
+        self.deleted(id).is_some_and(|kept| same("", self.base.get(id), Some(kept)))
     }
 
     /// Whether the merge kept the entry against a deletion, or a frame against text in its place,
@@ -1724,6 +1797,29 @@ pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &
         merged.unresolved = merged.conflicts.iter().filter(|conflict| !resolutions.contains_key(&conflict.id)).map(|conflict| conflict.id.clone()).collect();
     }
     Ok(merged)
+}
+
+/// Merges one part of the design on its own, as a map of records by id: base, main and branch.
+/// Returns `None` when a person has to choose.
+///
+/// There are no layers here to see what a record is tied to. So where a side tied one to something
+/// else, the other side's edits to it are not combined with that.
+pub fn merge_records(scope: Scope, [base, main, branch]: &[Value; 3]) -> Option<Value> {
+    let ties: &[&str] = match scope {
+        Scope::Component => &["templateRootIds", "program"],
+        Scope::Instance => &["rootId", "componentId", "source"],
+        _ => &[],
+    };
+    let mut records = Collection { base: obj(base), main: obj(main), branch: obj(branch), ..Default::default() };
+    records.disputed = records.base.iter().filter(|(id, was)| {
+        let sides = [records.main.get(*id), records.branch.get(*id)];
+        let tied = |side: &Option<&Value>| ties.iter().any(|key| side.is_some_and(|side| side.get(key) != was.get(key)));
+        sides[0] != sides[1] && !sides.contains(&Some(*was)) && sides.iter().any(tied)
+    }).map(|(id, _)| id.clone()).collect();
+    let none = BTreeMap::new();
+    let mut cx = Ctx { conflicts: Vec::new(), unresolved: Vec::new(), resolutions: &none };
+    records.merge(scope, &mut cx);
+    cx.conflicts.is_empty().then_some(Value::Object(records.merged))
 }
 
 struct MergePass<'a> {

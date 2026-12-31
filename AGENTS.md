@@ -74,7 +74,7 @@ release with the expected files from all four platform builds. Pull requests run
 4. **Saves are compare-and-swap on revision** and logged idempotently in `canvas_transaction`.
 5. **Pointer previews are live-only**; commit one transaction on release.
 6. **Exports are one-way** (HTML, JSON, PNG, JPG, WebP).
-7. **Git is the only versioning.** Sheet has no versions, drafts or branches of its own. It reads Git for History, and creates and switches branches when asked (`repository/branch.rs`). Resolving a merge conflict writes only the design's files (`repository/conflict.rs`). It never stages, commits or pushes.
+7. **Git is the only versioning.** Sheet has no versions, drafts or branches of its own. It reads Git for History, and creates and switches branches when asked (`repository/branch.rs`). Resolving a merge conflict writes only the design's files (`repository/conflict.rs`), and the merge driver only the file Git hands it (`repository/driver.rs`). It never stages, commits or pushes.
 8. **Archive is the soft way out.** A hard delete always asks for confirmation first (grid menu or Archived view); the store deletes only archived designs, so the app archives first.
 9. **Destructive MCP actions need confirmation** (`confirmed: true`).
 10. **A project design mirrors `designs/<name>/`, and files win.** Edits the files never had are kept as a separate library design; unreadable files are never overwritten. See `docs/projects.md`.
@@ -106,6 +106,7 @@ Conventional Commits with scopes: `feat(native): …`, `fix(server): …`, `chor
 | Node types, document shape | `apps/native/crates/sheet-model/src/lib.rs` |
 | Transactions, inverses | `apps/native/crates/sheet-model/src/ops.rs` |
 | Git history, restore | `apps/native/crates/sheet-db/src/repository/history.rs`, `apps/native/apps/sheet/src/repository.rs` |
+| Git merge driver | `apps/native/crates/sheet-db/src/repository/driver.rs`, `apps/native/crates/sheet-server/src/git.rs` |
 | Pages, frames | `apps/native/crates/sheet-model/src/pages.rs`, `frames.rs` |
 | Editor state and actions | `apps/native/apps/sheet/src/editor.rs` |
 | Editor views | `apps/native/apps/sheet/src/editor_view.rs`, `panels.rs` |
