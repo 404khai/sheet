@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: DeepanshuMishraa/sheet
-          ref: 37466db04070d88de6ba0bd9a40066cd295482ef
+          ref: 7f89d59bb845298faaa0c520695c1ce57427f669
           persist-credentials: false
       - uses: ./.github/actions/setup-native
       - name: Build Sheet
