@@ -32,7 +32,7 @@ You can back this data up, move it, or delete it by copying or removing that fol
 
 ## 4. The local server and MCP
 
-The app starts a local server bound to `127.0.0.1`. If you use agents, paired browsers or public designs, it keeps running after you close the window and starts when you log in, unless you turn off **Stay connected when Sheet is closed** in Settings. It serves the editor, the MCP endpoint, and handoff links. It is not reachable from other machines unless you expose it yourself.
+The app starts a local server bound to `127.0.0.1`. If you use HTTP agents, paired browsers or public designs, it keeps running after you close the window and starts when you log in, unless you turn off **Settings → Agents → Allow Sheet MCP to run in the background**. It serves the editor, the MCP endpoint, and handoff links. It is not reachable from other machines unless you expose it yourself.
 
 When you point an MCP client (for example Claude or Grok Build) at it, that client can read and change your designs through the tools you allow. The client receives the design context those tools return. What it does with that data is governed by the client's own terms and privacy policy, not ours.
 

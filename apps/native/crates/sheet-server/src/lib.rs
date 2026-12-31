@@ -196,8 +196,9 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
     if flags.iter().any(|a| a == sheet_kits::engine::WORKER) {
         return sheet_kits::engine::worker();
     }
+    let addr = std::env::var("SHEET_MCP_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.into());
     if flags.iter().any(|a| a == "--background") {
-        return background::run(sheet_db::default_path());
+        return background::run(sheet_db::default_path(), &addr);
     }
     let sync_projects = |path: &Path| sheet_db::repository::projects::SyncWorker::start(path)
         .inspect_err(|e| eprintln!("[sheet-mcp] project folders are not syncing ({e})"));
@@ -217,7 +218,6 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
         return 0;
     }
     let path = sheet_db::default_path();
-    let addr = std::env::var("SHEET_MCP_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.into());
     match spawn(&addr, path.clone(), Presence::default()) {
         Ok(bound) => {
             let _projects = sync_projects(&path);

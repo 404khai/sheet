@@ -106,7 +106,7 @@ cargo run -p sheet-server --bin sheet-mcp -- --stdio # MCP over stdio
 
 ## Connect an AI agent (MCP)
 
-Open **Settings → Agents** and [choose a transport](./docs/mcp-and-agents.md#connecting-supported-agents). **HTTP endpoint** (default) shares one server while Sheet or its background server is running. **Stdio** lets each agent start the bundled `sheet-mcp --stdio` on demand, even with Sheet closed and **Stay connected when Sheet is closed** turned off.
+Open **Settings → Agents** and [choose a transport](./docs/mcp-and-agents.md#connecting-supported-agents). **HTTP endpoint** (default) shares one server. **Allow Sheet MCP to run in the background** is on by default. Turn it off to stop the server when you quit Sheet and prevent it from starting at login. **Stdio** lets each agent start the bundled `sheet-mcp --stdio` on demand either way.
 
 Click **Set up** beside Claude Code, Codex, Grok Build, VS Code, GitHub Copilot, OpenCode, Antigravity, Pi, or Prime Agent. To change an existing connection, click **Use stdio** or **Use HTTP**, then restart the agent.
 

@@ -24,17 +24,19 @@ After updating Sheet, restart standalone MCP servers with the matching build. Ol
 
 ### When Sheet is closed
 
-**Stdio** works with Sheet closed and **Stay connected when Sheet is closed** turned off. The agent starts the bundled `sheet-mcp --stdio` on demand and the process exits when the agent closes its input. Stdio setup does not add a login item. Browser Play and hand-off links still need an HTTP server on the same library.
+**Settings → Agents → Allow Sheet MCP to run in the background** is on by default. Turn it off to stop Sheet’s HTTP server when you quit and remove its login entry. HTTP agents can still connect while Sheet is open.
 
-**HTTP** uses a shared server. With **Stay connected when Sheet is closed** on, quitting Sheet can leave it running without a window at the same address. This also keeps paired browsers connected. Opening Sheet takes the address back and agents keep their sessions.
+With background access on, the shared **HTTP** server can keep the same address after you quit. This also keeps paired browsers and public links working. Opening Sheet takes the address back and agents keep their sessions.
 
 - It runs only if an HTTP agent is configured or has connected, a browser is paired, or a design is public. Installed releases also start it when you log in.
 - The computer must be on and awake. Pairing a browser needs the app.
-- Turn off **Settings → Agents → Stay connected when Sheet is closed** to stop the HTTP server when you quit. This removes the login entry too. Turn it off before uninstalling Sheet.
+- Turn off background access before uninstalling Sheet to remove the login entry.
 - Quitting to install an update doesn't start it. Open Sheet once afterwards.
 - Development builds never start at login, nor does Sheet with `SHEET_DATA_DIR`, `SHEET_SQLITE_PATH` or `SHEET_MCP_ADDR` set.
 
 When started as Sheet quits, the server writes its messages to `background.log` beside the database. Login-started servers write to stderr.
+
+**Stdio** works with Sheet closed even when background access is off. The agent starts the bundled `sheet-mcp --stdio` on demand and the process exits when the agent closes its input. Stdio setup does not add a login item. Browser Play and hand-off links still need an HTTP server on the same library.
 
 ## Connecting supported agents
 
@@ -46,9 +48,9 @@ When started as Sheet quits, the server writes its messages to `background.log` 
 
 If an earlier version of Sheet Dev set up your agent, click **Set up** in Sheet Dev to add `sheet-dev`. If `sheet` still points to the development library, click **Repair** in the installed app. Restart the agent to load both connections.
 
-To work on demand without a login item, configure your agents for **Stdio** and turn off **Stay connected when Sheet is closed** (`backgroundAgents: false`). This also stops background access for [browsers and HTTP agents](#when-sheet-is-closed).
+To work on demand without a login item, configure your agents for **Stdio** and turn off **Allow Sheet MCP to run in the background** (`backgroundAgents: false`). This also stops background access for [browsers and HTTP agents](#when-sheet-is-closed).
 
-![Stdio selected in Settings → Agents, with Use stdio beside the two existing HTTP connections](./images/agents-stdio.png)
+![Sheet Dev’s Agents settings with Stdio selected and background access enabled above the agent list](./images/agents-stdio.png)
 
 **OpenCode** can run a separate `sheet-mcp --stdio` process for every open project directory. Even with `pool: true`, [OpenCode's shared connections](https://opencode.ai/docs/mcp-servers/#shared-connections) require MCP 2026-07-28 discovery (`server/discover`). OpenCode 2.6.7 falls back to the 2025-11-25 handshake with Sheet. Choose **HTTP endpoint** to use one Sheet server process across directories.
 

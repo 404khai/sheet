@@ -37,7 +37,7 @@ fn ephemeral_addr() -> bool {
 fn at_login(on: bool) -> Result<(), String> {
     let custom_library = ["SHEET_DATA_DIR", "SHEET_SQLITE_PATH"].iter().any(|key| std::env::var_os(key).is_some());
     let custom_addr = std::env::var_os("SHEET_MCP_ADDR").is_some();
-    if cfg!(debug_assertions) || custom_library || (on && custom_addr) { return Ok(()); }
+    if cfg!(any(test, debug_assertions)) || custom_library || (on && custom_addr) { return Ok(()); }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     process::at_login(&exe, &home(), on).map_err(|e| e.to_string())
 }
@@ -74,13 +74,39 @@ pub fn leave_running(app: &App, updating: bool) {
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use sheet_setup::{Endpoint, install_agent};
 
     #[test]
+    fn background_switch_is_visible_by_default_and_remembers_the_choice_for_a_used_library() {
+        let dir = tempfile::tempdir().expect("library");
+        let path = dir.path().join("sheet.db");
+        std::fs::write(dir.path().join("mcp-sessions.json"), "[]").expect("previous HTTP use");
+        let mut app = App::init_at(path.clone(), true);
+        assert!(wanted(&app, &path));
+        let addr = sheet_server::spawn("127.0.0.1:0", path.clone(), app.presence.clone()).expect("app server");
+        app.server = Ok(addr);
+        app.open_settings();
+        let mut rt = rune::Runtime::new(app, crate::view, (640., 413.), rune::Env::default());
+        rt.frame(0.);
+        rt.click("settings/nav/Agents");
+        let toggle = rt.find_by_role("switch", "Allow Sheet MCP to run in the background").expect("background switch");
+        assert_eq!(toggle.visible, toggle.rect);
+        for enabled in [false, true] {
+            rt.click("settings/agents/background");
+            assert_eq!(wanted(&rt.state, &path), enabled);
+            assert_eq!(crate::Startup::new(path.clone()).prefs.background_agents, enabled);
+            assert!(ureq::get(&format!("http://{addr}/ready")).call().is_ok());
+        }
+        background::shutdown_and_save(&path, &rt.state.presence).expect("close server");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
     fn stdio_entries_do_not_request_an_http_server_but_mixed_setups_do() {
+        use sheet_setup::{Endpoint, install_agent};
+
         let dir = tempfile::tempdir().expect("agent home");
         let http = Endpoint::Http(format!("http://{}/mcp", sheet_server::DEFAULT_ADDR));
         let other = if cfg!(debug_assertions) { "sheet" } else { "sheet-dev" };

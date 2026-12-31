@@ -4398,6 +4398,27 @@ fn mcp_document_exports_replace_invalid_xml_characters_with_a_warning() {
 }
 
 #[test]
+fn disabling_background_access_cancels_a_launch_waiting_for_the_app_port() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("library");
+    let path = dir.path().join("sheet.db");
+    let settings = dir.path().join("settings.json");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("app port");
+    let addr = listener.local_addr().expect("address").to_string();
+    let db = path.clone();
+    let launch = std::thread::spawn(move || crate::background::run(db, &addr));
+    // The first attempt opens the library after checking the default preference.
+    let until = Instant::now() + Duration::from_secs(5);
+    while !path.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(path.exists());
+    std::fs::write(settings, r#"{"backgroundAgents":false}"#).expect("disable background server");
+    assert_eq!(launch.join().expect("background launch"), 0);
+}
+
+#[test]
 fn the_app_takes_the_address_from_a_background_server_and_agents_keep_their_sessions() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("sheet.db");

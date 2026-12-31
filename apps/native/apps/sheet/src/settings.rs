@@ -482,9 +482,9 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
         .child(setting(t, &tr!("MCP server “{{0}}”", MCP_SERVER_NAME), hint, transport_picker(t, "settings/agents/transport", transport)))
         .child(agents::diagnostics(t, app, settings, report))
         .child(rule(t))
+        .children(background(t, app))
         .children(app.editor().map(|ed| agents::starter(t, ed)))
         .child(list).child(rule(t))
-        .children(background(t, app))
         .child(setting(t, tr!("Design skill"), "",
             secondary(t, "settings/skill", skill).on_press(|s: &mut App| s.install_skill())))
 }
@@ -494,9 +494,10 @@ fn background(_: &Theme, _: &App) -> Option<El> { None }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn background(t: &Theme, app: &App) -> Option<El> {
-    let name = tr!("Stay connected when Sheet is closed");
+    let name = tr!("Allow Sheet MCP to run in the background");
+    let hint = tr!("Keep HTTP agents, paired browsers and public links working after you quit Sheet. The server can also start at login. Stdio works either way.");
     let toggle = switch(t, "settings/agents/background", name, app.prefs.background_agents, |app, on, _| crate::background::choose(app, on));
-    Some(setting(t, name, tr!("Keep HTTP agents and paired browsers connected. Installed releases also start at login when needed. Stdio works with this off."), toggle))
+    Some(col().w_full().child(setting(t, name, hint, toggle)).child(rule(t)))
 }
 
 /// What a check finds shows in the update toast, so this row never changes under the pointer.

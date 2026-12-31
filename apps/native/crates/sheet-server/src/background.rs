@@ -139,18 +139,19 @@ fn ask_to_stop(addr: &str, db_path: &Path) -> bool {
 }
 
 /// `sheet mcp --background`: serves until the app asks for the address.
-pub(crate) fn run(path: PathBuf) -> i32 {
-    let prefs: Value = std::fs::read(path.with_file_name("settings.json")).ok()
-        .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    if prefs["backgroundAgents"].as_bool() == Some(false) {
-        return 0;
-    }
-    let addr = std::env::var("SHEET_MCP_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.into());
+pub(crate) fn run(path: PathBuf, addr: &str) -> i32 {
+    let settings = path.with_file_name("settings.json");
     let (stop, stopped) = sync_channel(1);
     let until = Instant::now() + HANDOVER;
-    let (bound, handle) = loop {
-        match serve(&addr, path.clone(), Presence::default(), Some(stop.clone())) {
-            Ok(started) => break started,
+    let (bound, handle, prefs) = loop {
+        // Sheet can disable background access while a login launch waits for the port.
+        let prefs: Value = std::fs::read(&settings).ok()
+            .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if prefs["backgroundAgents"].as_bool() == Some(false) {
+            return 0;
+        }
+        match serve(addr, path.clone(), Presence::default(), Some(stop.clone())) {
+            Ok((bound, handle)) => break (bound, handle, prefs),
             Err(ServeError::Bind { .. }) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => {
                 eprintln!("[sheet-mcp] {e}");
