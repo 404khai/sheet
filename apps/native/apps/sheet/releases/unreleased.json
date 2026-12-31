@@ -1,8 +1,8 @@
 [
   {
     "icon": "bot",
-    "title": "Chat beside the canvas",
-    "detail": "Start a fresh chat with your last agent, type @ to pick a frame on this page and review the edits."
+    "title": "Chat with your agent in Sheet",
+    "detail": "In Settings → Agents, keep Canvas or switch to Canvas + Chat to request and review edits beside your design."
   },
   {
     "icon": "sparkles",
