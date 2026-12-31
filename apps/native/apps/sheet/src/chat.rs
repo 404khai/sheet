@@ -341,6 +341,12 @@ impl Editor {
 
 fn connect(app: &mut App, provider: Provider, tx: &mut Tx) {
     let Some(endpoint) = app.agent_endpoint() else { return };
+    if app.editor().is_none() {
+        return;
+    }
+    if app.prefs.chat_agent != Some(provider.agent) {
+        app.set_prefs(|p| p.chat_agent = Some(provider.agent));
+    }
     let wake = app.save_wake.clone();
     let Some(ed) = app.editor_mut() else { return };
     let root = ed.files.as_ref().map(|files| files.root.clone());
@@ -414,6 +420,27 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::from_millis(60));
         }
     }
+    // Only the visible tab can start a fresh session. Never replace a live
+    // conversation, an explicit chooser, or a failed connection on a rescan.
+    if !app.headless
+        && app.prefs.agent_chat
+        && app.settings.is_none()
+        && app.onboarding.is_none()
+        && app.git_tour.is_none()
+        && let Some(agent) = app.prefs.chat_agent
+        && app.editor().is_some_and(|ed| {
+            ed.left_open
+                && ed.left == LeftTab::Chat
+                && !ed.presenting()
+                && ed.chat.provider.is_none()
+                && !ed.chat.choosing
+        })
+        && let Some(provider) =
+            app.providers.ready.as_ref().and_then(|list| list.iter().find(|p| p.agent == agent)).cloned()
+    {
+        connect(app, provider, tx);
+        changed = true;
+    }
     let settings = app.settings.is_some();
     let Ok(db) = &app.db else { return changed };
     if let Screen::Editor(ed) = &mut app.screen {
@@ -436,11 +463,14 @@ mod tests {
         let file = dir.path().join("settings.json");
         let mut prefs = Prefs::load_at(&file);
         assert!(!prefs.agent_chat);
+        assert!(prefs.chat_agent.is_none());
+        prefs.chat_agent = Some(sheet_setup::Agent::Codex);
         prefs.agent_chat = true;
         prefs.chat_w = 377.;
         prefs.save_at(&file).expect("save");
         let read = Prefs::load_at(&file);
         assert!(read.agent_chat);
+        assert_eq!(read.chat_agent, Some(sheet_setup::Agent::Codex));
         assert_eq!(read.layers_w, settings::LAYERS_W);
         assert_eq!(read.chat_w, 377.);
     }
