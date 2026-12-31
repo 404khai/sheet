@@ -1,5 +1,10 @@
 [
   {
+    "icon": "bot",
+    "title": "Chat with your agent in Sheet",
+    "detail": "In Settings → Agents, keep Canvas or switch to Canvas + Chat to request and review edits beside your design."
+  },
+  {
     "icon": "sparkles",
     "title": "What’s new in Sheet",
     "detail": "See highlights after an update and revisit them in Settings → About."

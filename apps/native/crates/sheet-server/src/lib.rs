@@ -300,6 +300,10 @@ enum Participation {
     Established,
 }
 
+fn valid_chat_tag(tag: &str) -> bool {
+    tag.strip_prefix("chat_").is_some_and(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
 impl Sessions {
     // Only the registry may still hold an abandoned one-shot session. A long
     // tool call or another request on its way to dispatch keeps it alive.
@@ -314,9 +318,14 @@ impl Sessions {
         self.sweep_at = now.saturating_add(presence::CLAIM_MS);
     }
 
+    #[cfg(test)]
+    fn add(&mut self, sid: &str, kind: AgentKind) -> Arc<Agent> {
+        self.add_with_chat(sid, kind, None)
+    }
+
     /// Reuse the lowest free number without scanning or formatting every
     /// active name while other requests are waiting on the session lock.
-    fn add(&mut self, sid: &str, kind: AgentKind) -> Arc<Agent> {
+    fn add_with_chat(&mut self, sid: &str, kind: AgentKind, chat: Option<&str>) -> Arc<Agent> {
         let last_seen = sheet_db::now_ms();
         self.sweep(last_seen);
         let labels = self.labels.entry(kind).or_default();
@@ -325,7 +334,7 @@ impl Sessions {
             labels.last
         });
         let name = if number == 1 { kind.label().to_owned() } else { format!("{} {number}", kind.label()) };
-        let agent = Arc::new(Agent { session: sid.to_owned(), kind, name });
+        let agent = Arc::new(Agent { chat: chat.map(str::to_owned), session: sid.to_owned(), kind, name });
         let participation = if kind == AgentKind::Other { Participation::New } else { Participation::Established };
         self.active.insert(sid.to_owned(), Session { number, agent: agent.clone(), participation, last_seen, told: HashMap::new() });
         agent
@@ -727,12 +736,13 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 /// notifications), and the new session after `initialize`.
 fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>, named: Option<&str>) -> (u16, Option<Value>, Option<Arc<Agent>>) {
     static ANONYMOUS: std::sync::LazyLock<Agent> = std::sync::LazyLock::new(|| Agent {
-        session: String::new(), kind: AgentKind::Other, name: "Agent".into(),
+        chat: None, session: String::new(), kind: AgentKind::Other, name: "Agent".into(),
     });
     let parsed: Value = match serde_json::from_str(body) {
         Ok(v) => v,
         Err(e) => return (400, Some(rpc_error(Value::Null, -32700, &format!("The body is not JSON: {e}"))), None),
     };
+    let chat = named.and_then(|client| client.split_once('.')).map(|(_, tag)| tag).filter(|tag| valid_chat_tag(tag));
     let mut new_session: Option<Arc<Agent>> = None;
     let mut one = |msg: &Value| -> Option<Value> {
         let id = msg.get("id").cloned();
@@ -752,7 +762,8 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>, named
                     }
                     let sid = format!("mcp_{:032x}", u128::from_be_bytes(bytes));
                     let kind = AgentKind::from_client(client);
-                    new_session = Some(shared.sessions.lock().unwrap_or_else(|e| e.into_inner()).add(&sid, kind));
+                    let mut sessions = shared.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                    new_session = Some(sessions.add_with_chat(&sid, kind, chat));
                 }
                 let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
                 json!({ "jsonrpc": "2.0", "id": id, "result": {
@@ -776,6 +787,9 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>, named
                 let empty = Value::Object(Default::default());
                 let args = params.get("arguments").unwrap_or(&empty);
                 let agent = session.or(new_session.as_ref()).map(Arc::as_ref).unwrap_or_else(|| &ANONYMOUS);
+                if chat.is_some() && agent.chat.as_deref() != chat {
+                    return Some(rpc_error(id, -32600, "Initialize this chat and use its MCP session ID."));
+                }
                 let ctx = tools::Ctx { db, addr: shared.addr, pages: &shared.pages, screenshots: &shared.screenshots, agent, presence: &shared.presence };
                 let started = std::time::Instant::now();
                 let (result, company) = tool_catalog::call(shared, &ctx, name, args);

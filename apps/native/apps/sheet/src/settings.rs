@@ -142,6 +142,10 @@ pub struct Prefs {
     pub background_agents: bool,
     /// What Set up and Repair write. Selecting it alone never changes an agent's file.
     pub agent_transport: AgentTransport,
+    pub agent_chat: bool,
+    /// Remember the provider only. Discovery resolves the current executable and MCP setup.
+    pub chat_agent: Option<Agent>,
+    pub chat_w: f32,
     /// Windows and Linux window effects. Mac follows Reduce Transparency.
     pub vibrancy: bool,
     /// Retained separately so turning vibrancy off preserves the glass preference.
@@ -209,6 +213,7 @@ impl Default for Prefs {
         Prefs {
             shortcuts: Default::default(),
             theme: ThemeChoice::System, accent: Accent::Mono, language: Language::default(), app_icon: AppIcon::default(), automatic_updates: true, background_agents: true, vibrancy: true,
+            agent_chat: false, chat_agent: None, chat_w: 352.,
             agent_transport: AgentTransport::Http, liquid_glass: true, always_show_title_bar: true, global_assets: false, device_frames: false, layers_w: LAYERS_W,
             inspector_w: INSPECTOR_W, onboarded: false, git_tour_seen: false, web_capture_opened: false,
             seen_releases: Default::default(),
@@ -236,6 +241,9 @@ impl Prefs {
             app_icon: v["appIcon"].as_str().and_then(AppIcon::parse).unwrap_or_default(),
             automatic_updates: v["automaticUpdates"].as_bool().unwrap_or(true),
             background_agents: v["backgroundAgents"].as_bool().unwrap_or(true),
+            agent_chat: !cfg!(target_arch = "wasm32") && v["agentChat"].as_bool().unwrap_or(false),
+            chat_agent: Agent::ALL.into_iter().find(|agent| Some(agent.id()) == v["chatAgent"].as_str()),
+            chat_w: dimension("chatWidth", 352.),
             agent_transport: AgentTransport::parse(v["agentTransport"].as_str().unwrap_or_default()),
             vibrancy: v["vibrancy"].as_bool().unwrap_or(true),
             liquid_glass: v["liquidGlass"].as_bool().unwrap_or(true),
@@ -264,6 +272,7 @@ impl Prefs {
             "shortcuts": self.shortcuts.save(),
             "theme": theme, "accent": self.accent.id(), "language": self.language.id(), "appIcon": self.app_icon.id(), "automaticUpdates": self.automatic_updates, "backgroundAgents": self.background_agents,
             "agentTransport": self.agent_transport.id(),
+            "agentChat": self.agent_chat, "chatAgent": self.chat_agent.map(Agent::id), "chatWidth": self.chat_w.round(),
             "vibrancy": self.vibrancy, "liquidGlass": self.liquid_glass, "globalAssets": self.global_assets, "deviceFrames": self.device_frames,
             "alwaysShowTitleBar": self.always_show_title_bar,
             "layersWidth": self.layers_w.round(),
@@ -476,13 +485,21 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
                 .on_press(move |s: &mut App| s.connect_agent(agent)),
             None => label(tr!("Checking…"), ty::SM, t.muted_fg),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let action = if app.prefs.agent_chat && let Some(scan) = report
+            && scan.configured[i] == Configuration::Current {
+            crate::chat::setup(t, agent, scan.commands[i])
+        } else { action };
         list = list.child(row().w_full().h(41.0).gap(10.0).items_center()
             .child(el().size(26.0, 26.0).center().child(agent_logo_color(agent, 20.0, t.ink)))
             .child(agents::client(t, app, settings, agent))
             .child(action));
     }
     let skill = if settings.skill_changes.is_empty() { tr!("Install skill") } else { tr!("Back up and update") };
-    col().w_full()
+    let body = col().w_full();
+    #[cfg(not(target_arch = "wasm32"))]
+    let body = body.child(crate::chat::preference(t, app)).child(rule(t));
+    body
         .child(setting(t, &tr!("MCP server “{{0}}”", MCP_SERVER_NAME), hint, transport_picker(t, "settings/agents/transport", transport)))
         .child(agents::diagnostics(t, app, settings, report))
         .child(rule(t))

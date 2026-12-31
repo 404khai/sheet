@@ -11,6 +11,8 @@ mod i18n;
 mod benchmarks;
 #[cfg(test)]
 mod workflow_tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod chat;
 mod agent_motion;
 mod app_icon;
 mod breadcrumb;
@@ -118,6 +120,8 @@ impl ThemeChoice {
 }
 
 pub struct App {
+    #[cfg(not(target_arch = "wasm32"))]
+    providers: chat::Providers,
     pub db: Result<Db, String>,
     /// Agents' presence, shared with the MCP server threads.
     pub presence: sheet_server::Presence,
@@ -330,6 +334,8 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         let whats_new = whats_new::Dialog::startup(&prefs, !headless && db.is_ok());
         App {
+            #[cfg(not(target_arch = "wasm32"))]
+            providers: Default::default(),
             db,
             presence,
             server,
@@ -595,6 +601,8 @@ impl App {
                     *last_db_stamp = None;
                 }
                 ed.refresh_files(db);
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.prefs.agent_chat { ed.show_chat(); }
                 ed.load_cameras(db);
                 ed.load_frame_grids(db);
                 ed.load_canvas_guides(db);
@@ -618,6 +626,11 @@ impl App {
                     ed.frame_cache.connect(wake.clone());
                 }
                 ed.global_assets = self.prefs.global_assets;
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    ed.chat.enabled = self.prefs.agent_chat;
+                    if !self.prefs.agent_chat && ed.left == editor::LeftTab::Chat { ed.set_left(editor::LeftTab::Layers); }
+                }
                 // A parked tab can miss uploads while another design consumes the database change.
                 if ed.left == editor::LeftTab::Assets && !ed.refresh_assets(db) { *last_db_stamp = None; }
                 ed.publish_focus(db);
@@ -738,6 +751,8 @@ impl App {
         };
         let mut failures = Vec::new();
         if let Some(ed) = &mut closed && let Ok(db) = &self.db {
+            #[cfg(not(target_arch = "wasm32"))]
+            ed.chat.release(db);
             if let Some(error) = ed.finish_saves(db) {
                 failures.push(format!("{}: {error}", ed.design.name));
             }
@@ -944,6 +959,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     { changed |= pairing::poll(s, clock, tx); }
+    #[cfg(not(target_arch = "wasm32"))]
+    { changed |= chat::poll(s, tx); }
     let App { db, screen, last_home_poll, refresh_pending, last_db_stamp, external_edits, background, .. } = s;
     let Ok(db) = db else { return changed };
     for ed in background.iter_mut() {
@@ -1162,6 +1179,10 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     } else if let Some(tour) = &s.git_tour {
         root = root.child(git_tour::view(s, &s.theme(cx), tour, cx.window_size()));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(ed) = s.editor() {
+        root = root.children(chat::picker::overlay(&s.theme(cx),ed,cx.window_height()));
+    }
     if let Some(p) = &s.palette {
         root = root.child(palette::view(&s.theme(cx), p, &s.prefs.shortcuts));
     }
@@ -1248,6 +1269,8 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if chat::picker::key(s,ev,tx) { return true; }
     shortcuts::field_chord(ev) && s.prefs.shortcuts.command(ev, tx).is_some_and(|cmd| cmd.switch_tab(s, tx))
 }
 
@@ -1979,6 +2002,8 @@ fn save_on_quit(app: &mut App) {
     let Ok(db) = db else { return };
     let shown = match screen { Screen::Editor(ed) => Some(ed), Screen::Home(_) => None };
     for ed in shown.into_iter().chain(background.iter_mut()) {
+        #[cfg(not(target_arch = "wasm32"))]
+        ed.chat.release(db);
         // An input method may still be composing. Keep what it shows, as a field losing its window does.
         if let Some(ct) = &mut ed.canvas_text && ct.edit.finish_composition() { ct.update_runs(); }
         ed.commit_canvas_text(db);
@@ -1986,6 +2011,8 @@ fn save_on_quit(app: &mut App) {
             eprintln!("sheet: could not save the text being typed in “{}” on quit ({}).", ed.design.name, ed.status.as_deref().unwrap_or("the design did not accept it"));
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if db.retry_chat_cleanup(true) { eprintln!("Sheet could not release all chat selections on quit."); }
     if let Err(e) = db.clear_editor_focus() {
         eprintln!("sheet: could not clear editor selection on quit ({e}). It will expire automatically.");
     }

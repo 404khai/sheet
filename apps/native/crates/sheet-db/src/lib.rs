@@ -9,6 +9,7 @@ pub mod b64;
 mod asset_files;
 mod drafts;
 mod snapshots;
+mod chat;
 #[cfg(target_os = "linux")]
 pub mod watch;
 #[cfg(target_os = "linux")]
@@ -107,6 +108,7 @@ pub struct AgentEdit {
 
 /// A saved edit as its writer sent it, and whether that writer is an agent.
 pub struct LoggedEdit {
+    pub chat: Option<String>,
     pub agent: bool,
     pub transaction: sheet_model::Transaction,
 }
@@ -225,6 +227,22 @@ fn backfill_upload_guards(conn: &Connection, design: Option<&str>) -> Result<(),
     Ok(())
 }
 
+fn migrate_chat_turn(conn: &Connection) -> Result<(), DbError> {
+    let has_turn = || conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_turn') WHERE name = 'turn')", [], |r| r.get::<_, bool>(0))
+        .map_err(sql("check chat_turn schema"));
+    if has_turn()? {
+        return Ok(());
+    }
+    let write = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql("begin chat_turn migration"))?;
+    if !has_turn()? {
+        conn.execute_batch("ALTER TABLE chat_turn ADD COLUMN turn TEXT NOT NULL DEFAULT '';")
+            .map_err(sql("add chat_turn token"))?;
+    }
+    write.commit().map_err(sql("commit chat_turn migration"))
+}
+
 /// Adds `asset.design_id` once. Existing uploads move to the first design that references
 /// them; unreferenced ones keep a null design and stay visible everywhere.
 fn migrate_asset_scope(conn: &Connection) -> Result<(), DbError> {
@@ -298,6 +316,9 @@ pub struct Db {
     shared: Arc<snapshots::Shared>,
     /// The last focus write owned by this connection, used for conditional release.
     focus_stamp: std::cell::Cell<Option<i64>>,
+    // Owned by the library, so a busy writer cannot strand a scope when
+    // the originating conversation or design tab has already closed.
+    retiring_chats: std::cell::RefCell<std::collections::BTreeSet<String>>,
     outbox: remote::Outbox,
 }
 
@@ -372,6 +393,10 @@ CREATE TABLE IF NOT EXISTS guest_edit (
 -- Picture addresses and paths guests put in designs. They must not reach this computer's files or network.
 CREATE TABLE IF NOT EXISTS guest_source (src TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS `editor_focus` (`user_id` text PRIMARY KEY NOT NULL, `design_id` text NOT NULL, `draft_id` text, `page_id` text, `selection` text NOT NULL, `updated_at` integer NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_turn (
+    chat TEXT PRIMARY KEY, design_id TEXT NOT NULL, page TEXT, selection TEXT NOT NULL, started INTEGER NOT NULL,
+    turn TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS editor_session (
     user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
     stamp INTEGER NOT NULL, pid INTEGER NOT NULL, started INTEGER NOT NULL
@@ -442,7 +467,7 @@ impl Db {
         }
         Self::configure(&conn)?;
         let shared = snapshots::Shared::for_file(conn.path());
-        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared, focus_stamp: Default::default(), outbox: Default::default() })
+        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared, focus_stamp: Default::default(), retiring_chats: Default::default(), outbox: Default::default() })
     }
 
     fn configure(conn: &Connection) -> Result<(), DbError> {
@@ -465,6 +490,7 @@ impl Db {
         conn.execute_batch(repository::projects::SCHEMA).map_err(sql("create project schema"))?;
         comments::migrate(&conn)?;
         migrate_asset_scope(&conn)?;
+        migrate_chat_turn(&conn)?;
         migrate_upload_guards(&conn)?;
         let now = now_ms();
         conn.execute(
@@ -474,7 +500,7 @@ impl Db {
         .map_err(sql("create the local user"))?;
         drafts::migrate(&conn)?;
         let shared = snapshots::Shared::for_file(conn.path());
-        Ok(Db { conn, asset_dir, shared, focus_stamp: Default::default(), outbox: Default::default() })
+        Ok(Db { conn, asset_dir, shared, focus_stamp: Default::default(), retiring_chats: Default::default(), outbox: Default::default() })
     }
 
     pub fn list(&self, listing: Listing) -> Result<Vec<DesignSummary>, DbError> {
@@ -1198,7 +1224,11 @@ impl Db {
              AND author_user_id <> 'editor' AND author_user_id NOT LIKE 'guest:%' AND created_at >= ?6 ORDER BY revision",
         ).and_then(|mut stmt| stmt.query_map(
             params![LOCAL_USER, design, MAIN, after, through, now_ms() - 2500],
-            |row| Ok(AgentEdit { author: row.get(0)?, at_ms: row.get(1)?, layer: row.get(2)? }),
+            |row| {
+                let mut author: String = row.get(0)?;
+                if let Some(i) = author.find("#chat_") { author.truncate(i); }
+                Ok(AgentEdit { author, at_ms: row.get(1)?, layer: row.get(2)? })
+            },
         )?.collect()).map_err(sql("check for recent agent edits"))
     }
 
@@ -1208,16 +1238,17 @@ impl Db {
     pub fn edits_between(&self, design: &str, after: i64, through: i64) -> Result<Option<Vec<LoggedEdit>>, DbError> {
         // A receipt for a request that changed nothing keeps its revision.
         let edits = self.conn.prepare_cached(
-            "SELECT revision, coalesce(author_user_id <> 'editor' AND author_user_id NOT LIKE 'guest:%', 0), \"transaction\"
+            "SELECT revision, coalesce(author_user_id <> 'editor' AND author_user_id NOT LIKE 'guest:%', 0), coalesce(author_user_id, ''), \"transaction\"
              FROM canvas_transaction WHERE user_id = ?1 AND design_id = ?2 AND target_key = ?3
              AND revision > ?4 AND revision <= ?5 AND base_revision < revision ORDER BY revision",
         ).and_then(|mut stmt| stmt.query_map(
             params![LOCAL_USER, design, MAIN, after, through],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?.collect::<Result<Vec<(i64, bool, String)>, _>>()).map_err(sql("read the edits since a revision"))?;
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?.collect::<Result<Vec<(i64, bool, String, String)>, _>>()).map_err(sql("read the edits since a revision"))?;
         if !edits.iter().map(|(revision, ..)| *revision).eq(after + 1..=through) { return Ok(None); }
-        Ok(edits.into_iter().map(|(_, agent, body)| {
-            Some(LoggedEdit { agent, transaction: serde_json::from_str(&body).ok()? })
+        Ok(edits.into_iter().map(|(_, agent, author, body)| {
+            let chat = author.split_once('#').map(|(_, tag)| tag.to_owned());
+            Some(LoggedEdit { agent, chat, transaction: serde_json::from_str(&body).ok()? })
         }).collect())
     }
 
@@ -1248,9 +1279,29 @@ impl Db {
         if revision != expected {
             return Ok(Applied::Stale { revision });
         }
-        let working = Arc::unwrap_or_clone(self.design_for_transaction(design, tx)?.1);
+        // The check runs inside the same immediate transaction as the save.
+        let current = self.design_for_transaction(design, tx)?.1;
+        let (stored_author, scope) = if let Some((head, tag)) = author.split_once('#').filter(|(_, tag)| tag.starts_with("chat_")) {
+            let (chat_tag, expected_turn) = match tag.split_once('@') {
+                Some((chat_tag, turn)) => (chat_tag, Some(turn)),
+                None => (tag, None),
+            };
+            let (active_turn, focus) = self.chat_turn(chat_tag)?;
+            if expected_turn.is_some_and(|turn| turn != active_turn) {
+                return Err(DbError::Invalid("This chat request is no longer active. Send a new message in Sheet.".into()));
+            }
+            if focus.design_id != design {
+                return Err(DbError::Invalid("This chat is open on a different design. Use the supplied designId.".into()));
+            }
+            let stored = if expected_turn.is_some() { format!("{head}#{chat_tag}") } else { author.to_owned() };
+            (stored, (!focus.selection.is_empty()).then(|| (current.clone(), focus.selection)))
+        } else {
+            (author.to_owned(), None)
+        };
+        let working = Arc::unwrap_or_clone(current);
         let result = working.apply_indexed_with_progress(tx, progress).map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?;
         let mut doc = result.document;
+        if let Some((before, ids)) = scope { chat::check(&before, &doc, &ids)?; }
         doc.metadata.updated_at = now_ms() as f64;
         let revision = self.save(design, &doc, expected)?;
         let tx_json = serde_json::to_string(tx).map_err(|e| DbError::Invalid(e.to_string()))?;
@@ -1258,7 +1309,7 @@ impl Db {
             .prepare_cached(
                 "INSERT INTO canvas_transaction (design_id, user_id, author_user_id, target_key, transaction_id, base_revision, revision, \"transaction\", created_at) VALUES (?1, ?2, ?3, 'main', ?4, ?5, ?6, ?7, ?8)",
             )
-            .and_then(|mut stmt| stmt.execute(params![design, LOCAL_USER, author, tx.id, expected, revision, tx_json, now_ms()]))
+            .and_then(|mut stmt| stmt.execute(params![design, LOCAL_USER, stored_author, tx.id, expected, revision, tx_json, now_ms()]))
             .map_err(sql("log transaction"))?;
         let mut changed: Vec<String> = result.changed.into_iter().collect();
         changed.sort();
@@ -1525,7 +1576,7 @@ impl Db {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|source| DbError::Open { path: path.into(), source })?;
         conn.busy_timeout(BUSY_TIMEOUT).map_err(sql("set busy timeout"))?;
-        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared: Arc::default(), focus_stamp: Default::default(), outbox: Default::default() })
+        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared: Arc::default(), focus_stamp: Default::default(), retiring_chats: Default::default(), outbox: Default::default() })
     }
 
     /// Names the bytes stored under an asset's ID, which loading a project's files can replace.

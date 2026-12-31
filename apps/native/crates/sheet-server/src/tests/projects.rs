@@ -7,7 +7,7 @@ fn agents_create_designs_in_open_projects_only() {
     let root = tmp.path().canonicalize().expect("path");
     std::fs::create_dir(root.join("src")).expect("source");
     let db = Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let agent = crate::Agent { chat: None, session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &Default::default() };
     let call = |name: &str, args: Value| ctx.call(name, &args);
 
@@ -29,7 +29,7 @@ fn a_design_read_from_files_is_not_listed_as_blank() {
     let tmp = tempfile::tempdir().expect("project");
     let root = tmp.path().canonicalize().expect("path");
     let author = Db::in_memory().expect("author");
-    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let agent = crate::Agent { chat: None, session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
     let ctx = crate::tools::Ctx { db: &author, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &Default::default() };
     author.open_project(&root).expect("open");
     let id = ctx.call("createDesign", &json!({"name": "Imported", "project": root})).unwrap_or_else(|e| panic!("{}", e.0))["id"].as_str().expect("id").to_owned();

@@ -172,7 +172,7 @@ fn band(ed: &Editor, id: &str) -> Band {
     Band::Out
 }
 
-fn layer_title(ed: &Editor, id: &str) -> String {
+pub(crate) fn layer_title(ed: &Editor, id: &str) -> String {
     if !ed.instance_roots.contains(id) { return ed.doc.layer_name(id) }
     ed.doc.instance_rooted_at(id)
         .and_then(|i| ed.doc.components.get(&i.component_id))
@@ -764,13 +764,28 @@ fn component_menu(_kits: &crate::kits::Kits, id: &str, at: crate::menu::Anchor) 
 fn left_panel(t: &Theme, s: &App, ed: &Editor, width: f32, page_control: Option<El>, blur_allowed: bool) -> El {
     let mut tabs = sidebars::tabs("left-tabs", tr!("Navigator")).w_full().px(10.);
     for (tab, key, glyph, name) in [
+        #[cfg(not(target_arch = "wasm32"))]
+        (LeftTab::Chat, "left-tabs/chat", "bot", tr!("Chat")),
         (LeftTab::Layers, "left-tabs/layers", "layers", tr!("Layers")),
         (LeftTab::Assets, "left-tabs/assets", "images", tr!("Assets")),
         (LeftTab::Icons, "left-tabs/icons", "shapes", tr!("Icons")),
         (LeftTab::Components, "left-tabs/components", "component", tr!("Components")),
         (LeftTab::Shaders, "left-tabs/shaders", "sparkles", tr!("Shaders")),
     ] {
-        tabs = tabs.child(sidebars::tab(t, "left-tabs/pill", key, glyph, name, ed.left == tab)
+        #[cfg(not(target_arch = "wasm32"))]
+        if tab == LeftTab::Chat && !s.prefs.agent_chat { continue; }
+        let button = if s.prefs.agent_chat && width < 318. {
+            el().key(key).role("tab").label(name).a11y_selected(ed.left == tab).focusable(true)
+                .grow(1.).h(30.).center().radius(15.).help(name).hover(t.hover)
+                .fill(if ed.left == tab { t.secondary } else { Color::TRANSPARENT })
+                .child(icon(glyph, 16., if ed.left == tab { t.ink } else { t.muted_fg }))
+        } else {
+            sidebars::tab(t, "left-tabs/pill", key, glyph, name, ed.left == tab)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let button = button.children((tab == LeftTab::Chat && ed.left != tab && ed.chat.attention())
+            .then(|| el().absolute(3., 2.).size(6., 6.).radius(3.).fill(t.selection)));
+        tabs = tabs.child(button
             .on_press(move |s: &mut App| s.with_editor(|e, db| {
                 if e.left == tab { return; }
                 if tab == LeftTab::Assets { e.refresh_assets(db); }
@@ -778,6 +793,8 @@ fn left_panel(t: &Theme, s: &App, ed: &Editor, width: f32, page_control: Option<
             })));
     }
     let (key, body) = match ed.left {
+        #[cfg(not(target_arch = "wasm32"))]
+        LeftTab::Chat => ("navigator/chat", crate::chat::view(t, s, ed, width)),
         LeftTab::Layers => ("navigator/layers", col().child(layers(t, ed, &s.prefs.shortcuts, page_control)).child(components_link(t))),
         LeftTab::Assets => ("navigator/assets", assets(t, ed, width)),
         LeftTab::Icons => ("navigator/icons", icons(t, ed)),
@@ -2739,6 +2756,8 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                 }
             }
             ed.select(hit.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(id) = &hit { ed.reference(id); }
             // The layers panel follows: unfold down to the layer and bring its row into view.
             if (!cfg!(target_os = "macos") || ed.left_open) && let Some(id) = hit.as_deref() {
                 navigation::reveal_row(ed, id, tx);
@@ -2806,6 +2825,8 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                     let shift = d.press_mods().shift;
                     if now.is_some() || d.dx.hypot(d.dy) > crate::snapping::SLOP {
                         ed.select_marquee(frame.as_deref(), drag_rect(start, at), shift);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        ed.reference_selection();
                     } else if let Some(frame) = frame {
                         // The drag belongs to the innermost frame, but a click
                         // still drills down or Shift-toggles at the current depth.

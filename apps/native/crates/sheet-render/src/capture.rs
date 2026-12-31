@@ -195,19 +195,37 @@ pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, Dis
     let k = ((w - pad * 2.0) / b[2].max(1.0)).min((h - pad * 2.0) / b[3].max(1.0)).min(1.0);
     // The page's own coordinates that land at the thumbnail's top-left corner, at scale `k`.
     let region = [b[0] - ((w - b[2] * k) / 2.0) / k, b[1] - ((h - b[3] * k) / 2.0) / k, w / k, h / k];
-    let stage = doc.stage_color(&None).and_then(parse_color).map(|c| color(c.resolve(sheet_css::Rgba::BLACK)));
+    let dimensions = ((w * ratio).ceil() as u32, (h * ratio).ceil() as u32);
+    tile(doc, (styled, layout, lists), &None, screen, region, k * ratio, dimensions, images).map(Some)
+}
+
+/// Render the very same crop in two revisions, including its backdrop and
+/// neighbours. The caller has already laid out both pages to find the crop.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn review_tile(doc: Arc<Document>, prepared: (StyledTree, Layout), page: &PageId, region: [f32; 4], images: &crate::Images) -> Result<rune::Pixels, CaptureError> {
+    if region.iter().any(|n| !n.is_finite()) || region[2] < 1. || region[3] < 1. {
+        return Err(CaptureError::NotDrawn("review crop".into()));
+    }
+    let scale = (720. / region[2]).min(480. / region[3]).min(5.);
+    let dimensions = ((region[2] * scale).round() as u32, (region[3] * scale).round() as u32);
+    tile(doc, (prepared.0, prepared.1, DisplayLists::default()), page, None, region, scale, dimensions, images)
+}
+
+fn tile(doc: Arc<Document>, prepared: (StyledTree, Layout, DisplayLists), page: &PageId, screen: Option<usize>, region: [f32; 4], scale: f32, dimensions: (u32, u32), images: &crate::Images) -> Result<rune::Pixels, CaptureError> {
+    let (styled, layout, lists) = prepared;
+    let stage = doc.stage_color(page).and_then(parse_color).map(|c| color(c.resolve(sheet_css::Rgba::BLACK)));
     #[cfg(not(target_arch = "wasm32"))]
     let gpu = gpu().ok();
     #[cfg(not(target_arch = "wasm32"))]
     let shaders = gpu.as_deref()
-        .map(|gpu| surface_stills(gpu, &doc, &styled, &layout, images, (k * ratio).clamp(0.25, 2.0), screen.as_slice(), Some(region)))
+        .map(|gpu| surface_stills(gpu, &doc, &styled, &layout, images, scale.clamp(0.25, 2.0), screen.as_slice(), Some(region)))
         .unwrap_or_default();
     #[cfg(target_arch = "wasm32")]
     let shaders = Frames::default();
     let scene = Scene { doc, styled, layout, lists: Mutex::new(lists), record_page: false, preview_devices: false, screen, region, background: stage.unwrap_or(Color::TRANSPARENT), shaders, images: images.clone(), markup: Vec::new() };
-    let (pw, ph) = ((w * ratio).ceil() as u32, (h * ratio).ceil() as u32);
+    let (pw, ph) = dimensions;
     // The scene lays out at page size and the device scale shrinks it into the thumbnail.
-    let mut rt = Runtime::new(scene, view, (region[2], region[3]), rune::Env::new(false, k * ratio));
+    let mut rt = Runtime::new(scene, view, (region[2], region[3]), rune::Env::new(false, scale));
     // An unset stage lets the card's own canvas show through in either theme.
     rt.set_transparent(true);
     let (pw, ph) = (pw.max(1), ph.max(1));
@@ -216,7 +234,7 @@ pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, Dis
     #[cfg(target_arch = "wasm32")]
     let mut pixels = draw_cpu_pixels(&mut rt, pw, ph, true)?.rgba;
     straight_alpha(&mut pixels);
-    Ok(Some(rune::Pixels::from_rgba(pw, ph, pixels)))
+    Ok(rune::Pixels::from_rgba(pw, ph, pixels))
 }
 
 /// Renders one laid-out box and its descendants to straight-alpha pixels, without a window.

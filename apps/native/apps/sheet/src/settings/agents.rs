@@ -31,6 +31,7 @@ enum Check {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Report {
     pub configured: AgentConfigs,
+    pub commands: [bool; Agent::ALL.len()],
     check: Check,
 }
 
@@ -65,15 +66,23 @@ pub(super) fn scan(endpoint: Option<Endpoint>, probe: Option<SocketAddr>) -> Arc
     let slot = status.clone();
     let worker = std::thread::Builder::new().name("sheet-agents".into()).spawn(move || {
         let configured = agent_configs(endpoint.as_ref());
+        #[cfg(not(target_arch = "wasm32"))]
+        let commands = {
+            let detected = sheet_acp::discover(&super::home());
+            Agent::ALL.map(|agent| detected.iter().any(|p| p.agent == agent))
+        };
+        #[cfg(target_arch = "wasm32")]
+        let commands = [false; Agent::ALL.len()];
         let check = match endpoint {
             Some(Endpoint::Http(_)) => probe.map_or(Check::Idle, ping),
             _ => Check::Idle,
         };
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Report { configured, check });
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Report { configured, commands, check });
     });
     if worker.is_err() {
         *status.lock().unwrap_or_else(|e| e.into_inner()) = Some(Report {
             configured: [Configuration::Invalid; Agent::ALL.len()],
+            commands: [false; Agent::ALL.len()],
             check: Check::Unavailable,
         });
     }
@@ -254,7 +263,7 @@ mod tests {
         let mut configured = [Configuration::Missing; Agent::ALL.len()];
         configured[0] = Configuration::OtherTransport;
         configured[1] = Configuration::NeedsUpdate;
-        settings.agent_check = Arc::new(Mutex::new(Some(Report { configured, check: Check::Idle })));
+        settings.agent_check = Arc::new(Mutex::new(Some(Report { configured, commands: [false; Agent::ALL.len()], check: Check::Idle })));
         app.settings = Some(settings);
         let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
         rt.frame(0.);
@@ -284,7 +293,7 @@ mod tests {
         let mut configured = [Configuration::Missing; Agent::ALL.len()];
         configured[0] = Configuration::NeedsUpdate;
         configured[1] = Configuration::Current;
-        settings.agent_check = Arc::new(Mutex::new(Some(Report { configured, check: Check::Idle })));
+        settings.agent_check = Arc::new(Mutex::new(Some(Report { configured, commands: [false; Agent::ALL.len()], check: Check::Idle })));
         let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::new(false, 1.0));
         rt.frame(0.);
         assert!(rt.find("settings/agent/claude-code").is_some());
@@ -383,7 +392,7 @@ mod tests {
         settings.section = Section::Agents;
         let presence = app.presence.clone();
         let ed = app.editor_mut().expect("editor");
-        let agent = sheet_server::Agent { session: "http".into(), kind: AgentKind::Codex, name: "Codex".into() };
+        let agent = sheet_server::Agent { chat: None, session: "http".into(), kind: AgentKind::Codex, name: "Codex".into() };
         let intent = Intent { page: None, target: Target::Canvas };
         let id = ed.design.id.clone();
         let call = presence.begin(&id, &agent, "setText", &[], Some(intent));
@@ -409,7 +418,7 @@ mod tests {
         app.create();
         let presence = app.presence.clone();
         let ed = app.editor_mut().expect("editor");
-        let agent = sheet_server::Agent { session: "review".into(), kind: AgentKind::Codex, name: "Codex".into() };
+        let agent = sheet_server::Agent { chat: None, session: "review".into(), kind: AgentKind::Codex, name: "Codex".into() };
         for (tool, intent, writes) in [
             ("getTreeSummary", true, false),
             ("applyWebTransaction", false, false),

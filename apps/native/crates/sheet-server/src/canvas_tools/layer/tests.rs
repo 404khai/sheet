@@ -4,7 +4,7 @@ use sheet_db::Db;
 use sheet_model::interactions::Action;
 
 fn call(db: &Db, name: &str, args: &Value) -> Out {
-    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let agent = crate::Agent { chat: None, session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
     Ctx { db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() }.call(name, args)
 }
 

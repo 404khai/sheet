@@ -273,6 +273,8 @@ pub struct Editor {
     pub agent_motion: crate::agent_motion::AgentMotion,
     /// What the left panel shows.
     pub left: LeftTab,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) chat: crate::chat::Chat,
     pub pages_expanded: bool,
     pub components_collapsed: bool,
     pub icon_query: TextEdit,
@@ -697,6 +699,8 @@ pub const GALLERY_TILE: (f32, f32) = (104.0, 78.0);
 /// The left panel's tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeftTab {
+    #[cfg(not(target_arch = "wasm32"))]
+    Chat,
     Layers,
     Assets,
     Icons,
@@ -926,6 +930,8 @@ impl Editor {
             agents: Vec::new(),
             agent_motion: Default::default(),
             left: LeftTab::Layers,
+            #[cfg(not(target_arch = "wasm32"))]
+            chat: Default::default(),
             pages_expanded: false,
             components_collapsed: false,
             icon_query: TextEdit::new(""),
@@ -2691,6 +2697,8 @@ impl Editor {
 
     /// Shift toggles one sibling. Clicking another container starts a new selection.
     pub fn select_pointer(&mut self, id: NodeId, shift: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let target = id.clone();
         let siblings = self.selected.as_ref().and_then(|sel| self.doc.nodes.get(sel))
             .zip(self.doc.nodes.get(&id)).is_some_and(|(a, b)| a.parent_id() == b.parent_id());
         if !shift || !siblings {
@@ -2709,6 +2717,8 @@ impl Editor {
             }
         }
         self.refresh_common_styles();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.chat_pointer(&target);
     }
 
     fn focus_selection(&mut self) {
@@ -3436,6 +3446,29 @@ impl Editor {
 
     pub fn revision(&self) -> i64 {
         self.design.revision
+    }
+
+    /// Undo exactly the displayed set of agent transactions as one CAS.
+    /// No rebasing and no falling through to an older manual edit.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn undo_chat(&mut self, db: &Db, from: i64, through: i64) -> bool {
+        if self.revision() != through || !self.gesture.is_idle() || self.live_base.is_some() { return false; }
+        let Ok(count) = usize::try_from(through - from) else { return false };
+        if count == 0 || count > self.undo.len() { return false; }
+        let keep = self.undo.len() - count;
+        let mut operations = Vec::new();
+        let Ok(Some(log)) = db.edits_between(&self.design.id, from, through) else { return false };
+        for (step, edit) in self.undo[keep..].iter().zip(log).rev() {
+            let Step::Agent(tx) = step else { return false };
+            if tx.id != edit.transaction.id { return false; }
+            operations.extend(tx.operations.iter().cloned());
+        }
+        let tx = Transaction::new("Undo canvas changes", operations);
+        let Some(inverse) = self.commit_with_assets(db, &tx, &[], false) else { return false };
+        self.undo.truncate(keep);
+        self.redo.push(Step::Agent(inverse));
+        self.refresh_text_after_replay();
+        true
     }
 
     pub fn undo(&mut self, db: &Db) {

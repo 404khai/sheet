@@ -6,7 +6,7 @@ use crate::web::{HOST, device_id};
 use crate::{Agent, AgentKind};
 
 fn call(db: &Db, name: &str, args: Value) -> Result<Value, String> {
-    let agent = Agent { session: String::new(), kind: AgentKind::Other, name: "Agent".into() };
+    let agent = Agent { chat: None, session: String::new(), kind: AgentKind::Other, name: "Agent".into() };
     Ctx { db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() }
         .call(name, &args)
         .map_err(|e| e.0)

@@ -73,7 +73,7 @@ pub(crate) fn save(db: &Path, sessions: &Mutex<Sessions>) -> Result<(), String> 
     let mut open: Vec<_> = {
         let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
         sessions.active.iter().filter(|(_, s)| matches!(s.participation, Participation::Established))
-            .map(|(id, s)| (s.number, json!({ "id": id, "client": s.agent.kind.label(), "lastSeen": s.last_seen }))).collect()
+            .map(|(id, s)| (s.number, json!({ "id": id, "client": s.agent.kind.label(), "lastSeen": s.last_seen, "chat": s.agent.chat }))).collect()
     };
     if open.is_empty() && !path.exists() { return Ok(()); }
     open.sort_by_key(|(number, _)| *number);
@@ -97,7 +97,14 @@ pub(crate) fn restore(db: &Path, sessions: &Mutex<Sessions>) {
     for s in &saved {
         let (Some(id), Some(client), Some(last_seen)) = (s["id"].as_str(), s["client"].as_str(), s["lastSeen"].as_i64()) else { continue };
         if now.saturating_sub(last_seen) > REMEMBER_MS || sessions.active.contains_key(id) { continue; }
-        sessions.add(id, AgentKind::from_client(client));
+        // Old snapshots lack the optional field. Refuse a damaged tag
+        // rather than restoring the session as an unscoped writer.
+        let chat = match &s["chat"] {
+            Value::Null => None,
+            Value::String(tag) if valid_chat_tag(tag) => Some(tag.as_str()),
+            _ => continue,
+        };
+        sessions.add_with_chat(id, AgentKind::from_client(client), chat);
         if let Some(session) = sessions.active.get_mut(id) {
             session.participation = Participation::Established;
             session.last_seen = last_seen;

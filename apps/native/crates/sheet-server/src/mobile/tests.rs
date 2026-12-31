@@ -203,7 +203,7 @@ fn mcp_expo_serves_zip_and_portable_tsx_and_rejects_invalid_scopes_before_writin
     use serde_json::json;
     let db = sheet_db::Db::in_memory().unwrap();
     let id = db.create("Mobile app").unwrap().id;
-    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let call = |tool: &str, mut args: Value| {
         args["designId"] = json!(id);

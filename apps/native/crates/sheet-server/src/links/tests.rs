@@ -17,7 +17,7 @@ fn get(addr: SocketAddr, url: &str) -> String {
 }
 
 fn call(db: &Db, addr: Option<SocketAddr>, name: &str, args: Value) -> Result<Value, String> {
-    let agent = Agent { session: String::new(), kind: AgentKind::Other, name: "Agent".into() };
+    let agent = Agent { chat: None, session: String::new(), kind: AgentKind::Other, name: "Agent".into() };
     Ctx { db, addr, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() }
         .call(name, &args)
         .map_err(|e| e.0)
@@ -80,7 +80,7 @@ fn a_stdio_link_is_checked_against_the_running_server() {
         .expect("url")
         .to_owned();
     let ctx_url = |server: SocketAddr| {
-        let agent = Agent { session: String::new(), kind: AgentKind::Other, name: "Agent".into() };
+        let agent = Agent { chat: None, session: String::new(), kind: AgentKind::Other, name: "Agent".into() };
         let ctx = Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
         let secret = crate::handoff::secret(_dir.path()).expect("key");
         super::check_served(&ctx, server, &secret, &url).map_err(|e| e.0)
@@ -114,7 +114,7 @@ fn a_stdio_link_is_never_sent_to_an_unproven_listener() {
         String::from_utf8_lossy(&request).into_owned()
     });
     let secret = crate::handoff::secret(dir.path()).expect("key");
-    let agent = Agent { session: String::new(), kind: AgentKind::Other, name: "Agent".into() };
+    let agent = Agent { chat: None, session: String::new(), kind: AgentKind::Other, name: "Agent".into() };
     let ctx = Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let url = format!("http://{server}/api/handoff/{}", crate::handoff::create(&secret, &design).expect("token").0);
     assert!(super::check_served(&ctx, server, &secret, &url).is_err());
