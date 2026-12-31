@@ -138,7 +138,7 @@ fn overlaps([x, y, w, h]: [f32; 4], [rx, ry, rw, rh]: [f32; 4]) -> bool {
     x < rx + rw && rx < x + w && y < ry + rh && ry < y + h
 }
 
-fn page_at(ed: &Editor, anchor: &Anchor) -> PageId {
+pub(crate) fn page_at(ed: &Editor, anchor: &Anchor) -> PageId {
     match anchor {
         Anchor::Node { node_id, .. } | Anchor::Text { node_id, .. }
             if ed.doc.nodes.contains_key(node_id) =>
@@ -304,6 +304,7 @@ impl Editor {
                 },
             ) {
                 c.anchor = anchor;
+                self.nav.comments_changed();
             }
         }
     }

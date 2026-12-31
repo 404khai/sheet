@@ -283,7 +283,7 @@ impl Editor {
     }
 
     /// The top-level frame on this page that holds `id`.
-    fn top_level(&self, id: &str) -> Option<String> {
+    pub(crate) fn top_level(&self, id: &str) -> Option<String> {
         let mut node = id;
         loop {
             let parent = self.doc.nodes.get(node)?.parent_id();
@@ -328,6 +328,10 @@ impl Editor {
                 Some(Target::Layers(ids)) => ids.as_slice(),
                 _ => &[],
             };
+            // A new frame is known only by where it goes until the write names it.
+            if let Some(frame) = self.placed_frame(a) && !frames.contains(&frame) {
+                frames.push(frame);
+            }
             for id in layers.iter().chain(&a.node_ids) {
                 if let Some(frame) = self.top_level(id)
                     && !frames.contains(&frame)
@@ -344,6 +348,18 @@ impl Editor {
             }
         }
         frames
+    }
+
+    /// The frame standing where a `createFrame` call said it would put one.
+    fn placed_frame(&self, a: &Activity) -> Option<String> {
+        let Intent { page, target: Target::Frame(frame) } = a.intent.as_ref()? else { return None };
+        if page != &self.page { return None; }
+        // Without a position the call takes the next free space, which is empty by definition.
+        let (left, top) = (frame.left? as f32, frame.top? as f32);
+        let wanted = [left, top, frame.width as f32, frame.height as f32];
+        self.page_frames()
+            .filter(|id| self.displayed_rect(id).is_some_and(|rect| rect.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 1.)))
+            .last().map(str::to_owned)
     }
 
     pub fn working_pages(&self, now: i64) -> impl Iterator<Item = PageId> {

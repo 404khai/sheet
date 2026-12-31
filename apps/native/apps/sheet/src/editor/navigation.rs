@@ -1,4 +1,4 @@
-use super::{Document, Editor, Gesture, HashMap, HashSet, Node, NodeId, Operation, Transaction};
+use super::{Document, Editor, camera_fitting_rect, Gesture, HashMap, HashSet, Node, NodeId, Operation, Transaction};
 use sheet_db::Db;
 use std::sync::{Arc, Weak};
 
@@ -357,34 +357,28 @@ impl Editor {
         self.styled.nodes[self.frame_parent()].children.iter().filter_map(|&i| self.frame_id(i))
     }
 
-    fn selected_frame_index(&self, parent: usize) -> Option<usize> {
-        let mut i = *self.styled.by_id.get(self.selected.as_ref()?)?;
-        while let Some(p) = self.styled.nodes[i].parent {
-            if p == parent {
-                self.frame_id(i)?;
-                return self.styled.nodes[parent].children.binary_search(&i).ok();
-            }
-            i = p;
-        }
-        None
+    /// Goes to the next or previous top-level frame and selects it. Wraps around; does nothing
+    /// when the page has no frames.
+    pub fn cycle_frame(&mut self, previous: bool) {
+        let Some(id) = self.frame_beside(previous) else { return };
+        // A top-level frame has no layer ancestors to unfold.
+        self.select(Some(id.clone()));
+        self.arrive_at(id);
     }
 
-    /// Select the next or previous top-level frame and fit the viewport to it.
-    /// Wraps around; does nothing when the page has no frames.
-    pub fn cycle_frame(&mut self, previous: bool) {
-        let parent = self.frame_parent();
-        let children = &self.styled.nodes[parent].children;
-        let at = self.selected_frame_index(parent);
-        let target = if previous {
-            let (before, after) = children.split_at(at.unwrap_or(children.len()));
-            before.iter().rev().chain(after.iter().rev()).find_map(|&i| self.frame_id(i))
-        } else {
-            let (before, after) = children.split_at(at.map_or(0, |i| i + 1));
-            after.iter().chain(before).find_map(|&i| self.frame_id(i))
-        };
-        let Some(target) = target else { return };
-        // A top-level frame has no layer ancestors to unfold.
-        self.select(Some(target.to_owned()));
-        self.zoom_to_selection();
+    /// The canvas's size less what the frame controls and a floating inspector cover, right and
+    /// bottom. Half of it at least, or a small window would have nowhere to show a frame.
+    pub(crate) fn clear_canvas(&self) -> [f32; 2] {
+        let [_, _, width, height] = self.viewport;
+        let [right, bottom] = self.nav.covered();
+        [(width - right).max(width * 0.5), (height - bottom).max(height * 0.5)]
+    }
+
+    /// Shows a top-level frame whole, in the clear part of the canvas.
+    pub(crate) fn frame_camera(&self, id: &str) -> Option<([f32; 2], f32)> {
+        let rect @ [x, y, w, h] = self.displayed_rect(id)?;
+        let [width, height] = self.clear_canvas();
+        let limit = self.zoom_limit_at([x + w * 0.5, y + h * 0.5]).min(4.);
+        camera_fitting_rect([0., 0., width, height], rect, limit, [96., 152.])
     }
 }

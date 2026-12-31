@@ -20,7 +20,7 @@ use sheet_model::Document;
 use sheet_model::{annotations::Markup, pages::PageId};
 
 use crate::outline::page_region;
-use crate::paint::{BoxTransform, DisplayLists, Media, MediaFrame, Paint, content_bounds};
+use crate::paint::{BoxTransform, DisplayLists, Media, MediaFrame, Paint, content_bounds, content_bounds_in};
 use crate::three::StillBudget;
 use crate::text_host::color;
 use crate::{lay_out_in, page_box, page_of};
@@ -185,10 +185,24 @@ pub fn thumbnail(doc: Arc<Document>, styled: StyledTree, layout: Layout, size: (
 }
 
 pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, DisplayLists), size: (f32, f32), pad: f32, ratio: f32, images: &crate::Images) -> Result<Option<rune::Pixels>, CaptureError> {
-    let (styled, layout, lists) = prepared;
-    let Some(page) = content_bounds(&layout) else { return Ok(None) };
-    let screen = thumbnail_frame(&styled, &layout, page, size);
-    let b = screen.map_or(page, |i| layout.boxes[i].rect);
+    let Some(page) = content_bounds(&prepared.1) else { return Ok(None) };
+    let screen = thumbnail_frame(&prepared.0, &prepared.1, page, size);
+    fitted(doc, prepared, &None, screen, page, size, pad, ratio, images).map(Some)
+}
+
+/// All of `page` fitted into `size` on its own stage colour, however small that makes its
+/// frames: an overview to tell pages apart by. An empty page draws nothing.
+pub fn page_thumbnail(doc: Arc<Document>, prepared: (StyledTree, Layout, DisplayLists), page: &PageId, size: (f32, f32), pad: f32, ratio: f32, images: &crate::Images) -> Result<Option<rune::Pixels>, CaptureError> {
+    let layout = &prepared.1;
+    // An open page is a coordinate system: what is on it counts, and its own box does not.
+    let root = page.as_ref().filter(|_| !doc.is_bounded_page(page)).and_then(|id| layout.by_node.get(id).copied()).unwrap_or(0);
+    let Some(bounds) = content_bounds_in(layout, root) else { return Ok(None) };
+    fitted(doc, prepared, page, None, bounds, size, pad, ratio, images).map(Some)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fitted(doc: Arc<Document>, prepared: (StyledTree, Layout, DisplayLists), page: &PageId, screen: Option<usize>, bounds: [f32; 4], size: (f32, f32), pad: f32, ratio: f32, images: &crate::Images) -> Result<rune::Pixels, CaptureError> {
+    let b = screen.map_or(bounds, |i| prepared.1.boxes[i].rect);
     let (w, h) = size;
     let fit = (w / b[2]).min(h / b[3]);
     let pad = if fit <= 1.0 && (w - b[2] * fit).max(h - b[3] * fit) < 1.0 { 0.0 } else { pad };
@@ -196,7 +210,7 @@ pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, Dis
     // The page's own coordinates that land at the thumbnail's top-left corner, at scale `k`.
     let region = [b[0] - ((w - b[2] * k) / 2.0) / k, b[1] - ((h - b[3] * k) / 2.0) / k, w / k, h / k];
     let dimensions = ((w * ratio).ceil() as u32, (h * ratio).ceil() as u32);
-    tile(doc, (styled, layout, lists), &None, screen, region, k * ratio, dimensions, images).map(Some)
+    tile(doc, prepared, page, screen, region, k * ratio, dimensions, images)
 }
 
 /// Render the very same crop in two revisions, including its backdrop and

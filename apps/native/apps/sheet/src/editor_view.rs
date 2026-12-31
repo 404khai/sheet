@@ -12,6 +12,7 @@ use crate::App;
 use crate::shortcuts::{Bindings, Command};
 use crate::editor::{Editor, Gesture, IconFilter, LeftTab, RightTab, Tool};
 use crate::frame_cache::{self, FrameKey, Source};
+use crate::frame_nav;
 use crate::guides::{RULER, RULER_SIDE};
 use sheet_icons::{Library, Variant};
 use crate::icons::{icon, solid};
@@ -67,6 +68,7 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layers:
         .children(ed.git.branch.as_deref().map(|name| row().shrink().min_w(0.0).items_center().gap(2.0).child(crate::breadcrumb::slash(t)).child(crate::breadcrumb::branch(t, name, 140.0))))
         .child(crate::tabs::strip(t, s, Some(new_button(t)), ed.agent_motion.reduced.get()))
         .child(el().w(12.0))
+        .children((!ed.presenting()).then(|| frame_nav::titlebar_button(t, ed)))
         .children(page_button(t, ed, single_panel && layers))
         .children(connection(t, s, ed))
 }
@@ -1065,10 +1067,10 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     // The device is drawn once before on_layout reports the new canvas origin.
     // Project that very first sample into the new column as well.
     ed.project_focus(GUTTER + layout.layers.map_or(0., |w| w + GUTTER));
-    let agents = crate::agent_motion::badges_width(ed);
-    let stack_zoom = !cfg!(target_os = "macos") && layout.canvas < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER + agents);
+    let bounds = canvas_bounds(s, ed, cx, &layout);
+    let bottom = frame_nav::dock(ed, &bounds);
     let zoom_controls = || row().gap(8.).items_center()
-        .children(crate::agent_motion::badges(t, ed, layout.canvas - 150.)).child(zoom_pill(t, ed, &s.prefs.shortcuts));
+        .children(crate::agent_motion::badges(t, ed, bottom.tray)).child(zoom_pill(t, ed, &s.prefs.shortcuts));
     let surface = el().key("canvas-surface").w_full().h_full();
     #[cfg(target_os = "macos")]
     let surface = surface.frame_motion(macos::canvas_slide(ed));
@@ -1108,15 +1110,18 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
                 }),
                 None => el(),
             })
-            .children(stack_zoom.then(|| row().w_full().pr(8.0).justify_end().child(zoom_controls())))
+            // The scrubber takes these rows, and a message goes above them.
+            .children((usize::from(bottom.stack_zoom)..bottom.rows()).map(|_| el().h(frame_nav::HEIGHT)))
+            .children(bottom.stack_zoom.then(|| row().w_full().pr(8.0).justify_end().child(zoom_controls())))
             .child(toolbar(t, ed, &s.prefs.shortcuts, crate::frame_picker::menu_open(s))));
+        center = center.children(bottom.scrubber.map(|place| frame_nav::corner(t, s, ed, &bounds, &place)));
         #[cfg(target_os = "macos")]
         { center = macos::canvas_controls(t, s, ed, &layout, center); }
         #[cfg(not(target_os = "macos"))]
         {
             let top = 14. + if ed.rulers { RULER } else { 0. };
             center = center.children(preview::mode_switch(t, ed).map(|switch| switch.pin(None, Some(top), Some(16.), None)));
-            if !stack_zoom {
+            if !bottom.stack_zoom {
                 center = center.child(zoom_controls().pin(None, None, Some(16.0), Some(20.0)));
             }
         }
@@ -1131,6 +1136,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let mut root = macos::workspace(t, s, ed, cx, &layout, center);
     #[cfg(not(target_os = "macos"))]
     let mut root = workspace(t, s, ed, cx, &layout, center);
+    if !playing { root = root.children(frame_nav::popover(t, ed, &bounds, &bottom)); }
     if cx.is_reduced_motion() { root = root.instant_entrances(); }
     if let Some(picker) = &ed.frame_picker {
         root = root.child(crate::frame_picker::dialog(t, picker, s.prefs.device_frames, cx.window_size()));
@@ -1158,6 +1164,30 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
         root = root.child(picture);
     }
     root
+}
+
+/// The canvas and what is on it, for the frame navigator to find its place in.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn canvas_bounds(s: &App, ed: &Editor, cx: &Cx<App>, layout: &sidebars::Layout) -> frame_nav::Canvas {
+    let side = |width: Option<f32>| width.map_or(0., |w| w + GUTTER);
+    let top = if cfg!(target_os = "macos") { GUTTER } else { crate::window_material::HEADER };
+    frame_nav::Canvas {
+        flat: !cfg!(target_os = "macos"),
+        width: layout.canvas,
+        height: cx.window_size().1 - top - GUTTER,
+        layers: side(layout.layers),
+        inspector: side(layout.inspector),
+        #[cfg(target_os = "macos")]
+        floating: layout.floating,
+        #[cfg(not(target_os = "macos"))]
+        floating: None,
+        rulers: ed.rulers,
+        agents: crate::agent_motion::badges_width(ed),
+        #[cfg(target_os = "macos")]
+        top: macos::controls_bottom(ed, cx, layout, s.prefs.ui_scale),
+        #[cfg(not(target_os = "macos"))]
+        top: 46. + if ed.rulers { RULER } else { 0. },
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1456,11 +1486,12 @@ fn overview_title(name: &str, width: f32) -> Option<String> {
 const MIN_TITLE_WIDTH: f32 = 44.;
 
 fn pan_changed(ed: &Editor, tx: &mut Tx) {
-    if ed.rulers || (ed.pixel_grid && ed.zoom >= PIXEL_GRID_ZOOM) || !ed.pan_is_covered() { return; }
+    if ed.rulers || (ed.pixel_grid && ed.zoom >= PIXEL_GRID_ZOOM) || !ed.pan_is_covered() || ed.left_overview() { return; }
+    let radar = ed.nav.redraw_radar(tx);
     // An expand button can reach a viewport edge during an otherwise live-only pan.
     if ed.prototype.is_some() || ed.play_frame().is_some() {
         if let Some(overlay) = ed.overlay_region.mount_token() { tx.retained_only(overlay); }
-    } else {
+    } else if !radar {
         tx.live_only();
     }
 }
@@ -1628,6 +1659,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             group = group.child(if ed.tool == Tool::Select {
                 title.hit().on_press(move |s: &mut App, tx: &mut Tx| {
                     if let Some(e) = s.editor_mut() {
+                        e.agent_motion.cancel_insert();
                         if e.live_canvas {
                             if e.playable_root(&id) { e.activate_inline(id.clone(), tx); }
                             return;
@@ -2084,7 +2116,7 @@ fn zoom_changed(ed: &Editor, prev_zoom: f32, tx: &mut Tx) {
     if !ed.gesture.is_idle() || ed.rulers || ed.canvas_text.is_some()
         || (ed.pixel_grid && (ed.zoom >= PIXEL_GRID_ZOOM || prev_zoom >= PIXEL_GRID_ZOOM))
         || ed.prototype.is_some() || ed.motion_frame.is_some() || !ed.pan_is_covered()
-        || (ed.layout_grids && !ed.frame_grids.is_empty())
+        || (ed.layout_grids && !ed.frame_grids.is_empty()) || ed.left_overview()
     {
         return;
     }
@@ -2097,8 +2129,9 @@ fn zoom_changed(ed: &Editor, prev_zoom: f32, tx: &mut Tx) {
         && ed.selected.is_none() && ed.comments.is_empty() && ed.comment_ui.pending.is_none()
         && ed.slots.is_empty() && ed.pen.is_empty() && ed.component_drag.is_none() && ed.kit_drag.is_none()
     {
-        tx.live_only();
+        if !ed.nav.redraw_radar(tx) { tx.live_only(); }
     } else if let Some(overlay) = ed.overlay_region.mount_token() {
+        ed.nav.redraw_radar(tx);
         tx.retained_only(overlay);
     }
 }
@@ -2491,6 +2524,8 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
         .on_wheel(|s: &mut App, e: WheelEvent, tx: &mut Tx| {
             let Some(ed) = s.editor_mut() else { return false };
             ed.finish_focus();
+            // Whatever the wheel does here, scrolling a live frame included, the hand is on it.
+            ed.agent_motion.cancel_insert();
             if e.mods.cmd || e.mods.ctrl {
                 let redraw = ed.agent_motion.camera_input(tx);
                 let prev_zoom = ed.zoom;
@@ -2512,7 +2547,12 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             }
             true
         })
+        // A secondary press opens its menu on release, and the camera stops as soon as it is down.
+        .on_press_within(|s: &mut App, tx: &mut Tx| {
+            if tx.button() == PointerButton::Secondary && let Some(ed) = s.editor_mut() { ed.agent_motion.cancel_insert(); }
+        })
         .on_secondary_press(|s: &mut App, p: rune::PointerPress, tx: &mut Tx| {
+            if let Some(ed) = s.editor_mut() { ed.agent_motion.cancel_insert(); }
             if s.editor().is_some_and(|ed| ed.live_canvas || ed.presenting()) { return; }
             // ⌘ right-click lists every layer under the pointer, to reach a buried one.
             if tx.mods().cmd || tx.mods().ctrl {
@@ -2620,7 +2660,10 @@ fn pointer_target(ed: &Editor, deepest: &str, mods: rune::Mods, clicks: u32) -> 
 
 /// What a canvas drag does, by phase.
 pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, space_held: bool, zoom_held: bool) {
-    if d.phase == Phase::Down { ed.finish_focus(); }
+    if d.phase == Phase::Down {
+        ed.finish_focus();
+        ed.agent_motion.cancel_insert();
+    }
     let at = ed.to_page([d.x, d.y]);
     if ed.presenting() {
         if tx.button() == PointerButton::Primary {

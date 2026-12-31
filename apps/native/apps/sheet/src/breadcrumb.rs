@@ -1,4 +1,4 @@
-//! Project / design / branch: where you are, and a picker for each part. Home shows
+//! Project / design / page / branch: where you are, and a picker for each part. Home shows
 //! the project and branch.
 use std::path::PathBuf;
 
@@ -30,7 +30,7 @@ fn name(root: Option<&PathBuf>) -> String {
 }
 
 /// One part of the path; pressing it opens its picker.
-fn part(t: &Theme, key: &'static str, max_width: f32, content: impl IntoIterator<Item = El>) -> El {
+pub(crate) fn part(t: &Theme, key: &'static str, max_width: f32, content: impl IntoIterator<Item = El>) -> El {
     row().key(key).h(24.).max_w(max_width).min_w(0.).px(8.).gap(5.).radius(12.).continuous_corners().items_center()
         .hover(t.hover).motion(mo::HOVER).hover_group_pointer().focusable(true).felt().press_scale(mo::PRESS)
         .children(content)
@@ -142,27 +142,51 @@ pub(crate) fn switch_project(app: &mut App, to: Option<PathBuf>) {
 
 #[cfg(target_os = "macos")]
 pub fn picking(app: &App) -> bool {
-    matches!(app.menu.as_ref().map(|m| &m.anchor), Some(crate::menu::Anchor::Key(key)) if [PROJECT, DESIGN, BRANCH].contains(&key.as_str()))
+    app.editor().is_some_and(|ed| ed.nav.picking_page())
+        || matches!(app.menu.as_ref().map(|m| &m.anchor), Some(crate::menu::Anchor::Key(key)) if [PROJECT, DESIGN, BRANCH].contains(&key.as_str()))
 }
 
-/// The parts that fit in `available`, which the design's name always does.
+/// The parts that fit in `available`, which the design's name and its page always do.
 #[cfg(target_os = "macos")]
 pub struct Fit {
     project: f32,
     design: f32,
+    page: f32,
     branch: f32,
     pub width: f32,
 }
 
+/// Splits `room` between the design and its page. Two long names get half each, and what a
+/// short one leaves goes to the other.
+#[cfg(target_os = "macos")]
+fn share(room: f32, design: f32, page: f32) -> [f32; 2] {
+    let page = page.min((room * 0.5).max(room - design)).min(room);
+    [room - page, page]
+}
+
 #[cfg(target_os = "macos")]
 impl Fit {
-    pub fn new(ed: &Editor, available: f32) -> Fit {
+    pub fn new(app: &App, ed: &Editor, available: f32) -> Fit {
+        /// The most a project or branch takes, and what the design and page keep between them.
+        const SIDE: f32 = 140.;
+        const NAMES: f32 = 141.;
+        // A part pads its name and puts an arrow after it.
+        let part = |name: &str| rune::text::measure(name, &[], ty::MEDIUM, None).0.ceil() + 31.;
         let width = available.min(520.);
-        let branch = if ed.git.branch.is_some() && width >= 270. { 140. } else { 0. };
-        let project = if width - branch >= 270. { 140. } else { 0. };
+        let branch = ed.git.branch.as_deref().filter(|_| width >= 270.).map(|name| part(name) + 18.);
+        let project = (width - branch.map_or(0., |_| SIDE) >= 270.).then(|| part(&name(root(ed).as_ref())));
+        let sides = [project, branch].iter().flatten().count() as f32;
         // Each slash with its gaps takes 9 points; the pill pads 6.
-        let slashes = 9. * [project, branch].iter().filter(|w| **w > 0.).count() as f32;
-        Fit { project, branch, design: width - project - branch - slashes - 6., width }
+        let room = width - 9. * (1. + sides) - 6.;
+        let most = ((room - NAMES) / sides.max(1.)).clamp(0., SIDE);
+        let [project, branch] = [project, branch].map(|wanted| wanted.map_or(0., |w| w.min(most)));
+        let marks = [
+            ed.files.as_ref().filter(|f| f.error.is_some() || f.missing).map_or(0., |_| 18.),
+            crate::tabs::working_mark(app, &ed.design.id, "tab", true).map_or(0., |_| 16.),
+        ];
+        let named = if ed.name_edit.is_some() { SIDE } else { part(&ed.design.name) + marks.iter().sum::<f32>() };
+        let [design, page] = share(room - project - branch, named, crate::frame_nav::segment_width(ed));
+        Fit { project, design, page, branch, width }
     }
 }
 
@@ -170,7 +194,7 @@ impl Fit {
 pub fn view(t: &Theme, app: &App, ed: &Editor, pill: El, fit: &Fit) -> El {
     let (hidden_project, hidden_branch) = (fit.project == 0., fit.branch == 0.);
     let design = if let Some(edit) = &ed.name_edit {
-        crate::tabs::name_field(t, edit)
+        crate::tabs::name_field(t, edit).w(fit.design.min(140.))
     } else {
         let name = &ed.design.name;
         let content = crate::tabs::working_mark(app, &ed.design.id, "tab", ed.agent_motion.reduced.get()).into_iter()
@@ -184,7 +208,7 @@ pub fn view(t: &Theme, app: &App, ed: &Editor, pill: El, fit: &Fit) -> El {
     if !hidden_project {
         path = path.child(project(t, root(ed).as_ref(), fit.project)).child(slash(t));
     }
-    path = path.child(design);
+    path = path.child(design).child(slash(t)).child(crate::frame_nav::segment(t, ed, fit.page));
     if let Some(name) = ed.git.branch.as_deref().filter(|_| !hidden_branch) {
         path = path.child(slash(t)).child(branch(t, name, fit.branch));
     }
@@ -334,6 +358,91 @@ mod tests {
         pick_project(&mut app, PROJECT);
         pick(&mut app, "bare");
         assert!(at(&app).is_none(), "an empty project shows on Home");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn two_long_names_share_the_path_and_a_short_one_gives_its_room_away() {
+        assert_eq!(share(200., 300., 300.), [100., 100.]);
+        assert_eq!(share(200., 60., 164.), [60., 140.]);
+        assert_eq!(share(200., 300., 40.), [160., 40.]);
+        assert_eq!(share(300., 60., 80.), [220., 80.]);
+    }
+
+    /// The parts, their slashes and the pill's own padding.
+    #[cfg(target_os = "macos")]
+    fn taken(fit: &Fit) -> f32 {
+        let sides = [fit.project, fit.branch].iter().filter(|w| **w > 0.).count() as f32;
+        fit.project + fit.design + fit.page + fit.branch + 9. * (1. + sides) + 6.
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn every_part_of_the_path_fits_and_the_design_and_page_always_show() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        let long = "Checkout redesign for the autumn release";
+        for (design, page, branch) in [("Cart", "Page 1", None), ("Cart", long, Some("main")), (long, "Page 1", Some(long)), (long, long, Some(long))] {
+            app.with_editor(|ed, db| {
+                ed.design.name = design.into();
+                ed.page_edit = Some((None, rune::TextEdit::new(page)));
+                ed.rename_page(db);
+                ed.git.branch = branch.map(Into::into);
+            });
+            let ed = app.editor().expect("editor");
+            for available in [120., 156., 210., 270., 330., 410., 520., 900.] {
+                let fit = Fit::new(&app, ed, available);
+                let what = format!("{design} / {page} / {branch:?} in {available}");
+                assert!(fit.width <= available.min(520.) && taken(&fit) <= fit.width + 0.01, "{what}: {}", taken(&fit));
+                assert!(fit.design >= 48. && fit.page >= 48., "{what}: {} and {}", fit.design, fit.page);
+                assert!(fit.page <= 164. && fit.project <= 140. && fit.branch <= 140., "{what}");
+                assert_eq!(fit.branch > 0., branch.is_some() && available >= 270., "{what}");
+            }
+            assert!(Fit::new(&app, ed, 520.).project > 0.);
+            assert_eq!(Fit::new(&app, ed, 210.).project, 0.);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_path_reads_project_design_page_and_branch_and_wraps_when_it_is_short_of_room() {
+        let window = |width: f32, sidebars: bool| {
+            let mut app = App::init_at(":memory:".into(), true);
+            app.create();
+            app.with_editor(|ed, db| {
+                ed.git.branch = Some("main".into());
+                if !sidebars { return; }
+                (ed.left_open, ed.prefer_layers, ed.right_open, ed.page_inspector) = (true, true, true, true);
+                // A frame to use brings the switch between Design and Live, too.
+                ed.add_frame(db, 320., 460., "Form");
+                assert!(ed.paste_html(db, "<input type='checkbox'>"));
+            });
+            if sidebars {
+                let design = app.editor().expect("editor").design.id.clone();
+                for n in 0..4 {
+                    let agent = sheet_server::Agent { chat: None, session: format!("{n}"), kind: sheet_server::AgentKind::Claude, name: format!("Claude {n}") };
+                    app.presence.begin(&design, &agent, "getSelection", &[], None);
+                }
+            }
+            let mut rt = rune::Runtime::new(app, crate::view, (width, 700.), rune::Env::default());
+            // Polling brings the agents in, and would find that there is no such branch.
+            if sidebars { rt.poll = Some(crate::poll); }
+            for _ in 0..4 { rt.frame(0.016); rt.settle_all(); }
+            rt
+        };
+        let shown = |rt: &rune::Runtime<App>, key: &str| rt.presented(key).map(|p| p.0).unwrap_or_else(|| panic!("{key} is shown"));
+
+        let wide = window(1440., false);
+        let row = [PROJECT, DESIGN, crate::frame_nav::PAGES, BRANCH].map(|key| shown(&wide, key));
+        for pair in row.windows(2) {
+            assert!(pair[0][0] + pair[0][2] <= pair[1][0] && pair[0][1] == pair[1][1], "{row:?}");
+        }
+        assert!(row[2][1] < 40., "beside the window's own controls");
+
+        let narrow = window(960., true);
+        let [_, y, ..] = shown(&narrow, crate::frame_nav::PAGES);
+        assert!(y > 40., "on a row of its own");
+        assert!(narrow.presented(PROJECT).is_none(), "the design and its page are what is left");
     }
 
     #[test]

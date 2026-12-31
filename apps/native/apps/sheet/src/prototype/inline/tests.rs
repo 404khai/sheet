@@ -429,8 +429,11 @@ fn frame_and_tab_shortcuts_work_in_live_mode_unless_a_field_has_focus() {
     assert!(editor(&rt).live_canvas);
     assert_eq!(session(&rt).render.as_ref().unwrap().0.element(&field).unwrap().attributes["value"], "n");
     click(&mut rt, &still);
+    let before = editor(&rt).current_frame();
     press(&mut rt, Key::Text("n".into()), none);
-    assert!(!editor(&rt).live_canvas && editor(&rt).selected.is_some(), "choosing a frame returns to Design");
+    let ed = editor(&rt);
+    assert!(ed.live_canvas && ed.selected.is_none(), "going to another frame keeps Live running");
+    assert!(ed.current_frame().is_some() && ed.current_frame() != before);
 
     let first = editor(&rt).design.id.clone();
     rt.state.create();

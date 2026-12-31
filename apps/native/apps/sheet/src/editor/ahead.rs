@@ -91,6 +91,13 @@ impl Editor {
         }
     }
 
+    /// The layout kept for a page that is not on screen, if it still matches the document.
+    pub(crate) fn page_layout(&self, page: &PageId) -> Option<&Layout> {
+        self.page_layouts.iter()
+            .find(|(kept, cached)| kept == page && cached.doc.as_ptr() == Arc::as_ptr(&self.doc))
+            .map(|(_, cached)| &*cached.layout)
+    }
+
     #[cfg(test)]
     pub(crate) fn forget_page_layouts(&mut self) {
         self.page_layouts.clear();
