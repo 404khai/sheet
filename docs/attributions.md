@@ -51,6 +51,7 @@ TTFs. Family names in saved and exported CSS are unchanged.
 
 ## Key open-source dependencies and vendored crates
 
+- **[AppImage runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108)** — Starts the Linux AppImage. See its [license and bundled library notices](../apps/native/notices/LICENSE-appimage-runtime).
 - **[Rune](https://github.com/anomalyco/rune)** — Native Rust UI framework and GPU renderer powering the desktop app (including patched `apps/native/vendor/rune-fx`). See the [MIT license](../apps/native/notices/LICENSE-rune) and the [BSD notice for `rune-text` path stroking](../apps/native/notices/LICENSE-rune-text).
 - **[Taffy](https://github.com/DioxusLabs/taffy)** — Flexbox, grid, and block layout engine.
 - **[grafta-figfile](../apps/native/vendor/grafta-figfile/LICENSE)** — Vendored patched `.fig` file decoder (`apps/native/vendor/grafta-figfile`).

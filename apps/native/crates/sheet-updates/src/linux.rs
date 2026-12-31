@@ -17,12 +17,16 @@ fn options(config: &UpdaterConfig) -> LinuxUpdateConfig {
 }
 
 pub(crate) fn place(exe: &Path) -> Option<Place> {
-    // The release archive's folder, in a place this person can write to. Distribution packages,
-    // Flatpak and Nix update Sheet themselves.
-    let InstallKind::UnpackedInPlace { root, .. } = linux::detect_install(exe, &options(&crate::config(false)?))? else { return None };
     let absolute = |name| std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
+    let root = match linux::detect_install(exe, &options(&crate::config(false)?))? {
+        InstallKind::UnpackedInPlace { root, .. } => Some(root),
+        // A terminal or editor can pass down its own APPIMAGE. Only update our own image.
+        InstallKind::AppImageInPlace { .. } | InstallKind::AppImageExternal
+            if absolute("APPDIR")?.join("usr/bin/sheet") == exe => None,
+        _ => return None,
+    };
     let cache = absolute("XDG_CACHE_HOME").or_else(|| Some(absolute("HOME")?.join(".cache")))?;
-    Some(Place { root: Some(root), updates: cache.join("sheet/updates") })
+    Some(Place { root, updates: cache.join("sheet/updates") })
 }
 
 pub(crate) fn updater(exe: &Path, engine: Arc<UpdateEngine>) -> Option<Arc<dyn Platform>> {

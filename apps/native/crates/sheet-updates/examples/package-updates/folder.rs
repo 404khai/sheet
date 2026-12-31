@@ -44,10 +44,19 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::package(|release| {
+            if cfg!(target_os = "linux") {
+                fs::write(release.join(build().download), b"AppImage payload").expect("AppImage");
+            }
+        })
+    }
+
+    fn package(prepare: impl FnOnce(&Path)) -> Self {
         let temp = tempfile::tempdir().expect("temp directory");
         let root = install(&temp.path().join("installed"), "old");
         let release = temp.path().join("release");
         install(&release, "new");
+        prepare(&release);
         let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).expect("test key");
         write_updates(build(), &release, &pair.sk, 42).expect("package");
         let key = serde_json::to_string(&ed25519_key(&pair.pk.to_bytes()).expect("public key")).expect("key");
@@ -82,6 +91,48 @@ impl Fixture {
         // The folder is briefly missing while it is swapped.
         fs::read_to_string(self.root.join("LICENSE")).unwrap_or_default()
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "downloads the pinned AppImage runtime and needs squashfs-tools and desktop-file-utils"]
+fn the_appimage_installs_its_own_signed_update() {
+    let fixture = Fixture::package(|release| {
+        let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+        let folder = release.join("Sheet");
+        fs::copy(probe(), release.join("sheet")).expect("app");
+        fs::copy(probe(), release.join("sheet-mcp-launcher")).expect("launcher");
+        assert!(Command::new(scripts.join("package-linux.sh")).arg(release).arg(&folder).status().expect("folder").success());
+        assert!(Command::new(scripts.join("bundle-appimage.sh")).arg(&folder).arg(release.join(build().download))
+            .status().expect("AppImage").success());
+    });
+    let image = fixture.temp.path().join("release").join(build().download);
+    let installed = fixture.root.join(APP);
+    fs::copy(&image, &installed).expect("install image");
+    // Trailing bytes distinguish the running copy without changing its SquashFS payload.
+    fs::OpenOptions::new().append(true).open(&installed).expect("installed").write_all(b"old").expect("marker");
+    let output = fixture.command().env("APPIMAGE_EXTRACT_AND_RUN", "1").output().expect("launch AppImage");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let expected = fs::read(image).expect("new image");
+    let started = Instant::now();
+    while fs::read(&installed).ok().as_ref() != Some(&expected) {
+        assert!(started.elapsed() < Duration::from_secs(60), "the AppImage was not replaced\n{}", fixture.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(fixture.installed(), "old", "the surrounding folder was left alone");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_signs_the_appimage_alongside_the_folder_update() {
+    let fixture = Fixture::new();
+    let manifest = fs::read(fixture.temp.path().join("release").join(build().manifest)).expect("manifest");
+    let signed: serde_json::Value = serde_json::from_slice(&manifest).expect("JSON");
+    let image = &signed["release"]["targets"]["linux-x64-appimage"];
+    assert_eq!(image["url"], format!("{}/download/v{}/Sheet-linux-x64.AppImage", sheet_updates::RELEASES, sheet_updates::VERSION));
+    assert_eq!(image["sha256"], rune_update::packaging::sha256_checksum(b"AppImage payload").to_hex());
+    assert!(image["signature"].is_string());
+    assert!(sheet_updates::download_page().ends_with("/latest/download/Sheet-linux-x64.AppImage"));
 }
 
 #[test]

@@ -28,5 +28,10 @@
     "icon": "message-square",
     "title": "Longer comments and replies",
     "detail": "Comment and reply fields grow to five lines, then scroll to keep your cursor in view."
+  },
+  {
+    "icon": "arrow-down",
+    "title": "AppImage for Linux",
+    "detail": "Download one file, make it executable and open Sheet without unpacking an archive."
   }
 ]

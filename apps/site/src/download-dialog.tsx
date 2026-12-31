@@ -19,10 +19,11 @@ function instructions(platform: Platform, file: string) {
     : t('Extract the archive and run Sheet/sheet. Requires Vulkan and Wayland or X11.')
 }
 
-type DialogProps = { initial: Platform; initialChip: MacChip; onClose: () => void }
+type DialogProps = { initial: Platform; initialChip: MacChip; direct: boolean; onClose: () => void }
 
-export function DownloadDialog({ initial, initialChip, onClose }: DialogProps) {
+export function DownloadDialog({ initial, initialChip, direct, onClose }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null)
+  const startLinuxDownload = useRef(direct && initial === 'Linux')
   const [platform, setPlatform] = useState(initial)
   const [release, setRelease] = useState<Awaited<ReturnType<typeof getRelease>> | null>()
   const [chip, setChip] = useState(initialChip)
@@ -33,7 +34,12 @@ export function DownloadDialog({ initial, initialChip, onClose }: DialogProps) {
     const dialog = ref.current
     if (!dialog || dialog.open) return
     dialog.showModal()
-    getRelease().then(setRelease, () => setRelease(null))
+    getRelease().then(result => {
+      setRelease(result)
+      // Keep the launch instructions and a manual link visible after the download starts.
+      const url = startLinuxDownload.current && result.linuxAppImage(navigator.userAgent)
+      if (url && ref.current?.open) window.location.assign(url)
+    }, () => setRelease(null))
   }, [])
 
   return (
@@ -55,7 +61,10 @@ export function DownloadDialog({ initial, initialChip, onClose }: DialogProps) {
         <p>{t('Free and open source. No account required.')}</p>
         <div className="platforms" role="group" aria-label={t('Operating system')}>
           {platforms.map((name) => (
-            <button key={name} data-ruido={platform === name ? undefined : 'select'} aria-pressed={platform === name} onClick={() => setPlatform(name)}>
+            <button key={name} data-ruido={platform === name ? undefined : 'select'} aria-pressed={platform === name} onClick={() => {
+              startLinuxDownload.current = false
+              setPlatform(name)
+            }}>
               <PlatformMark target={name} />{name}
             </button>
           ))}
@@ -81,7 +90,7 @@ export function DownloadDialog({ initial, initialChip, onClose }: DialogProps) {
         {release === undefined ? (
           <button className="button primary" disabled>{t('Checking release…')}</button>
         ) : file && release ? (
-          <a className="button primary" data-ruido="stamp" href={`${RELEASES}/download/${encodeURIComponent(release.version)}/${file}`}>
+          <a className="button primary" data-ruido="stamp" href={release.url(file)}>
             <DownloadIcon /> {t('Download {0}', file.slice(file.indexOf('.')))}
           </a>
         ) : (

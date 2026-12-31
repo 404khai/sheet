@@ -10,7 +10,7 @@ const LABEL: &str = "design.sheet.desktop.background";
 
 /// Starts the server on its own, so it outlives the app. What it reports goes to `log`.
 pub fn start(exe: &Path, log: &Path) -> io::Result<()> {
-    let mut command = Command::new(exe);
+    let mut command = Command::new(crate::appimage(exe).as_deref().unwrap_or(exe));
     command.args(ARGS).stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(log)?);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -44,7 +44,7 @@ fn at_login_file(exe: &Path, path: &Path, on: bool) -> io::Result<()> {
     if !stays(exe) {
         return Ok(());
     }
-    login_file(path, &login_text(exe)?, true)
+    login_file(path, &login_text(crate::appimage(exe).as_deref().unwrap_or(exe))?, true)
 }
 
 fn login_path(home: &Path) -> PathBuf {

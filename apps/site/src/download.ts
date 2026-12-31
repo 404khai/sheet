@@ -52,10 +52,11 @@ export function macDownload(chip: MacChip) {
   return `${RELEASES}/latest/download/${macFiles[chip]}`
 }
 
+const appImage = 'Sheet-linux-x64.AppImage'
 const files = {
   macOS: { arm64: [macFiles.arm64, 'Sheet.dmg'], x64: [macFiles.x64] },
   Windows: ['Sheet-windows-x64.zip', 'Sheet-windows-x64.exe'],
-  Linux: ['Sheet-linux-x64.tar.gz', 'Sheet-linux-x64.AppImage'],
+  Linux: [appImage, 'Sheet-linux-x64.tar.gz'],
 }
 
 export async function getRelease() {
@@ -65,9 +66,12 @@ export async function getRelease() {
   if (!response.ok) throw new Error('Open GitHub to choose a build.')
   const { tag_name, assets } = await response.json()
   const names = new Set(assets.map((asset: { name: string }) => asset.name))
+  const url = (file: string) => `${RELEASES}/download/${encodeURIComponent(tag_name)}/${file}`
   return {
     version: String(tag_name),
-    native: names.has('sheet-macos.json') || names.has('Sheet-windows-x64.zip') || names.has('Sheet-linux-x64.tar.gz'),
+    native: names.has('sheet-macos.json') || names.has('Sheet-windows-x64.zip') || files.Linux.some(file => names.has(file)),
+    url,
+    linuxAppImage: (ua: string) => names.has(appImage) && /\b(x86_64|amd64|x64)\b/i.test(ua) ? url(appImage) : null,
     file: (platform: Platform, chip: MacChip) =>
       (platform === 'macOS' ? files.macOS[chip] : files[platform]).find((name) => names.has(name)),
   }

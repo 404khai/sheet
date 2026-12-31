@@ -27,7 +27,7 @@ import { chooseTheme, currentTheme, followSystem } from './theme'
 const platform = import.meta.env.SSR ? null : detectPlatform()
 const macChip = platform === 'macOS' ? detectMacChip() : null
 
-type DownloadProps = { chip: MacChip | null | undefined; onChoose: () => void }
+type DownloadProps = { chip: MacChip | null | undefined; onDownload: () => void }
 
 function Brand() {
   return (
@@ -183,7 +183,7 @@ function Header({ onTheme, ...download }: DownloadProps & { onTheme: () => void 
   )
 }
 
-function DownloadButton({ compact, chip, onChoose }: DownloadProps & { compact?: boolean }) {
+function DownloadButton({ compact, chip, onDownload }: DownloadProps & { compact?: boolean }) {
   const className = compact ? 'small-download' : 'button primary'
   const ready = useHydrated()
   const label = platform ? t('Download for {0}', platform === 'macOS' ? 'Mac' : platform) : t('Download Sheet')
@@ -195,7 +195,7 @@ function DownloadButton({ compact, chip, onChoose }: DownloadProps & { compact?:
     return <a className={className} href={`${RELEASES}/latest`}>{t(compact ? 'Download' : 'Download Sheet')} <DownloadIcon /></a>
   }
   if (platform !== 'macOS') {
-    return <button className={className} aria-haspopup="dialog" onClick={onChoose}>{content}</button>
+    return <button className={className} aria-haspopup="dialog" onClick={onDownload}>{content}</button>
   }
   if (chip === undefined) return <button className={className} aria-busy="true" disabled>{content}</button>
   if (chip) return <a className={className} data-ruido="stamp" href={macDownload(chip)}>{content}</a>
@@ -211,7 +211,7 @@ function DownloadButton({ compact, chip, onChoose }: DownloadProps & { compact?:
   )
 }
 
-function Closing(download: DownloadProps) {
+function Closing({ onChoose, ...download }: DownloadProps & { onChoose: () => void }) {
   return (
     <section className="closing" id="download">
       <img className="closing-art" loading="lazy" src="/art/murmur-type.webp" alt="" />
@@ -221,14 +221,14 @@ function Closing(download: DownloadProps) {
       <p className="intro">{t('Free and open source. No account needed.')}</p>
       <DownloadButton {...download} />
       <div id="platforms">
-        <button onClick={download.onChoose} aria-haspopup="dialog">{t('macOS, Windows & Linux')} <Icon name="next" /></button>
+        <button onClick={onChoose} aria-haspopup="dialog">{t('macOS, Windows & Linux')} <Icon name="next" /></button>
       </div>
     </section>
   )
 }
 
 export function App() {
-  const [downloading, setDownloading] = useState(false)
+  const [downloading, setDownloading] = useState<'download' | 'choose' | null>(null)
   const [chip, setChip] = useState<MacChip | null>()
   const [agent, setAgent] = useState<Agent>('Claude Code')
   const [source, setSource] = useState<ImportSource>('Figma')
@@ -251,9 +251,9 @@ export function App() {
     setSource(name)
   }
 
-  function open() {
+  function open(mode: 'download' | 'choose') {
     playSound('open')
-    setDownloading(true)
+    setDownloading(mode)
   }
 
   useEffect(() => {
@@ -267,7 +267,7 @@ export function App() {
     return () => window.removeEventListener('hashchange', redirectGuide)
   }, [])
 
-  const download = { chip, onChoose: open }
+  const download = { chip, onDownload: () => open('download') }
   return (
     <>
       <a href="#main" className="skip">{t('Skip to content')}</a>
@@ -289,11 +289,11 @@ export function App() {
         </div>
         <Questions />
         <Credits />
-        <Closing {...download} />
+        <Closing {...download} onChoose={() => open('choose')} />
       </main>
-      {downloading && <DownloadDialog initial={platform ?? 'macOS'} initialChip={chip ?? 'arm64'} onClose={() => {
+      {downloading && <DownloadDialog initial={platform ?? 'macOS'} initialChip={chip ?? 'arm64'} direct={downloading === 'download'} onClose={() => {
         playSound('close')
-        setDownloading(false)
+        setDownloading(null)
       }} />}
     </>
   )

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from the extracted release to add Sheet to the current user's app menu.
+# The AppImage passes its permanent path. Folder installs launch bin/sheet directly.
 set -euo pipefail
 
 app_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
@@ -20,7 +20,7 @@ done
 touch "$data_dir/icons/hicolor"
 
 # Exec is parsed first as a desktop-entry string, then as a quoted argument.
-exec_path="$(printf '%s' "$app_dir/bin/sheet" | sed -e 's/[\\`"$]/\\&/g' -e 's/%/%%/g' -e 's/\\/\\\\/g')"
+exec_path="$(printf '%s' "${1:-$app_dir/bin/sheet}" | sed -e 's/[\\`"$]/\\&/g' -e 's/%/%%/g' -e 's/\\/\\\\/g')"
 exec_path="${exec_path//$'\n'/\\n}"
 exec_path="${exec_path//$'\r'/\\r}"
 exec_path="${exec_path//$'\t'/\\t}"

@@ -28,7 +28,8 @@ Sheet uses **Rust 2024** and pins toolchain `1.99.1` in [apps/native/rust-toolch
 Sheet installs updates itself only in release builds that it can safely replace:
 
 - **macOS:** Drag `Sheet.app` into `/Applications` (or `~/Applications`) and relaunch it from there, not from the mounted `.dmg`.
-- **Windows and Linux:** Run Sheet from the extracted release folder, somewhere you can write to. An update replaces that folder, so move any files of your own out of it, then relaunch Sheet.
+- **Linux AppImage** users should keep the file in a folder they own and can write to, then relaunch it.
+- **Windows and older Linux folder installations** need a writable release folder containing only Sheet’s own files. Move any other files out of it, then relaunch Sheet.
 - **Sheet 1.0.4 and earlier** on Intel Macs, Windows and Linux: download the latest release once. Later updates install in the app.
 
 ## Play and editor UI

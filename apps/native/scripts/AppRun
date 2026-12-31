@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+usr="${APPDIR:-$(dirname "$0")}/usr"
+case "${1:-}" in
+  --install-desktop) exec "$usr/install-desktop.sh" "${APPIMAGE:-}" ;;
+  --stdio) exec "$usr/bin/sheet-mcp" "$@" ;;
+  *) exec "$usr/bin/sheet" "$@" ;;
+esac

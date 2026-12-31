@@ -64,6 +64,14 @@ fn stdio_needs_a_usable_sibling_and_keeps_its_install_path() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn stdio_accepts_the_sheet_appimage_but_leaves_other_images_alone() {
+    let args = || [Some("--stdio"), Some("--database=/home/test/sheet.db")].into_iter();
+    assert!(sheet_command(Agent::Codex, "/Applications/Sheet-linux-x64.AppImage", args()));
+    assert!(!sheet_command(Agent::Codex, "/Applications/Other.AppImage", args()));
+}
+
 #[test]
 fn every_agent_can_set_up_stdio_and_switch_both_ways() {
     use serde_json::json;

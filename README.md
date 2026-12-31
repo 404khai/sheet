@@ -47,18 +47,18 @@ On Apple silicon, install Sheet with Homebrew in one step.
 brew install --cask deepanshumishraa/tap/sheet
 ```
 
-Or download a release archive from [GitHub Releases](https://github.com/DeepanshuMishraa/sheet/releases/latest):
+Or download Sheet from [GitHub Releases](https://github.com/DeepanshuMishraa/sheet/releases/latest).
 
 | Platform | Release artifacts |
 | --- | --- |
 | **macOS (Apple Silicon)** | `Sheet.dmg` |
 | **macOS (Intel)** | `Sheet-macos-x64.dmg` |
 | **Windows (x64)** | `Sheet-windows-x64.zip` (`Sheet.exe` + `sheet-mcp.exe`) |
-| **Linux (x64)** | `Sheet-linux-x64.tar.gz` (`sheet`, `sheet-mcp`, `install-desktop.sh`) |
+| **Linux (x64)** | `Sheet-linux-x64.AppImage` |
 
 - **macOS:** Requires macOS 13.0+. Drag `Sheet.app` into a writable Applications folder (not the mounted DMG).
-- **Linux:** From an extracted native `.tar.gz` release, run `./Sheet/install-desktop.sh` to register Sheet and its icons in your desktop app menu.
-- **Updates:** Sheet installs signed updates itself on every platform. On Windows and Linux, keep the extracted `Sheet` folder free of other files, because an update replaces it.
+- **Linux** users can run `chmod +x Sheet-linux-x64.AppImage` once, then open the AppImage. Run `./Sheet-linux-x64.AppImage --install-desktop` to add Sheet to the app menu. For v1.8.0, extract the archive and run `Sheet/sheet`.
+- **Signed updates** replace the AppImage in place on Linux. Keep it in a writable folder. On Windows, an update replaces the entire extracted `Sheet` folder, so keep other files outside it.
 
 See [docs/installation.md](./docs/installation.md) for platform prerequisites, packaging scripts, signed in-app updates, and the optional website build.
 

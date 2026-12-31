@@ -25,7 +25,7 @@ mod package {
     use minisign::{PublicKey, SecretKey, SecretKeyBox};
     use rune_update::packaging::{ManifestBuildInput, TargetArtifactInput, build_and_sign_manifest, sha256_checksum};
     use rune_update::tar_zst::{PackOptions, pack_dir};
-    use sheet_updates::{BANNER, BUILDS, BUNDLE_ID, Build, MACOS_ARM64, PUBLIC_KEY, RELEASES, VERSION, ed25519_key};
+    use sheet_updates::{BANNER, BUILDS, BUNDLE_ID, Build, LINUX_X64, MACOS_ARM64, PUBLIC_KEY, RELEASES, VERSION, ed25519_key};
     use zeroize::Zeroizing;
 
     type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -48,11 +48,27 @@ mod package {
     }
 
     pub(super) fn write_updates(build: &Build, dir: &Path, key: &SecretKey, sequence: u64) -> Result<()> {
-        let url = |file| format!("{RELEASES}/download/v{VERSION}/{file}");
+        let url = |file: &str| format!("{RELEASES}/download/v{VERSION}/{file}");
         let archive = dir.join(build.archive);
         // Rune wants the bundle itself on macOS, and what is inside the folder elsewhere.
         let root_prefix = (!build.folder).then_some("Sheet.app");
         pack_dir(&dir.join(root_prefix.unwrap_or("Sheet")), &archive, &PackOptions { root_prefix, zstd_level: 6, ..Default::default() })?;
+        let target = |key: &str, file: &str| -> Result<TargetArtifactInput> {
+            let bytes = fs::read(dir.join(file))?;
+            Ok(TargetArtifactInput {
+                target_key: key.into(),
+                url: url(file),
+                size: bytes.len() as u64,
+                checksum: sha256_checksum(&bytes),
+                patches: Vec::new(),
+            })
+        };
+        // Existing folder installs pin the manifest identity to the archive name.
+        // Rune selects the signed payload by install kind, so both can share the feed.
+        let mut targets = vec![target(build.key, build.archive)?];
+        if *build == LINUX_X64 {
+            targets.push(target("linux-x64-appimage", build.download)?);
+        }
         let release = ManifestBuildInput {
             app: BUNDLE_ID.into(),
             artifact: build.archive.into(),
@@ -62,13 +78,7 @@ mod package {
             rollout_percent: 100,
             required: false,
             notes: None,
-            targets: vec![TargetArtifactInput {
-                target_key: build.key.into(),
-                url: url(build.archive),
-                size: archive.metadata()?.len(),
-                checksum: sha256_checksum(&fs::read(archive)?),
-                patches: Vec::new(),
-            }],
+            targets,
         };
         let bytes = Zeroizing::new(key.to_bytes());
         let seed: &[u8; 32] = bytes.get(MINISIGN_ED25519_SEED).ok_or("Invalid Minisign Ed25519 secret")?.try_into()?;

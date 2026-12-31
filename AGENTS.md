@@ -60,7 +60,7 @@ copy when scripting edits). Headless: `target/debug/sheet --snap out.png --scene
 
 Releases: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which checks
 the tag equals the workspace version, builds the web editor that the apps embed, builds
-macOS (DMG), Windows (zip) and Linux (tar.gz) in parallel, then publishes the GitHub
+macOS (DMG), Windows (zip) and Linux (AppImage) in parallel, then publishes the GitHub
 release with the expected files from all four platform builds. Pull requests run
 `.github/workflows/ci.yml` and `.github/workflows/web-relay.yml`.
 

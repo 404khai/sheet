@@ -28,7 +28,8 @@ runs:
       shell: bash
       run: |
         sudo apt-get update -qq
-        sudo apt-get install -y -qq --no-install-recommends clang lld pigz libxkbcommon-dev libwayland-dev libx11-dev \
+        sudo apt-get install -y -qq --no-install-recommends clang lld squashfs-tools desktop-file-utils \
+          libxkbcommon-dev libwayland-dev libx11-dev \
           libxcursor-dev libxrandr-dev libxi-dev libvulkan-dev libfontconfig1-dev libdbus-1-dev build-essential
 
     - name: Install the pinned Rust toolchain

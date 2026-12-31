@@ -50,7 +50,7 @@ The comparison covers saved canvas changes during the turn, including simultaneo
   cd apps/native
   cargo run -p sheet-server --bin sheet-mcp -- --stdio
   ```
-  In packaged releases, invoke the bundled `sheet-mcp` binary directly (`sheet-mcp --stdio`). Without `--database`, the server uses its [environment](#environment-variables) and creates the library on first use.
+  Run `./Sheet-linux-x64.AppImage --stdio` on Linux or `sheet-mcp --stdio` from other packaged releases. Without `--database`, the server uses its [environment](#environment-variables) and creates the library on first use.
 
 After updating Sheet, restart standalone MCP servers with the matching build. Older servers treat a selection as closed after 30 seconds without a timestamp update. On Linux, Sheet renews the timestamp every 10 seconds while a design is open. On macOS, it does so only for Sheet processes that already had the same database open at launch, so an older server started **after** the editor won’t get this compatibility behavior.
 
@@ -86,7 +86,7 @@ To work on demand without a login item, configure your agents for **Stdio** and 
 
 **OpenCode** can run a separate `sheet-mcp --stdio` process for every open project directory. Even with `pool: true`, [OpenCode's shared connections](https://opencode.ai/docs/mcp-servers/#shared-connections) require MCP 2026-07-28 discovery (`server/discover`). OpenCode 2.6.7 falls back to the 2025-11-25 handshake with Sheet. Choose **HTTP endpoint** to use one Sheet server process across directories.
 
-Sheet writes the absolute path to the `sheet-mcp` executable (`sheet-mcp.exe` on Windows) beside the installed app. Updates replace it in place. If you move Sheet or change the HTTP port, select the matching transport and click **Repair**. For a development build, run `cargo build -p sheet -p sheet-server` from `apps/native` to build both executables.
+Sheet writes the absolute path to the Linux AppImage or to the bundled `sheet-mcp` executable (`sheet-mcp.exe` on Windows). Updates replace it in place. If you move Sheet or change the HTTP port, select the matching transport and click **Repair**. For a development build, run `cargo build -p sheet -p sheet-server` from `apps/native` to build both executables.
 
 Stdio setup always passes the active library’s absolute path, including for the default library. This takes precedence over the agent’s [`SHEET_DATA_DIR` and `SHEET_SQLITE_PATH`](#environment-variables) without changing them. If the file is missing, the server stops. After moving a library, open it in Sheet, click **Repair** beside the agent, and restart the agent.
 

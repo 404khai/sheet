@@ -17,6 +17,15 @@ use json::Json;
 
 pub const SKILL_NAME: &str = "sheet-design-guide";
 
+/// Paths saved for later launches must outlive the AppImage's temporary mount.
+/// Ignore APPIMAGE inherited from another app, such as a terminal.
+fn appimage(exe: &Path) -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") || PathBuf::from(std::env::var_os("APPDIR")?).join("usr/bin/sheet") != exe {
+        return None;
+    }
+    std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
 /// The live HTTP address or the absolute paths to the stdio executable and active library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Endpoint {
@@ -29,7 +38,7 @@ impl Endpoint {
     /// launcher through a symlink, searching PATH or pinning a copy in the update cache.
     pub fn bundled(exe: &Path, database: &Path) -> Option<Self> {
         if !exe.is_absolute() || !database.is_absolute() || !background::stays(exe) { return None; }
-        let path = exe.with_file_name(if cfg!(windows) { "sheet-mcp.exe" } else { "sheet-mcp" });
+        let path = appimage(exe).unwrap_or_else(|| exe.with_file_name(if cfg!(windows) { "sheet-mcp.exe" } else { "sheet-mcp" }));
         let meta = std::fs::metadata(&path).ok()?;
         if !meta.is_file() { return None; }
         #[cfg(unix)]
@@ -60,7 +69,9 @@ impl Endpoint {
 /// program or a wrapper configured under the same server name.
 fn sheet_command<'a>(agent: Agent, command: &str, mut args: impl Iterator<Item = Option<&'a str>>) -> bool {
     let name = Path::new(command).file_name().and_then(|n| n.to_str());
-    if !matches!(name, Some("sheet-mcp" | "sheet-mcp.exe")) || args.next() != Some(Some("--stdio")) {
+    let launcher = matches!(name, Some("sheet-mcp" | "sheet-mcp.exe" | "Sheet-linux-x64.AppImage"))
+        || std::env::current_exe().ok().and_then(|exe| appimage(&exe)).as_deref() == Some(Path::new(command));
+    if !launcher || args.next() != Some(Some("--stdio")) {
         return false;
     }
     let mut next = args.next();

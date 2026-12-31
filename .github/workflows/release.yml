@@ -321,7 +321,7 @@ jobs:
               ;;
             Linux)
               apps/native/scripts/package-linux.sh apps/native/target/release dist/Sheet
-              tar -C dist -cf - Sheet | pigz -3 > out/Sheet-linux-x64.tar.gz
+              apps/native/scripts/bundle-appimage.sh dist/Sheet dist/Sheet-linux-x64.AppImage
               ;;
           esac
 
@@ -330,6 +330,9 @@ jobs:
         run: |
           apps/native/target/release/examples/package-updates "$BUILD" dist
           mv "dist/Sheet-$BUILD.tar.zst" "dist/sheet-$BUILD.json" out/
+          if [[ "$BUILD" == linux-x64 ]]; then
+            mv dist/Sheet-linux-x64.AppImage out/
+          fi
 
       - *upload-assets
 
@@ -369,7 +372,7 @@ jobs:
             assets/Sheet_aarch64.app.tar.gz assets/sheet-macos.json assets/latest.json
             assets/Sheet-macos-x64.dmg assets/Sheet-macos-x64.tar.zst assets/sheet-macos-x64.json
             assets/Sheet-windows-x64.zip assets/Sheet-windows-x64.tar.zst assets/sheet-windows-x64.json
-            assets/Sheet-linux-x64.tar.gz assets/Sheet-linux-x64.tar.zst assets/sheet-linux-x64.json
+            assets/Sheet-linux-x64.AppImage assets/Sheet-linux-x64.tar.zst assets/sheet-linux-x64.json
           )
           for asset in "${assets[@]}"; do
             if [[ ! -f "$asset" || ! -s "$asset" ]]; then

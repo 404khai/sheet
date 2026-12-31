@@ -46,7 +46,7 @@ pub struct Build {
     pub manifest: &'static str,
     pub archive: &'static str,
     pub download: &'static str,
-    /// Whether Sheet installs as a plain folder. On macOS it is an app bundle.
+    /// Whether the update archive contains a plain folder. On macOS it is an app bundle.
     pub folder: bool,
 }
 
@@ -71,7 +71,7 @@ pub const LINUX_X64: Build = Build {
     key: "linux-x64-zst",
     manifest: "sheet-linux-x64.json",
     archive: "Sheet-linux-x64.tar.zst",
-    download: "Sheet-linux-x64.tar.gz",
+    download: "Sheet-linux-x64.AppImage",
     folder: true,
 };
 pub const WINDOWS_X64: Build = Build {
@@ -162,7 +162,7 @@ pub fn config(automatic: bool) -> Option<UpdaterConfig> {
 
 /// Where Sheet is installed and keeps its downloads.
 struct Place {
-    /// The folder an update replaces, unless Sheet is an app bundle.
+    /// Only folder installs need the files.txt ownership check.
     root: Option<PathBuf>,
     updates: PathBuf,
 }
