@@ -139,12 +139,15 @@ fn written_order<'a>(base: &Entries, main: &'a Entries, branch: &'a Entries, mer
     if !kept {
         return keys;
     }
-    // An order that both sides have, or that Main has among its own, goes before the branch's.
+    // An order that both sides have, or that Main has among its own, goes before the branch's. The
+    // branch's own is kept wherever it doesn't contradict them.
     let [on_main, on_branch] = [main, branch].map(|side| side.keys().enumerate().map(|(at, key)| (key, at)).collect::<HashMap<_, _>>());
     let first = |places: &HashMap<&String, usize>, a: &String, b: &String| matches!((places.get(a), places.get(b)), (Some(a), Some(b)) if a < b);
     let before = |a: &String, b: &String| first(&on_main, a, b) && (first(&on_branch, a, b) || (mains(a) && mains(b)));
+    let branchs = |a: &String, b: &String| !mains(a) && !mains(b) && first(&on_branch, a, b);
+    let free = |keys: &[&String], strict: bool| (0..keys.len()).find(|&at| !keys.iter().any(|other| before(other, keys[at]) || strict && branchs(other, keys[at])));
     let mut ordered = Vec::new();
-    while let Some(next) = (0..keys.len()).find(|&at| !keys.iter().any(|other| before(other, keys[at]))) {
+    while let Some(next) = free(&keys, true).or_else(|| free(&keys, false)) {
         ordered.push(keys.remove(next));
     }
     ordered
