@@ -146,6 +146,7 @@ impl Editor {
             play.key_focus = false;
             play.hovered = None;
             play.press(None);
+            play.camera = None;
             play.refresh(self, tx.clock());
             self.invalidate_play(&mut play);
             self.show_prototype(play);
