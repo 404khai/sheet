@@ -813,3 +813,55 @@ fn open_pages_keep_their_penpot_background() {
     let undone = doc.apply(&applied.inverse).expect("undo").document;
     assert_eq!(undone.metadata.stage_colors, original.metadata.stage_colors);
 }
+
+#[test]
+fn penpot_gradient_fills_become_css_gradients() {
+    let mut root = shape(ROOT_ID, "frame", "Root Frame", 0.0, 0.0, 0.01, 0.01);
+    root["shapes"] = json!(["linear", "radial"]);
+    let mut linear = shape("linear", "rect", "Fade", 0.0, 0.0, 100.0, 50.0);
+    linear["fills"] = json!([{
+        "fillColorGradient": {
+            "type": "linear",
+            "startX": 0.0, "startY": 0.0, "endX": 1.0, "endY": 0.0,
+            "stops": [
+                { "color": "#ff0000", "opacity": 1, "offset": 0 },
+                { "color": "#0000ff", "opacity": 1, "offset": 1 }
+            ]
+        }
+    }]);
+    let mut radial = shape("radial", "circle", "Glow", 0.0, 0.0, 100.0, 50.0);
+    radial["fills"] = json!([{
+        "fillColorGradient": {
+            "type": "radial",
+            "startX": 0.5, "startY": 0.5, "endX": 1.0, "endY": 1.0,
+            "stops": [
+                { "color": "#ffffff", "opacity": 1, "offset": 0 },
+                { "color": "#000000", "opacity": 0.5, "offset": 1 }
+            ]
+        }
+    }]);
+    let bytes = archive(
+        manifest(1),
+        &[
+            ("files/file.json", json!({ "id": "file", "name": "Gradients" })),
+            page_entry("page", "Page 1"),
+            ("files/file/pages/page/00000000-0000-0000-0000-000000000000.json", root),
+            ("files/file/pages/page/linear.json", linear),
+            ("files/file/pages/page/radial.json", radial),
+        ],
+    );
+    let import = from_bytes(&bytes).expect("gradient archive");
+    let (doc, warnings) = apply(&import);
+    assert!(
+        !warnings.iter().any(|warning| warning.contains("gradient")),
+        "gradients should import without warnings: {warnings:?}"
+    );
+    assert_eq!(
+        element(&doc, "Fade").styles.get("background-image").map(String::as_str),
+        Some("linear-gradient(90deg, #FF0000 0%, #0000FF 100%)")
+    );
+    assert_eq!(
+        element(&doc, "Glow").styles.get("background-image").map(String::as_str),
+        Some("radial-gradient(50px 25px at 50px 25px, #FFFFFF 0%, rgba(0, 0, 0, 0.5) 100%)")
+    );
+}

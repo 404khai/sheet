@@ -395,14 +395,19 @@ impl Mapper {
             }
         }
 
+        let (width, height) = shape.size();
         let mut background = None;
+        let mut images: Vec<String> = Vec::new();
         for fill in &shape.fills {
-            apply_fill(fill, &mut background, &mut |message| {
+            apply_fill(fill, width, height, &mut background, &mut images, &mut |message| {
                 self.warn(label, message)
             });
         }
         if let Some(color) = background {
             element.styles.insert("background".into(), color);
+        }
+        if !images.is_empty() {
+            element.styles.insert("background-image".into(), images.join(", "));
         }
         self.apply_stroke(shape, label, element);
     }
@@ -476,11 +481,20 @@ fn import_size(shape: &Shape) -> Result<(f64, f64), String> {
     Ok((width, height))
 }
 
-fn apply_fill(fill: &Fill, color: &mut Option<String>, warn: &mut impl FnMut(&str)) {
-    if fill.fill_color_gradient.is_some()
-        || fill.fill_image.is_some()
-        || fill.fill_opacity_gradient.is_some()
-    {
+fn apply_fill(
+    fill: &Fill,
+    width: f64,
+    height: f64,
+    color: &mut Option<String>,
+    images: &mut Vec<String>,
+    warn: &mut impl FnMut(&str),
+) {
+    if let Some(gradient) = &fill.fill_color_gradient {
+        match gradient_css(gradient, width, height) {
+            Some(css) => images.push(css),
+            None => warn("gradient and image fills are not imported yet."),
+        }
+    } else if fill.fill_image.is_some() || fill.fill_opacity_gradient.is_some() {
         warn("gradient and image fills are not imported yet.");
     } else if color.is_some() {
         warn("additional fills were dropped; the first solid fill was kept.");
@@ -493,6 +507,74 @@ fn apply_fill(fill: &Fill, color: &mut Option<String>, warn: &mut impl FnMut(&st
     } else {
         warn("a fill without a supported color was dropped.");
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ValueGradient {
+    #[serde(rename = "type")]
+    kind: String,
+    start_x: Option<f64>,
+    start_y: Option<f64>,
+    end_x: Option<f64>,
+    end_y: Option<f64>,
+    #[serde(default)]
+    stops: Vec<ValueGradientStop>,
+}
+
+#[derive(Deserialize)]
+struct ValueGradientStop {
+    color: Option<String>,
+    opacity: Option<f64>,
+    offset: f64,
+}
+
+fn gradient_css(value: &Value, width: f64, height: f64) -> Option<String> {
+    let gradient: ValueGradient = serde_json::from_value(value.clone()).ok()?;
+    if gradient.stops.is_empty() {
+        return None;
+    }
+    let mut stops: Vec<_> = gradient.stops.iter().collect();
+    stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    let mut parts = Vec::with_capacity(stops.len());
+    for stop in stops {
+        let color = css_color(stop.color.as_deref()?, stop.opacity)?;
+        let offset = if stop.offset.is_finite() { stop.offset.clamp(0.0, 1.0) } else { 0.0 };
+        parts.push(format!("{color} {}%", number(offset * 100.0)));
+    }
+    let stops = parts.join(", ");
+    let (from_x, from_y) = (gradient.start_x?, gradient.start_y?);
+    let (to_x, to_y) = (gradient.end_x?, gradient.end_y?);
+    let (w, h) = (finite_size(width), finite_size(height));
+    let (fx, fy) = (from_x * w, from_y * h);
+    let (tx, ty) = (to_x * w, to_y * h);
+    let (dx, dy) = (tx - fx, ty - fy);
+    match gradient.kind.as_str() {
+        "linear" => {
+            if dx.abs() < f64::EPSILON && dy.abs() < f64::EPSILON {
+                return None;
+            }
+            Some(format!("linear-gradient({}deg, {stops})", number(angle_degrees(dx, dy))))
+        }
+        "radial" => {
+            let (rx, ry) = (dx.abs(), dy.abs());
+            if rx <= 0.0 || ry <= 0.0 {
+                return None;
+            }
+            Some(format!("radial-gradient({} {} at {} {}, {stops})", px(rx), px(ry), px(fx), px(fy)))
+        }
+        _ => None,
+    }
+}
+
+fn finite_size(value: f64) -> f64 {
+    if value.is_finite() && value > 0.0 { value } else { 1.0 }
+}
+
+fn angle_degrees(dx: f64, dy: f64) -> f64 {
+    let degrees = dx.atan2(-dy).to_degrees();
+    let normalized = if degrees < 0.0 { degrees + 360.0 } else { degrees };
+    (normalized * 100.0).round() / 100.0
 }
 
 fn present(value: &Value) -> bool {
@@ -591,7 +673,10 @@ fn text_content(shape: &Shape, warn: &mut impl FnMut(&str)) -> TextContent {
         if let Some(fills) = run.get("fills").and_then(Value::as_array) {
             for fill in fills {
                 match Fill::deserialize(fill) {
-                    Ok(fill) => apply_fill(&fill, &mut color, warn),
+                    Ok(fill) => {
+                        let mut images = Vec::new();
+                        apply_fill(&fill, 1.0, 1.0, &mut color, &mut images, warn)
+                    }
                     Err(_) => warn("a malformed text fill was dropped."),
                 }
             }
