@@ -3453,8 +3453,10 @@ impl Editor {
         if count == 0 || count > self.undo.len() { return false; }
         let keep = self.undo.len() - count;
         let mut operations = Vec::new();
-        for step in self.undo[keep..].iter().rev() {
+        let Ok(Some(log)) = db.edits_between(&self.design.id, from, through) else { return false };
+        for (step, edit) in self.undo[keep..].iter().zip(log).rev() {
             let Step::Agent(tx) = step else { return false };
+            if tx.id != edit.transaction.id { return false; }
             operations.extend(tx.operations.iter().cloned());
         }
         let tx = Transaction::new("Undo canvas changes", operations);

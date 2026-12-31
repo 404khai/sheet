@@ -4599,6 +4599,7 @@ fn a_chat_write_carries_its_session_tag_without_changing_the_public_agent_label(
     ].iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
     let mut out = Vec::new();
     let tag = "chat_abcde12345abcde12345abcde1234567";
+    db.begin_chat(tag, &sheet_db::EditorFocus { design_id: id.clone(), ..Default::default() }).expect("turn");
     crate::serve_stdio_as(&shared, &db, input.as_bytes(), &mut out, Some(&format!("codex.{tag}")));
     let edits = db.edits_between(&id, 0, 1).expect("log").expect("revision");
     assert_eq!(edits[0].chat.as_deref(), Some(tag));

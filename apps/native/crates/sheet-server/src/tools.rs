@@ -523,6 +523,26 @@ impl crate::Shared {
 
     pub(super) fn call_tool(&self, ctx: &Ctx<'_>, name: &str, args: &Value) -> (Out, Option<Company>) {
         if let Err(error) = refuse_draft(args) { return (Err(error), None); }
+        if (name == "getSelection" || !is_read_only(name)) && name != "finishWork"
+            && let Some((_, tag)) = ctx.writer().split_once('#')
+        {
+            let focus = match ctx.db.chat_focus(tag) {
+                Ok(focus) => focus,
+                Err(error) => return (Err(error.into()), None),
+            };
+            if name == "getSelection" {
+                if let Some(result) = selection_guard(args, &focus) { return (result, None); }
+                return (ctx.selection_at(args, Some(&(focus, sheet_db::now_ms()))), None);
+            }
+            if args["designId"] != focus.design_id || matches!(name, "deleteDesign" | "renameDesign" | "createDesign") {
+                return (Err(ToolError("This chat can edit only its open design. Use the supplied designId.".into())), None);
+            }
+            if !focus.selection.is_empty() && !matches!(name, "writeHtml" | "setText" | "applyWebTransaction"
+                | "editLayer" | "styleTextRange" | "setInteractions" | "replaceIcon" | "insertIcon" | "insertUiKit"
+                | "insertThree" | "insertImage" | "uploadAsset" | "resetInstance" | "styleIcon") {
+                return (Err(ToolError("This tool is unavailable for layer-scoped edits. Use a local layer patch.".into())), None);
+            }
+        }
         self.with_presence(ctx, name, args, |call| call.execute(name, args))
     }
 

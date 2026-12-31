@@ -740,6 +740,8 @@ impl App {
         };
         let mut failures = Vec::new();
         if let Some(ed) = &mut closed && let Ok(db) = &self.db {
+            #[cfg(not(target_arch = "wasm32"))]
+            ed.chat.release(db);
             if let Some(error) = ed.finish_saves(db) {
                 failures.push(format!("{}: {error}", ed.design.name));
             }
@@ -1970,6 +1972,8 @@ fn save_on_quit(app: &mut App) {
     let Ok(db) = db else { return };
     let shown = match screen { Screen::Editor(ed) => Some(ed), Screen::Home(_) => None };
     for ed in shown.into_iter().chain(background.iter_mut()) {
+        #[cfg(not(target_arch = "wasm32"))]
+        ed.chat.release(db);
         // An input method may still be composing. Keep what it shows, as a field losing its window does.
         if let Some(ct) = &mut ed.canvas_text && ct.edit.finish_composition() { ct.update_runs(); }
         ed.commit_canvas_text(db);

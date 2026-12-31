@@ -9,6 +9,7 @@ pub mod b64;
 mod asset_files;
 mod drafts;
 mod snapshots;
+mod chat;
 #[cfg(target_os = "linux")]
 pub mod watch;
 #[cfg(target_os = "linux")]
@@ -373,6 +374,9 @@ CREATE TABLE IF NOT EXISTS guest_edit (
 -- Picture addresses and paths guests put in designs. They must not reach this computer's files or network.
 CREATE TABLE IF NOT EXISTS guest_source (src TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS `editor_focus` (`user_id` text PRIMARY KEY NOT NULL, `design_id` text NOT NULL, `draft_id` text, `page_id` text, `selection` text NOT NULL, `updated_at` integer NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_turn (
+    chat TEXT PRIMARY KEY, design_id TEXT NOT NULL, page TEXT, selection TEXT NOT NULL, started INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS editor_session (
     user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
     stamp INTEGER NOT NULL, pid INTEGER NOT NULL, started INTEGER NOT NULL
@@ -1254,9 +1258,19 @@ impl Db {
         if revision != expected {
             return Ok(Applied::Stale { revision });
         }
-        let working = Arc::unwrap_or_clone(self.design_for_transaction(design, tx)?.1);
+        // The check runs inside the same immediate transaction as the save.
+        let current = self.design_for_transaction(design, tx)?.1;
+        let scope = if let Some((_, tag)) = author.split_once('#').filter(|(_,tag)| tag.starts_with("chat_")) {
+            let focus = self.chat_focus(tag)?;
+            if focus.design_id != design {
+                return Err(DbError::Invalid("This chat is open on a different design. Use the supplied designId.".into()));
+            }
+            (!focus.selection.is_empty()).then(|| (current.clone(), focus.selection))
+        } else { None };
+        let working = Arc::unwrap_or_clone(current);
         let result = working.apply_indexed_with_progress(tx, progress).map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?;
         let mut doc = result.document;
+        if let Some((before, ids)) = scope { chat::check(&before, &doc, &ids)?; }
         doc.metadata.updated_at = now_ms() as f64;
         let revision = self.save(design, &doc, expected)?;
         let tx_json = serde_json::to_string(tx).map_err(|e| DbError::Invalid(e.to_string()))?;

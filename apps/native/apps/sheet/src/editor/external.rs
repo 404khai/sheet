@@ -58,7 +58,10 @@ fn replayed(db: &Db, design: &str, before: (i64, &Arc<Document>), after: (i64, &
     let mut arrivals = Vec::with_capacity(edits.len());
     for edit in edits {
         let shown = (!edit.agent).then(|| Arc::new(doc.clone()));
-        let result = doc.apply_owned(&edit.transaction).ok()?;
+        let mut result = doc.apply_owned(&edit.transaction).ok()?;
+        // Record the source for exact chat undo matching. Replay always
+        // allocates a fresh transaction ID before writing.
+        result.inverse.id = edit.transaction.id;
         changed.extend(result.changed);
         doc = result.document;
         match (shown, arrivals.last_mut()) {

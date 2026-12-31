@@ -420,6 +420,9 @@ mod tests {
             );
             db.apply(&ed.design.id, rev, &tx, author).expect("write");
         };
+        for tag in ["chat_one","chat_two"] {
+            db.begin_chat(tag,&sheet_db::EditorFocus {design_id:ed.design.id.clone(),..Default::default()}).expect("turn");
+        }
         edit("Claude#chat_one", 0);
         assert_eq!(range(db, &start, 1), Some((0, 1)));
         edit("Claude#chat_two", 1);

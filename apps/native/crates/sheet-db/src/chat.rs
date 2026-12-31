@@ -1,0 +1,150 @@
+//! A prompt owns a frozen selection, independent of live editor focus. SQLite
+//! lets the desktop and a separate stdio or background server see the same scope.
+use crate::{Db, DbError, EditorFocus, now_ms, sql};
+use rusqlite::{OptionalExtension, params};
+use sheet_model::Document;
+use std::collections::HashSet;
+
+impl Db {
+    pub fn begin_chat(&self, chat: &str, focus: &EditorFocus) -> Result<(), DbError> {
+        let ids = serde_json::to_string(&focus.selection).map_err(|e| DbError::Invalid(e.to_string()))?;
+        self.conn
+            .execute("DELETE FROM chat_turn WHERE started < ?1", [now_ms() - 86_400_000])
+            .map_err(sql("expire old chat requests"))?;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO chat_turn(chat,design_id,page,selection,started) VALUES(?,?,?,?,?)",
+                params![chat, focus.design_id, focus.page_id, ids, now_ms()],
+            )
+            .map_err(sql("set the chat selection"))?;
+        Ok(())
+    }
+
+    pub fn finish_chat(&self, chat: &str) -> Result<(), DbError> {
+        self.conn.execute("DELETE FROM chat_turn WHERE chat = ?", [chat]).map_err(sql("release the chat selection"))?;
+        Ok(())
+    }
+
+    pub fn chat_focus(&self, chat: &str) -> Result<EditorFocus, DbError> {
+        let (design_id, page_id, ids): (String, Option<String>, String) = self
+            .conn
+            .query_row(
+                "SELECT design_id,page,selection FROM chat_turn WHERE chat=? AND started>=?",
+                params![chat, now_ms() - 86_400_000],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(sql("read the chat selection"))?
+            .ok_or_else(|| {
+                DbError::Invalid("This chat request is no longer active. Send a new message in Sheet.".into())
+            })?;
+        let selection = serde_json::from_str(&ids).map_err(|e| DbError::Invalid(e.to_string()))?;
+        Ok(EditorFocus { design_id, page_id, selection })
+    }
+}
+
+fn inside(doc: &Document, id: &str, roots: &HashSet<&str>) -> bool {
+    let mut at = Some(id);
+    while let Some(node) = at.and_then(|id| doc.nodes.get(id)) {
+        if roots.contains(node.id()) {
+            return true;
+        }
+        at = node.parent_id();
+    }
+    false
+}
+
+pub(super) fn check(before: &Document, after: &Document, selection: &[String]) -> Result<(), DbError> {
+    let roots: HashSet<_> = selection.iter().map(String::as_str).collect();
+    let outside = || {
+        DbError::Invalid("Outside the selected layers. Nothing was saved. Edit only the supplied IDs or their descendants. Use local styles instead of shared rules or component definitions.".into())
+    };
+    if roots.iter().any(|id| !before.nodes.contains_key(*id)) {
+        return Err(DbError::Invalid("A selected layer no longer exists. Ask the user to select it again.".into()));
+    }
+    if before.stylesheets != after.stylesheets
+        || before.stylesheet_order != after.stylesheet_order
+        || before.components != after.components
+        || before.metadata.page != after.metadata.page
+        || before.metadata.stage_colors != after.metadata.stage_colors
+        || before.metadata.page_one_name != after.metadata.page_one_name
+    {
+        return Err(outside());
+    }
+    // Check both sides. A move cannot import an unrelated subtree, export
+    // a child, or move a selected root into an unselected container.
+    for (old, new) in [(before, after), (after, before)] {
+        for (id, node) in old.nodes.iter() {
+            let other = new.nodes.get(id);
+            if other == Some(node) && old.layer_state(id) == new.layer_state(id) {
+                continue;
+            }
+            if !inside(old, id, &roots)
+                || (roots.contains(id.as_str()) && other.is_some_and(|n| n.parent_id() != node.parent_id()))
+            {
+                return Err(outside());
+            }
+        }
+        for (id, instance) in old.instances.iter() {
+            if new.instances.get(id) != Some(instance) && !inside(old, &instance.root_id, &roots) {
+                return Err(outside());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sheet_model::{Node, Operation, Transaction, ops::NodePatch};
+
+    #[test]
+    fn one_selected_frame_never_changes_a_namesake_in_another_frame() {
+        let db = Db::in_memory().expect("db");
+        let id = db.create("Two frames").expect("design").id;
+        let html = "<div><span>Jenny</span></div><div><span>Jenny</span></div>";
+        let plan = db
+            .get(&id)
+            .expect("design")
+            .document
+            .import_html(html, sheet_model::html::Target::Append { parent: None })
+            .expect("html");
+        let roots = plan.roots.clone();
+        let db_doc = |rev| {
+            let (n, d) = db.live_document(&id).expect("saved");
+            assert_eq!(n, rev);
+            d
+        };
+        db.apply(&id, 0, &Transaction::new("Seed", plan.operations), "editor").expect("seed");
+        let doc = db_doc(1);
+        let text = |root: &str| {
+            doc.nodes
+                .iter()
+                .find(|(key, n)| matches!(n, Node::Text(_)) && inside(&doc, key, &HashSet::from([root])))
+                .expect("child")
+                .0
+                .clone()
+        };
+        let (a, b) = (text(&roots[0]), text(&roots[1]));
+        let patch = |id: String| Operation::NodePatch { id, patch: NodePatch::Text { text: "Jane".into() } };
+        let author = "Claude#chat_one";
+        let write = |ops| db.apply(&id, 1, &Transaction::new("rename", ops), author);
+        let focus = EditorFocus { design_id: id.clone(), selection: vec![roots[0].clone()], page_id: None };
+        db.begin_chat("chat_one", &focus).expect("freeze");
+        db.set_editor_focus(&EditorFocus { selection: vec![roots[1].clone()], ..focus.clone() })
+            .expect("move live selection");
+        assert!(write(vec![patch(a.clone()), patch(b.clone())]).is_err());
+        assert!(write(vec![Operation::PageSetName { name: Some("other".into()) }]).is_err());
+        assert!(
+            write(vec![Operation::NodeMove { id: a.clone(), parent_id: Some(roots[1].clone()), order: 3. }]).is_err()
+        );
+        assert_eq!(db_doc(1), doc);
+        write(vec![patch(a.clone())]).expect("scoped edit");
+        let after = db_doc(2);
+        assert_ne!(after.nodes.get(&a), doc.nodes.get(&a));
+        assert_eq!(after.nodes.get(&b), doc.nodes.get(&b));
+        db.finish_chat("chat_one").expect("finish");
+        assert!(db.apply(&id, 2, &Transaction::new("late", vec![patch(a)]), author).is_err());
+    }
+}
