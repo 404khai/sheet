@@ -405,6 +405,30 @@ fn a_frame_with_layers_of_both_versions_is_merged_by_layer() {
     repo.resolve(0);
 }
 
+/// Git merges the two bases first, and gives the driver what comes of that, conflict markers included.
+#[test]
+fn a_base_with_a_conflict_of_its_own_never_makes_an_invalid_file() {
+    let repo = Repo::new();
+    repo.diverge(|| repo.edit(json!([style("c", "color", "blue")])), || repo.edit(json!([style("c", "color", "green")])));
+    done(&git(&repo.root, &["tag", "ours"]));
+    done(&git(&repo.root, &["tag", "theirs", "try"]));
+    for (branch, other) in [("try", "ours"), ("main", "theirs")] {
+        repo.switch(&[branch]);
+        assert_eq!(git(&repo.root, &["merge", "-q", "--no-edit", other]).status.code(), Some(1));
+        done(&git(&repo.root, &["checkout", "-q", "ours", "--", "designs"]));
+        repo.commit("Both take the same");
+        repo.sync();
+    }
+    repo.edit(json!([delete("b")]));
+    repo.commit("Delete");
+    repo.switch(&["try"]);
+    repo.edit(json!([layer("0new", Some("b"), 1.)]));
+    repo.commit("Add inside");
+    repo.switch(&["main"]);
+    assert_eq!(git(&repo.root, &["merge", "-q", "--no-edit", "try"]).status.code(), Some(1));
+    repo.resolve(0);
+}
+
 #[test]
 fn frames_on_an_added_page_merge_beside_the_page() {
     let repo = Repo::new();

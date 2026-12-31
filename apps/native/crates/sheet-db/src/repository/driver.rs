@@ -20,13 +20,15 @@ use super::{Result, command, error};
 /// the repository. Returns whether that settled it; if not, `ours` has conflict markers.
 pub fn merge_driver(base: &Path, ours: &Path, theirs: &Path, path: &str) -> Result<bool> {
     let [was, main, branch] = [base, ours, theirs].map(|file| fs::read(file).map_err(error));
-    let main = main?;
-    let choice = match merge_file(path, [&was?, &main, &branch?]) {
+    let (was, main) = (was?, main?);
+    let choice = match merge_file(path, [&was, &main, &branch?]) {
         Ok(Some(merged)) => return fs::write(ours, merged).map(|()| true).map_err(error),
         Ok(None) => true,
         Err(e) => {
             eprintln!("Sheet: merging {path} as text. {e}");
-            false
+            // Branches that merged each other before can have a base with a conflict of its own,
+            // and then nothing tells whether the layers fit together.
+            snapshot::conflicted(&was)
         }
     };
     if !merge_text(base, ours, theirs)? {

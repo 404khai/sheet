@@ -112,9 +112,8 @@ pub(super) fn lost_image(root: &Path, rev: &str, digest: &str) -> Result<Option<
                 continue;
             }
             // A merge can have put other bytes there.
-            let is = |bytes: &[u8]| snapshot::digest(bytes) == digest;
             if let Some(bytes) = blobs.read(&format!("{commit}:{part}"))?
-                && (is(&bytes) || is(&snapshot::file_bytes(snapshot::FORMAT, "image/svg+xml", bytes.clone())))
+                && snapshot::is_named(&bytes, digest)
             {
                 return Ok(Some(bytes));
             }

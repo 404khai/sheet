@@ -2683,9 +2683,10 @@ mod merges {
             ("both take one out", &[base[1], base[2]], &[base[0], base[1]], "margin:0"),
             // As an edit in Sheet leaves them: what was set is at the end, where it wins.
             ("each sets another one", &[base[1], base[2], ("margin-left", "8px")], &[base[0], base[2], ("margin", "1px")], "color:red margin-left:8px margin:1px"),
-            ("the branch adds before one that main sets", &[base[1], base[2], ("margin-left", "8px")], &[base[0], ("top", "1px"), base[1], base[2]], "top:1px margin:0 color:red margin-left:8px"),
+            ("the branch adds before one that main sets", &[base[1], base[2], ("margin-left", "8px")], &[base[0], ("top", "1px"), base[1], base[2]], "margin:0 color:red margin-left:8px top:1px"),
             ("the branch sets the one that already is last", &[base[1], ("color", "red"), ("margin-left", "8px")], &[base[0], base[1], ("color", "blue")], "margin:0 margin-left:8px color:blue"),
             ("the branch also takes one out", &[base[1], base[2], ("margin-left", "8px")], &[base[0], ("margin", "1px")], "margin-left:8px margin:1px"),
+            ("the branch sets one and then another to what it was", &[base[1], base[2], ("margin-left", "8px")], &[base[0], ("margin", "1px"), base[2]], "color:red margin-left:8px margin:1px"),
             ("both set the same two in another order", &[base[2], ("margin", "1px"), ("margin-left", "8px")], &[base[2], ("margin-left", "8px"), ("margin", "1px")], "color:red margin-left:8px margin:1px"),
         ] {
             let result = merge(&declared(&base), &declared(main), &declared(branch), &BTreeMap::new()).expect("merge");

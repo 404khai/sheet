@@ -55,8 +55,12 @@ pub(super) fn json(value: &impl Serialize) -> Result<Vec<u8>> {
 
 pub(super) const CONFLICT: &str = "A merge left conflicts in this design’s files.";
 
+pub(super) fn conflicted(bytes: &[u8]) -> bool {
+    bytes.split(|&b| b == b'\n').any(|line| line.starts_with(b"<<<<<<<"))
+}
+
 pub(super) fn parse<T: serde::de::DeserializeOwned>(path: &str, bytes: &[u8]) -> Result<T> {
-    serde_json::from_slice(bytes).map_err(|e| if bytes.split(|&b| b == b'\n').any(|line| line.starts_with(b"<<<<<<<")) { error(CONFLICT) } else { error(format!("Invalid {path} ({e}). Resolve the file in Git and retry.")) })
+    serde_json::from_slice(bytes).map_err(|e| if conflicted(bytes) { error(CONFLICT) } else { error(format!("Invalid {path} ({e}). Resolve the file in Git and retry.")) })
 }
 
 /// The layers of a frame's file, and those that say their ID, as all do in version 1. Layers of
@@ -295,10 +299,19 @@ pub(super) fn same_image((media, bytes): (&str, &[u8]), (other, others): (&str, 
     media == other && (bytes == others || file_bytes(FORMAT, media, bytes.to_vec()) == file_bytes(FORMAT, other, others.to_vec()))
 }
 
+/// Whether `digest` names a file with these contents, which can be an SVG that Git changed.
+pub(super) fn is_named(bytes: &[u8], name: &str) -> bool {
+    digest(bytes) == name || digest(&file_bytes(FORMAT, "image/svg+xml", bytes.to_vec())) == name
+}
+
+pub(super) fn is_lfs_pointer(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"version https://git-lfs")
+}
+
 /// The image that `entry` lists, from the bytes of its file.
 pub(super) fn image_bytes(path: &str, entry: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
     let Some(name) = image_digest(entry) else { return Ok(bytes) };
-    let lfs = bytes.starts_with(b"version https://git-lfs");
+    let lfs = is_lfs_pointer(&bytes);
     let bytes = file_bytes(FORMAT, media_type(entry), bytes);
     if digest(&bytes) == name {
         Ok(bytes)

@@ -128,16 +128,16 @@ fn written_order<'a>(base: &Entries, main: &'a Entries, branch: &'a Entries) -> 
     // What the branch took out has no place to keep.
     let stays = |key: &String| on_main.contains(key) || branch.contains_key(key) || !base.contains_key(key);
     let mut keys: Vec<&String> = main.keys().filter(|key| !on_branch.contains(*key) && stays(key)).collect();
-    let mut at = 0;
-    // Where Main put a declaration says nothing about the branch's.
-    for key in branch.keys().filter(|key| !on_main.contains(*key) || on_branch.contains(*key)) {
-        if let Some(there) = keys.iter().position(|other| *other == key) {
-            at = there + 1;
-            continue;
+    let mut before = HashSet::new();
+    for key in branch.keys() {
+        let set = on_branch.contains(key);
+        if set || !keys.contains(&key) {
+            // After what comes first on the branch, and after what only Main has.
+            let first = |other: &&String| before.contains(*other) || (set && on_main.contains(*other) && !branch.contains_key(*other));
+            let at = keys.iter().rposition(first).map_or(0, |at| at + 1);
+            keys.insert(at, key);
         }
-        at += keys[at..].iter().take_while(|other| on_main.contains(**other)).count();
-        keys.insert(at, key);
-        at += 1;
+        before.insert(key);
     }
     keys
 }

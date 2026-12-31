@@ -330,3 +330,14 @@ fn resolving_after_one_rename_leaves_no_image_of_the_other_side() {
         assert_eq!((error_of(&db, &id), left), (None, vec![bytes.to_vec()]));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn resolving_touches_nothing_behind_a_linked_folder() {
+    let (_tmp, root, db, id, _) = merged(false, |_, _, asset, dir| replace_image(dir, asset, b"theirs"), |_, _, asset, dir| replace_image(dir, asset, b"ours"));
+    let (assets, shared) = (root.join("designs/checkout/assets"), root.join("shared"));
+    fs::rename(&assets, &shared).expect("move");
+    std::os::unix::fs::symlink(&shared, &assets).expect("link");
+    db.resolve_conflict(&id, &db.conflict(&id).expect("conflict"), 0).expect_err("a linked folder");
+    assert_eq!(fs::read_dir(&shared).expect("shared").count(), 2);
+}

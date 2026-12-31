@@ -967,3 +967,17 @@ fn an_order_with_every_digit_comes_back_as_it_was() {
     let orders = |db: &Db| db.get(&id).expect("design").document.nodes.values().map(Node::order).collect::<Vec<_>>();
     assert_eq!(orders(&fresh(&root)), [1.5999999999999999]);
 }
+
+#[test]
+fn an_upgrade_waits_for_images_that_git_lfs_has_not_fetched() {
+    let (_tmp, root, db) = setup();
+    let (_, assets, dir) = pictures(&db, &root, &[b"icon"]);
+    as_version_1(&dir);
+    let file = dir.join(format!("assets/root-{}", assets[0]));
+    fs::write(&file, "version https://git-lfs.github.com/spec/v1\n").expect("pointer");
+    let clone = fresh(&root);
+    assert!(clone.upgrade_project(&root).expect_err("not fetched").to_string().contains("git lfs pull"));
+    assert_eq!(header(&dir)["format"], 1);
+    fs::write(&file, "icon").expect("fetch");
+    assert_eq!(clone.upgrade_project(&root).expect("upgrade"), ["home"]);
+}

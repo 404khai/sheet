@@ -114,6 +114,12 @@ fn is_file(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_file())
 }
 
+/// Whether `dir` has a file at `path`, and not through a linked folder.
+fn has_file(dir: &Path, path: &str) -> bool {
+    let file = dir.join(path);
+    file.parent().is_some_and(is_dir) && is_file(&file)
+}
+
 fn slug(name: &str) -> String {
     let mut out = String::new();
     for c in name.chars().flat_map(char::to_lowercase) {
@@ -772,8 +778,7 @@ impl Db {
 
         // An image the header no longer lists is still there when a write was cut short.
         for (path, hash) in link.files.iter().chain(link.pending.iter().flatten()) {
-            let file = dir.join(path);
-            if !next.contains_key(path) && !disk.contains_key(path) && is_file(&file) && hash_file(&file)? == *hash {
+            if !next.contains_key(path) && !disk.contains_key(path) && has_file(&dir, path) && hash_file(&dir.join(path))? == *hash {
                 disk.insert(path.clone(), hash.clone());
             }
         }
@@ -1033,10 +1038,11 @@ impl Db {
         let mut disk = scan(&dir)?.unwrap_or_default();
         // A conflicted header lists no images, but both sides' are here.
         for (folder, images) in folders {
-            for path in images.iter().filter(|path| is_file(&dir.join(path))) {
+            for path in images.iter().filter(|path| has_file(&dir, path)) {
                 let hash = hash_file(&dir.join(path))?;
                 // Git moves the other side's images here when only one side renamed the folder.
-                if Some(folder) == link.folder.as_ref() || path.ends_with(&hash) {
+                let moved = || path.strip_prefix("assets/sha256-").is_some_and(|name| fs::read(dir.join(path)).is_ok_and(|bytes| snapshot::is_named(&bytes, name)));
+                if Some(folder) == link.folder.as_ref() || moved() {
                     disk.insert(path.clone(), hash);
                 }
             }
@@ -1053,7 +1059,7 @@ impl Db {
             }
             let mut files: BTreeSet<_> = scan(&dir)?.unwrap_or_default().into_keys().collect();
             files.extend(images.iter().cloned());
-            remove_files(&dir, files.iter().filter(|f| is_file(&dir.join(f))))?;
+            remove_files(&dir, files.iter().filter(|f| has_file(&dir, f)))?;
         }
         Ok(())
     }
@@ -1110,8 +1116,11 @@ impl Db {
             if written_format(&dir)? != FORMAT {
                 for id in assets::references(&self.current_design(&link.id)?.1) {
                     let missing = || error(format!("Image {id} of {FOLDER}/{folder} is missing from the library, so nothing was upgraded. Replace it, then try again."));
-                    let media = self.asset_type(&id)?.ok_or_else(missing)?;
-                    let hash = self.file_digest(FORMAT, &id, &media)?.ok_or_else(missing)?;
+                    let (media, bytes) = self.asset_bytes(&id)?.ok_or_else(missing)?;
+                    if snapshot::is_lfs_pointer(&bytes) {
+                        return Err(error(format!("{FOLDER}/{folder} has images that Git LFS has not fetched, so nothing was upgraded. Run git lfs pull, then try again.")));
+                    }
+                    let hash = digest(&file_bytes(FORMAT, &media, bytes));
                     let path = asset_path(&id, &image_entry(FORMAT, &media, &hash))?;
                     let file = dir.join(&path);
                     if file.symlink_metadata().is_ok() && !(is_file(&file) && hash_file(&file)? == hash) {
