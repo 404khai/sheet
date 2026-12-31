@@ -115,6 +115,30 @@ pub(crate) struct RawFill {
     pub fill_type: i32,
     #[serde(default)]
     pub color: Option<RawColor>,
+    #[serde(default)]
+    pub gradient: Option<RawGradient>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawGradient {
+    #[serde(default)]
+    pub gradient_type: i32,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+    #[serde(default)]
+    pub stops: Vec<RawGradientStop>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawGradientStop {
+    #[serde(default)]
+    pub position: f64,
+    #[serde(default)]
+    pub color: Option<RawColor>,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -126,6 +150,8 @@ pub(crate) struct RawBorder {
     pub fill_type: i32,
     #[serde(default)]
     pub color: Option<RawColor>,
+    #[serde(default)]
+    pub gradient: Option<RawGradient>,
     #[serde(default)]
     pub thickness: f64,
     #[serde(default)]

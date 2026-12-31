@@ -2,7 +2,7 @@ use sheet_model::frames::{PageSpec, page_node, px};
 use sheet_model::{Document, ElementNode, MAX_NODES, NAME_ATTRIBUTE, Namespace, Node, NodeId, Operation, Props, TextNode, new_id};
 
 use crate::model::{
-    RawColor, RawFill, RawLayer, RawParagraphStyle, RawStyle, RawTextAttributes,
+    RawColor, RawFill, RawGradient, RawLayer, RawParagraphStyle, RawStyle, RawTextAttributes,
 };
 use crate::{ImportPlan, SketchImport};
 
@@ -425,7 +425,10 @@ impl Mapper {
                         layers.push(format!("linear-gradient({color}, {color})"));
                     }
                 }
-                1 => self.warn(layer, "gradient fill omitted: gradients are not imported yet."),
+                1 => match fill.gradient.as_ref().and_then(|gradient| gradient_css(gradient, layer)) {
+                    Some(image) => layers.push(image),
+                    None => self.warn(layer, "gradient fill omitted: it has no usable color stops or direction."),
+                },
                 4 => self.warn(layer, "image fill omitted: Sketch images are not imported yet."),
                 other => self.warn(layer, &format!("fill type {other} omitted.")),
             }
@@ -455,7 +458,10 @@ impl Mapper {
                         _ => shadows.push(format!("0 0 0 {width} {color}")),
                     }
                 }
-                1 => self.warn(layer, "gradient border omitted: gradients are not imported yet."),
+                1 => match border.gradient.as_ref() {
+                    Some(_) => self.warn(layer, "gradient border omitted: only solid borders are imported."),
+                    None => self.warn(layer, "gradient border omitted: it has no usable color stops."),
+                },
                 4 => self.warn(layer, "image border omitted: Sketch images are not imported yet."),
                 other => self.warn(layer, &format!("border type {other} omitted.")),
             }
@@ -575,6 +581,61 @@ fn corner_index(point: &str) -> Option<usize> {
         (false, false) => 2,
         (true, false) => 3,
     })
+}
+
+fn gradient_point(point: &str) -> Option<(f64, f64)> {
+    let inner = point.trim().strip_prefix('{')?.strip_suffix('}')?;
+    let (x, y) = inner.split_once(',')?;
+    let (x, y) = (x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?);
+    (x.is_finite() && y.is_finite()).then_some((x, y))
+}
+
+fn gradient_angle(dx: f64, dy: f64) -> f64 {
+    let degrees = dx.atan2(-dy).to_degrees();
+    if degrees < 0.0 { degrees + 360.0 } else { degrees }
+}
+
+fn gradient_stops(gradient: &RawGradient) -> Option<String> {
+    if gradient.stops.is_empty() {
+        return None;
+    }
+    let mut stops: Vec<_> = gradient.stops.iter().collect();
+    stops.sort_by(|a, b| a.position.total_cmp(&b.position));
+    let mut parts = Vec::with_capacity(stops.len());
+    for stop in stops {
+        let color = css_color(stop.color.as_ref()?)?;
+        let position = if stop.position.is_finite() { stop.position.clamp(0.0, 1.0) } else { 0.0 };
+        parts.push(format!("{color} {}%", trim(position * 100.0)));
+    }
+    Some(parts.join(", "))
+}
+
+fn gradient_css(gradient: &RawGradient, layer: &RawLayer) -> Option<String> {
+    let stops = gradient_stops(gradient)?;
+    let width = if layer.frame.width.is_finite() && layer.frame.width > 0.0 { layer.frame.width } else { 1.0 };
+    let height = if layer.frame.height.is_finite() && layer.frame.height > 0.0 { layer.frame.height } else { 1.0 };
+    let (from_x, from_y) = gradient_point(&gradient.from)?;
+    let (to_x, to_y) = gradient_point(&gradient.to)?;
+    let (fx, fy) = (from_x * width, from_y * height);
+    let (tx, ty) = (to_x * width, to_y * height);
+    let (dx, dy) = (tx - fx, ty - fy);
+    match gradient.gradient_type {
+        0 => {
+            if dx.abs() < f64::EPSILON && dy.abs() < f64::EPSILON {
+                return None;
+            }
+            Some(format!("linear-gradient({}deg, {stops})", trim(gradient_angle(dx, dy))))
+        }
+        1 => {
+            let (rx, ry) = (dx.abs(), dy.abs());
+            if rx <= 0.0 || ry <= 0.0 {
+                return None;
+            }
+            Some(format!("radial-gradient({} {} at {} {}, {stops})", px(rx), px(ry), px(fx), px(fy)))
+        }
+        2 => Some(format!("conic-gradient(from {}deg at {} {}, {stops})", trim(gradient_angle(dx, dy)), px(fx), px(fy))),
+        _ => None,
+    }
 }
 
 fn css_color(color: &RawColor) -> Option<String> {

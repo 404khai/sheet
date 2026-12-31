@@ -3,5 +3,10 @@
     "icon": "viewfinder",
     "title": "Get around big pages",
     "detail": "Preview and jump to frames from the corner of the canvas, search them all in a grid and switch pages from the title bar."
+  },
+  {
+    "icon": "sparkles",
+    "title": "Bring Sketch gradients into Sheet",
+    "detail": "Importing a Sketch file now keeps linear, radial and angular gradient fills as CSS gradients."
   }
 ]
