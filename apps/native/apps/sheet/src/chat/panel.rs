@@ -15,7 +15,10 @@ pub(crate) fn preference(t: &Theme, app: &App) -> El {
     let switch = segmented_commit(t, "settings/agents/workspace", choices,
         if app.prefs.agent_chat { "chat" } else { "canvas" },
         |s, id, _| choose_mode(s, id == "chat")).w(238.).role("group").label(workspace);
-    settings::setting(t, workspace, tr!("Chat with a local agent in the left sidebar. External agents work in both layouts."), switch)
+    let busy = super::in_progress(app);
+    let hint = if busy { tr!("Finish or stop the active chat before switching layouts.") }
+        else { tr!("Chat with a local agent in the left sidebar. External agents work in both layouts.") };
+    settings::setting(t, workspace, hint, switch.disabled(busy))
 }
 
 fn settings(s: &mut App) {
@@ -38,10 +41,34 @@ pub(super) fn action(t: &Theme, key: &str, glyph: &'static str, text: &'static s
         .child(icon(glyph, 14., t.muted_fg)).child(label(text, ty::SM, t.muted_fg))
 }
 
+// The same selection handles and pointer as the canvas, framing a speech bubble.
+fn mark(t: &Theme) -> El {
+    let ink = t.selection;
+    let mut art = crate::widgets::blank_canvas(t).size(174., 82.).fill(rune::Color::TRANSPARENT)
+        .mask_fade_x(0.27,0.27).a11y_hidden().inert().animated_changes();
+    let mut frame = el().size(64.,48.).absolute(55.,13.).border(1.,ink.alpha(0.7)).center()
+        .child(icon("message-square",40.,ink))
+        .child(row().absolute(23.,21.).gap(3.).children((0..3).map(|_| el().size(4.,4.).radius(2.).fill(rune::Color::WHITE))));
+    for (x,y) in [(0.,0.),(64.,0.),(0.,48.),(64.,48.)] {
+        frame = frame.child(el().absolute(x-3.,y-3.).size(6.,6.).radius(1.).fill(t.float).border(1.,ink));
+    }
+    art = art.child(frame.key("chat/selection").transition(rune::Transition::scale(0.9).combined(rune::Transition::opacity()))
+        .transition_motion(mo::ENTER,mo::EXIT).enter_in_instant());
+    art.child(crate::icons::cursor_mark(26.,rune::Color::srgb(0xff754b)).absolute(109.,49.).key("chat/cursor")
+        .transition(rune::Transition::offset(8.,6.).combined(rune::Transition::opacity())).enter_delay(0.07)
+        .transition_motion(mo::ENTER,mo::EXIT).enter_in_instant())
+}
+
+fn arrive(e: El) -> El {
+    e.transition(rune::Transition::offset(0.,5.).combined(rune::Transition::opacity()))
+        .transition_motion(mo::ENTER,rune::Anim::INSTANT).enter_in_instant()
+}
+
 fn chooser(t: &Theme, app: &App, width: f32) -> El {
     let providers = app.providers.ready.as_deref().unwrap_or_default();
-    let mut list = col().w((width - 40.).min(288.)).gap(7.).items_center()
-        .child(label(tr!("Choose an agent"), ty::TITLE, t.ink).mb(8.));
+    let mut list = col().w((width - 40.).min(280.)).gap(7.).items_center().animated_changes()
+        .child(mark(t))
+        .child(label(tr!("Choose an agent"), ty::TITLE, t.ink).mb(11.));
     if app.providers.scanning.is_some() || app.providers.ready.is_none() {
         list = list.child(loading(t, tr!("Looking for local agents…")));
     } else if providers.is_empty() {
@@ -53,21 +80,27 @@ fn chooser(t: &Theme, app: &App, width: f32) -> El {
         list = list.child(label(message, BODY, t.muted_fg).wrap().w_full().mb(6.))
             .child(secondary(t, "chat/rescan", tr!("Check again")).on_press(|s: &mut App| s.providers.scan(s.agent_endpoint())));
     } else {
-        for p in providers {
+        for (index, p) in providers.iter().enumerate() {
             let provider = p.clone();
             let agent = p.agent;
-            list = list.child(row().key(format!("chat/start/{}", agent.id())).label(agent.label())
+            list = list.child(arrive(row().key(format!("chat/start/{}", agent.id())).label(agent.label())
                 .help(p.executable.display().to_string()).h(49.).w_full().px(14.).gap(12.).items_center()
                 .focusable(true).radius(13.).continuous_corners().fill(t.field).hover(t.secondary)
-                .felt().press_scale(mo::PRESS).motion(mo::HOVER)
-                .child(el().size(24.,24.).center().child(agent_logo_color(agent, 21., t.ink)))
+                .felt().press_scale(mo::PRESS).motion(mo::HOVER).hover_group_pointer()
+                .child(el().size(24.,24.).center().group_scale(1.1).group_motion(mo::LIFT,mo::HOVER)
+                    .child(agent_logo_color(agent, 21., t.ink)))
                 .child(label(agent.label(), ty::MEDIUM, t.ink).grow(1.))
-                .child(icon("chevron-right", 14., t.muted_fg))
+                .child(icon("arrow-right", 14., t.muted_fg).group_color(t.ink)))
+                .enter_delay(0.035 * index as f32)
                 .on_press(move |s: &mut App, tx: &mut Tx| connect(s, provider.clone(), tx)));
         }
     }
     let footer = row().w_full().justify_center().child(action(t,"chat/settings","settings",tr!("Manage agents")).on_press(settings));
-    col().w_full().min_h(0.).grow(1.).pb(14.)
+    col().key("chat/picker").w_full().min_h(0.).grow(1.).pb(14.)
+        .children(app.editor().is_some_and(|e| e.chat.choosing).then(|| row().w_full().px(10.)
+            .child(action(t,"chat/back","chevron-left",tr!("Back to chat")).on_press(|s: &mut App| {
+                if let Some(ed) = s.editor_mut() { ed.chat.choosing = false; }
+            }))))
         .child(col().key("chat/chooser").w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default())
             .items_center().child(el().grow(1.)).child(list.py(16.)).child(el().grow(1.)))
         .child(footer)
@@ -89,7 +122,7 @@ fn model_picker(s: &mut App) {
 }
 
 fn strip(t: &Theme, items: &[Attachment], editing: bool) -> El {
-    let mut strip = row().w_full().items_center().gap(6.);
+    let mut strip = row().key("chat/attachments").w_full().items_center().gap(6.).animated_changes();
     for (i, a) in items.iter().enumerate() {
         let mut tile = el().size(42.,42.).radius(8.).clip_rounded(8.).center().fill(t.secondary).help(a.name.clone());
         tile = match &a.preview {
@@ -104,7 +137,7 @@ fn strip(t: &Theme, items: &[Attachment], editing: bool) -> El {
                     ed.chat.attachments.remove(i);
                 });
         }
-        strip = strip.child(tile);
+        strip = strip.child(arrive(tile));
     }
     strip
 }
@@ -119,7 +152,7 @@ fn composer(t: &Theme, ed: &Editor) -> El {
         .on_edit(|s: &mut App| s.editor_edit(|ed| Some(&mut ed.chat.draft)))
         .on_submit(submit);
     let mut form = col().key("chat/composer").w_full().padding(10.).gap(9.).radius(16.).continuous_corners()
-        .fill(t.float).border(1.,t.input)
+        .fill(t.float).border(1.,t.input).focus_within_ring(1.3,0.,t.selection.alpha(0.72)).animated_changes()
         .on_files(|_,_,_,_| (), |s,_,files,_| attachments::drop_files(s,files));
     if let Some(turn) = c.follow.and_then(|i| c.turns.get(i)) {
         form = form.child(row().w_full().gap(5.).items_center().child(icon("message-square",13.,t.selection))
@@ -131,12 +164,12 @@ fn composer(t: &Theme, ed: &Editor) -> El {
         let name = ed.doc.layer_name(id);
         let count = ed.selection().count();
         let name = if count > 1 { tr!("{{0}} layers", count) } else { name };
-        form = form.child(row().gap(5.).items_center()
+        form = form.child(row().key("chat/selection").gap(5.).items_center().px(6.).h(23.).radius(7.).fill(t.selection.alpha(0.09))
             .child(icon("layers", 13., t.selection)).child(label(name, ty::SM, t.selection).shrink().min_w(0.).truncate()));
     }
     if !c.attachments.is_empty() { form = form.child(strip(t, &c.attachments, true)); }
     if c.loading.is_some() { form = form.child(loading(t,tr!("Loading…"))); }
-    let mut controls = row().w_full().items_center().gap(5.)
+    let mut controls = row().key("chat/controls").w_full().items_center().gap(5.).animated_changes()
         .child(icon_button(t, "chat/attach", "plus", tr!("Attach files")).label(tr!("Attach files"))
             .disabled(!c.ready || c.loading.is_some() || c.attachments.len() >= 4).on_press(attachments::pick))
         .child(el().grow(1.));
@@ -149,7 +182,9 @@ fn composer(t: &Theme, ed: &Editor) -> El {
             .child(label(name.to_owned(), ty::SM, t.ink).truncate().shrink().min_w(0.))
             .child(icon("chevron-down", 12., t.muted_fg)).on_press(model_picker));
     }
-    let button = el().size(29.,29.).radius(10.).continuous_corners().focusable(true).felt().press_scale(mo::PRESS).center();
+    let button = el().size(29.,29.).radius(14.5).focusable(true).felt().press_scale(0.9).center().motion(mo::HOVER)
+        .transition(rune::Transition::scale(0.88).combined(rune::Transition::opacity()))
+        .transition_motion(mo::ENTER,rune::Anim::INSTANT);
     let send = if c.started.is_some() {
         button.key("chat/stop").label(tr!("Stop response")).help(tr!("Stop response")).fill(t.ink).disabled(c.stopping)
             .child(icon("stop", 14., t.surface))
@@ -171,12 +206,12 @@ fn turn(t: &Theme, ed: &Editor, msg: &Turn, i: usize, width: f32) -> El {
     }
     if !msg.attachments.is_empty() { prompt = prompt.child(strip(t, &msg.attachments, false)); }
     if !msg.question.is_empty() { prompt = prompt.child(label(msg.question.clone(), BODY, t.ink).wrap().selectable(true)); }
-    let mut body = col().key(format!("chat/turn/{i}")).w_full().gap(10.)
+    let mut body = arrive(col().key(format!("chat/turn/{i}")).w_full().gap(12.).animated_changes())
         .child(row().w_full().justify_end().child(prompt));
     if !msg.steps.is_empty() {
         let count = msg.steps.len();
         let summary = if count == 1 { tr!("1 step").to_owned() } else { tr!("{{0}} steps", count) };
-        let summary = if msg.stop.is_some() { tr!("{{0}} · {{1}}s", summary, msg.seconds) } else { summary };
+        let summary = if msg.stop.is_some() || msg.seconds > 0 { tr!("{{0}} · {{1}}s", summary, msg.seconds) } else { summary };
         body = body.child(row().key(format!("chat/steps/{i}")).h(22.).items_center().gap(4.).focusable(true)
             .child(icon(if msg.expanded { "chevron-down" } else { "chevron-right" }, 12., t.muted_fg))
             .child(label(summary, ty::SM, t.muted_fg)).on_press(move |s: &mut App| {
@@ -189,19 +224,30 @@ fn turn(t: &Theme, ed: &Editor, msg: &Turn, i: usize, width: f32) -> El {
                     Some("completed") => ("check",t.success),
                     _ => ("loader-ring",t.muted_fg),
                 };
-                body = body.child(row().w_full().items_center().gap(6.).pl(5.).child(icon(glyph,12.,color))
+                let status = icon(glyph,12.,color);
+                let status = if glyph == "loader-ring" && msg.stop.is_none() { status.looping(rune::LoopSpec::rotation(0.9)) } else { status };
+                body = body.child(arrive(row().key(format!("chat/step/{}",step.id)).w_full().items_center().gap(6.).pl(5.)).child(status)
                     .child(label(step.title.as_deref().unwrap_or(&step.id).to_owned(),ty::SM,t.muted_fg).min_w(0.).grow(1.).wrap()));
             }
         }
     }
-    if !msg.reply.is_empty() { body = body.child(label(msg.reply.clone(), BODY, t.ink).w_full().wrap().selectable(true)); }
+    if !msg.reply.is_empty() {
+        let style = rune_kit_core::MarkdownStyle::neutral(t.dark).text(t.ink).muted(t.muted_fg)
+            .body_font(BODY).heading_font(1,ty::TITLE).heading_font(2,ty::MEDIUM).heading_font(3,ty::MEDIUM)
+            .list(17.,4.).paragraph_margin(0.,7.).code_block_font(ty::MONO_SM).inline_code_bg(t.field);
+        let streaming = msg.stop.is_none();
+        let reply = rune_kit_core::Markdown::new(msg.reply.clone()).selectable(true).streaming(streaming);
+        let reply = if streaming && !ed.agent_motion.reduced.get() { reply.reveal(0.13) }
+            else { reply.streaming_motion(false) };
+        body = body.child(arrive(reply.render(&style).key("chat/reply").w_full().min_w(0.)));
+    }
     body = body.children(super::review::card(t, ed, i, width));
     match msg.stop.as_deref() {
         None if !ed.chat.permissions.is_empty() => body,
         None => {
             let progress = msg.steps.iter().rev().find(|step| !matches!(step.status.as_deref(),Some("completed"|"failed")))
                 .and_then(|step| step.title.as_deref()).unwrap_or(tr!("Working…"));
-            body.child(loading(t, progress))
+            body.child(loading(t, if ed.chat.stopping { tr!("Stopping…") } else { progress }).key("chat/progress"))
         },
         Some("cancelled") => body.child(label(tr!("Stopped"), ty::SM, t.muted_fg)),
         Some("end_turn" | "error") => body,
@@ -211,7 +257,7 @@ fn turn(t: &Theme, ed: &Editor, msg: &Turn, i: usize, width: f32) -> El {
 
 fn permission(t: &Theme, c: &Chat) -> Option<El> {
     let p = c.permissions.front()?;
-    let mut card = col().w_full().padding(12.).gap(8.).fill(t.field).radius(12.)
+    let mut card = arrive(col().key("chat/permit").w_full().padding(12.).gap(8.).fill(t.field).radius(12.))
         .child(label(tr!("Permission requested"), ty::LABEL, t.muted_fg))
         .child(label(p.title.clone(), ty::MEDIUM, t.ink).w_full().wrap());
     if !p.detail.is_empty() { card = card.child(label(p.detail.clone(),ty::MONO_XS,t.ink).w_full().wrap().selectable(true)); }
@@ -227,25 +273,24 @@ fn permission(t: &Theme, c: &Chat) -> Option<El> {
 
 pub(crate) fn view(t: &Theme, app: &App, ed: &Editor, width: f32) -> El {
     let c = &ed.chat;
-    let Some(provider) = &c.provider else { return chooser(t, app, width) };
+    let Some(provider) = c.provider.as_ref().filter(|_| !c.choosing) else { return chooser(t, app, width) };
     let agent = provider.agent;
     let header = row().w_full().h(42.).pl(6.).items_center().gap(8.)
         .child(agent_logo_color(agent, 18., t.ink))
         .child(label(agent.label(), ty::MEDIUM, t.ink).grow(1.).min_w(0.).truncate())
         .child(icon_button(t, "chat/new", "pencil-line", tr!("New chat")).label(tr!("New chat"))
-            .disabled(c.started.is_some())
+            .disabled(c.started.is_some() || !c.permissions.is_empty())
             .on_press(|s: &mut App| {
-                if let Some(ed) = s.editor_mut() { ed.chat = Chat::default(); }
+                if let Some(ed) = s.editor_mut() { ed.chat.choosing = true; }
                 s.providers.scan(s.agent_endpoint());
             }))
         .child(icon_button(t,"chat/settings","settings",tr!("Manage agents")).on_press(settings));
     let mut thread = col().key("chat/thread").w_full().grow(1.).min_h(0.).px(5.).py(12.).gap(22.)
-        .scroll(ScrollSpec { stick_bottom: true, ..Default::default() }).scroll_edge_fade(8.);
+        .animated_changes().scroll(ScrollSpec::default())
+        .maintain_visible_content_position(rune::MaintainVisibleContentPosition::follow_bottom(28.))
+        .scroll_edge_fade(8.);
     if c.turns.is_empty() && c.session.is_some() {
-        let hint = if c.ready { label(tr!("Select layers on the canvas to include them in your message."),BODY,t.muted_fg).wrap().w_full() }
-            else { loading(t,tr!("Connecting…")) };
-        thread = thread.child(col().w_full().gap(6.).child(label(ed.design.name.clone(),ty::MEDIUM,t.ink).truncate())
-            .child(hint));
+        thread = thread.child(el().grow(1.)).child(starters(t, ed)).child(el().grow(1.));
     }
     for (i, msg) in c.turns.iter().enumerate() { thread = thread.child(turn(t, ed, msg, i, width)); }
     thread = thread.children(permission(t,c));
@@ -258,5 +303,37 @@ pub(crate) fn view(t: &Theme, app: &App, ed: &Editor, width: f32) -> El {
         }
         thread = thread.child(note);
     }
-    col().w_full().px(10.).pb(10.).min_h(0.).grow(1.).child(header).child(thread).child(composer(t,ed))
+    arrive(col().key("chat/session").w_full().px(10.).pb(10.).min_h(0.).grow(1.))
+        .child(header).child(thread).child(composer(t,ed))
+}
+
+fn starters(t: &Theme, ed: &Editor) -> El {
+    let c = &ed.chat;
+    if !c.ready {
+        return row().w_full().justify_center().child(loading(t,tr!("Connecting…")));
+    }
+    let blank = ed.doc.nodes.is_empty();
+    let options = if blank { [
+        ("frame-tool",tr!("Start a landing page"),tr!("Design a landing page for ")),
+        ("layers",tr!("Create a mobile screen"),tr!("Create a mobile screen for ")),
+    ] } else { [
+        ("layers",tr!("Review the layout"),tr!("Review the layout and suggest three ways to improve the visual hierarchy.")),
+        ("frame-tool",tr!("Adapt for mobile"),tr!("Create a mobile version next to the original, keeping its visual style.")),
+    ] };
+    let mut group = col().w_full().gap(6.).items_center()
+        .child(label(tr!("What should we design?"),ty::TITLE,t.ink).mb(8.));
+    for (i,(glyph,name,prompt)) in options.into_iter().enumerate() {
+        group = group.child(row().key(format!("chat/suggest/{i}")).gap(7.).h(32.).px(12.).radius(16.).items_center()
+            .focusable(true).label(name).hover(t.secondary).fill(t.field).felt().press_scale(mo::PRESS)
+            .child(icon(glyph,14.,t.muted_fg)).child(label(name,ty::SM,t.ink))
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if let Some(ed) = s.editor_mut() {
+                    let draft = &mut ed.chat.draft;
+                    let prefix = draft.text.trim_end();
+                    *draft = rune::TextEdit::new(if prefix.is_empty() { prompt.to_owned() } else { format!("{prefix}\n{prompt}") });
+                    tx.focus("chat/draft",false);
+                }
+            }));
+    }
+    arrive(group.key("chat/suggestions"))
 }

@@ -47,6 +47,7 @@ pub(crate) struct Chat {
     ready: bool,
     images: bool,
     switching: bool,
+    choosing: bool,
     stopping: bool,
     permissions: VecDeque<Permission>,
     error: Option<String>,
@@ -85,7 +86,7 @@ impl Turn {
 
 impl Chat {
     pub fn busy(&self) -> bool {
-        self.loading.is_some() || self.started.is_some() || self.switching || (self.session.is_some() && !self.ready)
+        self.loading.is_some() || !self.permissions.is_empty() || self.started.is_some() || self.switching || (self.session.is_some() && !self.ready)
     }
 
     pub fn attention(&self) -> bool { self.busy() || self.unread || !self.permissions.is_empty() }
@@ -115,6 +116,11 @@ impl Chat {
 
     fn poll(&mut self, shown: bool, tx: &mut Tx, db: &sheet_db::Db, images: &sheet_render::Images) -> bool {
         let mut changed = self.poll_attachments();
+        if let Some(started) = self.started && let Some(turn) = self.turns.last_mut() {
+            let seconds = started.elapsed().as_secs();
+            changed |= shown && seconds != turn.seconds;
+            turn.seconds = seconds;
+        }
         for turn in self.turns.iter_mut().filter(|t| t.review.waiting()) {
             changed |= turn.review.poll();
             if turn.review.waiting() { tx.wake_after(Duration::from_millis(60)); }
@@ -137,7 +143,10 @@ impl Chat {
                     self.models = models;
                     self.switching = false;
                 }
-                Event::Permission(p) => self.permissions.push_back(p),
+                Event::Permission(p) => {
+                    self.choosing = false;
+                    self.permissions.push_back(p);
+                }
                 Event::Text(text) => if let Some(turn) = self.turns.last_mut() { turn.reply.push_str(&text); },
                 Event::Tool(step) => if let Some(turn) = self.turns.last_mut() { turn.tool(step); },
                 Event::Finished(reason) => self.finish(reason),
@@ -199,6 +208,7 @@ fn connect(app: &mut App, provider: Provider, tx: &mut Tx) {
     let Some(ed) = app.editor_mut() else { return };
     let root = ed.files.as_ref().map(|files| files.root.clone());
     let chat = &mut ed.chat;
+    if chat.choosing { *chat = Chat::default(); }
     chat.provider = Some(provider.clone());
     chat.ready = false;
     chat.error = None;
@@ -212,8 +222,13 @@ fn connect(app: &mut App, provider: Provider, tx: &mut Tx) {
     }
 }
 
+fn in_progress(app: &App) -> bool {
+    app.editor().into_iter().chain(app.background.iter().map(Box::as_ref))
+        .any(|ed| ed.chat.started.is_some() || !ed.chat.permissions.is_empty())
+}
+
 fn choose_mode(app: &mut App, enabled: bool) {
-    if app.prefs.agent_chat == enabled { return; }
+    if app.prefs.agent_chat == enabled || (!enabled && in_progress(app)) { return; }
     app.set_prefs(|p| p.agent_chat = enabled);
     let App { screen, background, .. } = app;
     for ed in background.iter_mut().chain(match screen { Screen::Editor(e) => Some(e), _ => None }) {
