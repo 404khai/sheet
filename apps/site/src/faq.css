@@ -119,3 +119,9 @@
   .answer > div { padding-inline: 14px; }
   .answer p { font-size: 1rem; padding-bottom: 17px; }
 }
+
+@media (scripting: none) {
+  .answer { grid-template-rows: 1fr; }
+  .answer > div { opacity: 1; transform: none; }
+  .question-toggle { display: none; }
+}

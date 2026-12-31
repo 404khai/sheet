@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Agents } from './agents'
 import { Christmas } from './christmas'
-import { detectMacChip, detectPlatform, macChipIds, macChips, macDownload, REPO, WEB_CAPTURE, WEB_EDITOR, type MacChip } from './download'
+import { detectMacChip, detectPlatform, macChipIds, macChips, macDownload, RELEASES, REPO, WEB_CAPTURE, WEB_EDITOR, type MacChip } from './download'
 import { Comparison } from './comparison'
 import { Credits } from './credits'
 import { DownloadDialog } from './download-dialog'
@@ -9,10 +9,12 @@ import { Handoff } from './handoff'
 import { GitHistory } from './history'
 import { ImportDesign, Review, type ImportSource } from './workflow'
 import { Questions } from './faq'
-import { chooseLanguage, languages, t, useLanguage, type LanguageName } from './i18n'
+import { chooseLanguage, languageName, t } from './i18n'
+import { languages, type LanguageName } from './pages'
 import { bindSounds, playSound } from './sounds'
 import { Icon, DownloadIcon } from './icons'
 import { GitHubMark, PlatformMark, type Agent } from './marks'
+import { useHydrated } from './playback'
 import { Picker } from './picker'
 import type { Competitor } from './products'
 import { Prototype } from './prototype'
@@ -22,7 +24,7 @@ import { Toolkit } from './toolkit'
 import { PaperPlane } from './sticker'
 import { chooseTheme, currentTheme, followSystem } from './theme'
 
-const platform = detectPlatform()
+const platform = import.meta.env.SSR ? null : detectPlatform()
 const macChip = platform === 'macOS' ? detectMacChip() : null
 
 type DownloadProps = { chip: MacChip | null | undefined; onChoose: () => void }
@@ -43,7 +45,7 @@ function LanguagePicker() {
     <Picker
       className="icon-button language"
       label={t('Language')}
-      value={useLanguage()}
+      value={languageName()}
       displayValue=""
       options={languageNames}
       onChange={chooseLanguage}
@@ -105,6 +107,7 @@ const links = [
 ] as const
 
 function Header({ onTheme, ...download }: DownloadProps & { onTheme: () => void }) {
+  const ready = useHydrated()
   const mast = useRef<HTMLElement>(null)
   const menu = useRef<HTMLDetailsElement>(null)
   useEffect(() => {
@@ -170,7 +173,7 @@ function Header({ onTheme, ...download }: DownloadProps & { onTheme: () => void 
         <Christmas />
         <LanguagePicker />
         <button className="icon-button theme" onClick={onTheme}
-          aria-label={t(currentTheme() === 'light' ? 'Switch to dark theme' : 'Switch to light theme')}>
+          aria-label={t(!ready || currentTheme() === 'light' ? 'Switch to dark theme' : 'Switch to light theme')}>
           <Icon name="moon" />
           <Icon name="sun" />
         </button>
@@ -182,11 +185,15 @@ function Header({ onTheme, ...download }: DownloadProps & { onTheme: () => void 
 
 function DownloadButton({ compact, chip, onChoose }: DownloadProps & { compact?: boolean }) {
   const className = compact ? 'small-download' : 'button primary'
+  const ready = useHydrated()
   const label = platform ? t('Download for {0}', platform === 'macOS' ? 'Mac' : platform) : t('Download Sheet')
   const content = compact
     ? <>{t('Download')} <DownloadIcon /></>
     : <>{platform ? <PlatformMark target={platform} /> : <DownloadIcon />}{label}</>
 
+  if (!ready) {
+    return <a className={className} href={`${RELEASES}/latest`}>{t(compact ? 'Download' : 'Download Sheet')} <DownloadIcon /></a>
+  }
   if (platform !== 'macOS') {
     return <button className={className} aria-haspopup="dialog" onClick={onChoose}>{content}</button>
   }
@@ -221,7 +228,6 @@ function Closing(download: DownloadProps) {
 }
 
 export function App() {
-  useLanguage()
   const [downloading, setDownloading] = useState(false)
   const [chip, setChip] = useState<MacChip | null>()
   const [agent, setAgent] = useState<Agent>('Claude Code')
@@ -252,11 +258,9 @@ export function App() {
 
   useEffect(() => {
     function redirectGuide() {
-      const legacy = location.pathname.match(/^\/features\/(import|play|review)\/?$/)
-      const target = legacy?.[1] ?? (location.hash === '#guides' ? 'import' : null)
-      if (!target) return
-      history.replaceState(null, '', `/${location.search}#${target}`)
-      document.getElementById(target)?.scrollIntoView({ behavior: 'instant' })
+      if (location.hash !== '#guides') return
+      history.replaceState(null, '', '#import')
+      document.getElementById('import')?.scrollIntoView({ behavior: 'instant' })
     }
     redirectGuide()
     window.addEventListener('hashchange', redirectGuide)

@@ -1,4 +1,5 @@
-import { motion, useMotionValue, useReducedMotion, useTransform, type MotionStyle } from 'motion/react'
+import { useReducedMotion } from './playback'
+import { motion, useMotionValue, useTransform, type MotionStyle } from 'motion/react'
 import { useRef, type ReactNode } from 'react'
 import { playSound } from './sounds'
 import './sticker.css'
@@ -22,7 +23,7 @@ export function Sticker({ name, children, style }: { name: 'pointer' | 'chat' | 
       transition={{ type: 'spring', stiffness: 530, damping: 30 }}
     >
       <span className="sticker-art">
-        <img src={`/art/stickers/${name}.webp`} draggable={false} loading={name === 'pointer' || name === 'chat' ? 'eager' : 'lazy'} alt="" />
+        <img src={`/art/stickers/${name}.webp`} draggable={false} loading="lazy" alt="" />
         {children}
       </span>
     </motion.span>

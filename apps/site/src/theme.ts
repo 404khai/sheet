@@ -21,7 +21,7 @@ function systemTheme(): Theme {
 }
 
 export function currentTheme(): Theme {
-  return document.documentElement.classList.contains('dark') ? 'dark' : 'light'
+  return !import.meta.env.SSR && document.documentElement.classList.contains('dark') ? 'dark' : 'light'
 }
 
 export function applyTheme(theme: Theme) {

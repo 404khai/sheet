@@ -1,5 +1,6 @@
+import { useReducedMotion, useHydrated } from './playback'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { motion, useReducedMotion } from 'motion/react'
+import { motion } from 'motion/react'
 import { Editor } from './editor'
 import { rich, t } from './i18n'
 import { Icon, type IconName } from './icons'
@@ -39,11 +40,12 @@ const duration = 4800
 type HeroActions = { onCompare: (name: Competitor) => void; onTheme: () => void }
 
 function Hero({ children, onCompare, onTheme }: HeroActions & { children: ReactNode }) {
+  const ready = useHydrated()
   return (
     <div className="hero">
       <div className="sky" aria-hidden="true" />
       <button className="sky-toggle" onClick={onTheme}
-        aria-label={t(currentTheme() === 'light' ? 'Make it night' : 'Bring back the sun')}>
+        aria-label={t(!ready || currentTheme() === 'light' ? 'Make it night' : 'Bring back the sun')}>
         <svg viewBox="0 0 120 120" aria-hidden="true">
           <path d="M22 6q0 12 10 12-10 0-10 12 0-12-10-12 10 0 10-12M95 84q0 14 12 14-12 0-12 14 0-14-12-14 12 0 12-14" />
         </svg>

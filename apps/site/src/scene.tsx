@@ -1,13 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { useInView } from 'motion/react'
-import source from './biplane.ts?raw'
+import sceneFile from './biplane.ts?url&no-inline'
 import { t } from './i18n'
 import { usePaused } from './playback'
 import { DownloadIcon, Icon } from './icons'
 import './scene.css'
-
-// A raw module keeps the TypeScript intact in development as well as in a production build.
-const sceneFile = `data:text/plain;charset=utf-8,${encodeURIComponent(source)}`
 
 type Viewer = ReturnType<typeof import('./biplane').default>
 

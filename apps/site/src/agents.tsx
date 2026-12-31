@@ -62,7 +62,7 @@ export function Agents({ active, select }: { active: Agent; select: (agent: Agen
         <Sticker name="chat">
           <span ref={face} className="eyes">
             <motion.span className="eyes" style={{ x, y }}>
-              <img src="/art/stickers/eye.webp" alt="" /><img src="/art/stickers/eye.webp" alt="" />
+              <img loading="lazy" src="/art/stickers/eye.webp" alt="" /><img loading="lazy" src="/art/stickers/eye.webp" alt="" />
             </motion.span>
           </span>
         </Sticker>

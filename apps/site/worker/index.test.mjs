@@ -25,6 +25,13 @@ test('the old domain redirects to the new one, except for the sponsors API', asy
   assert.equal((await get('https://sheet.dipxsy.app/api/sponsors')).status, 200)
   const webhook = await mf.dispatchFetch('https://sheet.dipxsy.app/api/sponsors/webhook', { method: 'POST', redirect: 'manual' })
   assert.equal(webhook.status, 503) // Reached the sponsors code, which has no Dodo keys here.
+  for (const host of ['sheet.dipxsy.app', 'usesheet.xyz']) {
+    for (const name of ['import', 'play', 'review']) {
+      const legacy = await get(`https://${host}/features/${name}/?ref=docs`)
+      assert.equal(legacy.status, 301)
+      assert.equal(legacy.headers.get('location'), `https://usesheet.xyz/?ref=docs#${name}`)
+    }
+  }
   const page = await get('https://usesheet.xyz/')
   assert.equal(page.status, 200)
   assert.equal(await page.text(), 'site')

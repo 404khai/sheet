@@ -1,5 +1,6 @@
 import { REPO } from './download'
 import { rich, t, type Message } from './i18n'
+import { guides } from './pages'
 import { playSound } from './sounds'
 import { Icon } from './icons'
 import { competitors, Product, type Competitor } from './products'
@@ -81,6 +82,11 @@ export function Comparison({ other, select }: { other: Competitor; select: (name
           <a href="https://help.figma.com/hc/en-us/articles/360040328553-What-can-I-do-offline-in-Figma">{t('Figma cloud')}</a>
         </details>
       </div>
+      <nav className="guide-links" aria-label={t('Sheet guides in English')}>
+        {Object.values(guides).map(({ path, label }) => (
+          <a className="text-link" key={path} href={path} hrefLang="en">{t(label)} <Icon name="arrow" /></a>
+        ))}
+      </nav>
     </section>
   )
 }

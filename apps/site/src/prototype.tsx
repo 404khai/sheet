@@ -1,5 +1,6 @@
+import { useReducedMotion } from './playback'
 import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
-import { motion, useReducedMotion, useSpring } from 'motion/react'
+import { motion, useSpring } from 'motion/react'
 import { rich, t } from './i18n'
 import { REPO } from './download'
 import { Icon } from './icons'

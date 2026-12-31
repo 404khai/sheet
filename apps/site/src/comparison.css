@@ -110,3 +110,15 @@
   .comparison thead th { font-size: .98rem; }
 }
 .comparison th a:hover .product-name { text-decoration: underline; text-underline-offset: 5px; }
+
+.guide-links {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px clamp(20px, 3.2vw, 48px);
+  margin-top: 30px;
+}
+.guide-links .text-link { font-size: 1rem; min-height: 44px; }
+@media (max-width: 600px) {
+  .guide-links { display: grid; justify-content: start; gap: 0; margin-top: 12px; }
+}

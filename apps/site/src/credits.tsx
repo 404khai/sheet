@@ -18,9 +18,11 @@ function includeMissing(current: Contributor[], incoming: Contributor[]) {
 }
 
 export function Credits() {
-  const [people, setPeople] = useState(() => includeMissing(readContributors()?.people ?? [], __CONTRIBUTORS__))
+  const [people, setPeople] = useState(__CONTRIBUTORS__)
 
   useEffect(() => {
+    const cached = readContributors()
+    if (cached) setPeople(includeMissing(cached.people, __CONTRIBUTORS__))
     const controller = new AbortController()
     let loading = false
     function refresh() {
