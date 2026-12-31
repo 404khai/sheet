@@ -65,14 +65,24 @@ fn merge_file(path: &str, versions: [&[u8]; 3]) -> Result<Option<Vec<u8>>> {
         }
         // Both sides can have linked the same code or the same layer, each in a record of its own.
         "components.json" => merge_map(name, versions, Scope::Component, |component: &Component| {
-            component.source().map(|code| vec![code.repository.as_deref(), Some(&code.path), Some(&code.symbol)]).into_iter().collect()
+            let code = component.source().map(|code| vec![code.repository.as_deref(), Some(&code.path), Some(&code.symbol)]);
+            code.into_iter().chain(component.template_root_ids.iter().map(|id| vec![Some(id.as_str())])).collect()
         }),
+        "instances.json" if linked_twice(read(name, versions)?) => Ok(None),
         "instances.json" => merge_map(name, versions, Scope::Instance, |instance: &Instance| {
             let code = instance.source.as_ref().map(|code| vec![code.repository.as_deref(), Some(&code.path), Some(&code.owner), Some(&code.tag), code.key.as_deref()]);
             code.into_iter().chain([vec![Some(instance.root_id.as_str())]]).collect()
         }),
         _ => Err(error("It is not a design file.")),
     }
+}
+
+/// Whether both sides linked the same layer, one of them maybe as part of a layer around it.
+fn linked_twice([base, ours, theirs]: [BTreeMap<String, Instance>; 3]) -> bool {
+    let new = |side: &BTreeMap<String, Instance>, other: &BTreeMap<String, Instance>| {
+        side.iter().filter(|(id, _)| !base.contains_key(*id) && !other.contains_key(*id)).flat_map(|(_, instance)| instance.bindings.keys().cloned()).collect::<BTreeSet<_>>()
+    };
+    !new(&ours, &theirs).is_disjoint(&new(&theirs, &ours))
 }
 
 /// The three versions of a file. The base is empty when both sides added it.

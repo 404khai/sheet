@@ -112,21 +112,23 @@ fn same(key: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
 /// The names of both sides in the order to write them. Setting a declaration moves it to the end so
 /// that it wins, and what the branch set comes after what Main did, as if it was set last.
 fn written_order<'a>(base: &Entries, main: &'a Entries, branch: &'a Entries) -> Vec<&'a String> {
-    // What a side added or moved.
+    // What a side added, moved or set.
     let placed = |side: &'a Entries| {
         let mut placed: HashSet<&String> = side.keys().collect();
         let mut left = side.keys().filter(|key| base.contains_key(*key)).peekable();
         for key in base.keys().filter(|key| side.contains_key(*key)) {
-            if left.next_if(|next| *next == key).is_some() {
+            // One that already was last stays there when it is set.
+            if left.next_if(|next| *next == key).is_some() && side[key] == base[key] {
                 placed.remove(key);
             }
         }
         placed
     };
     let (on_main, on_branch) = (placed(main), placed(branch));
-    let mut keys: Vec<&String> = main.keys().filter(|key| on_main.contains(*key) || !on_branch.contains(*key)).collect();
+    let mut keys: Vec<&String> = main.keys().filter(|key| !on_branch.contains(*key)).collect();
     let mut at = 0;
-    for key in branch.keys().filter(|key| !on_main.contains(*key)) {
+    // Where Main put a declaration says nothing about the branch's.
+    for key in branch.keys().filter(|key| !on_main.contains(*key) || on_branch.contains(*key)) {
         if let Some(there) = keys.iter().position(|other| *other == key) {
             at = there + 1;
             continue;

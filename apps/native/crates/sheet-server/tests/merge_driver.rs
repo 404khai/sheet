@@ -315,6 +315,36 @@ fn components_and_instances_merge_by_record() {
     assert_eq!(repo.style(&live, "color").as_deref(), Some("black"));
 }
 
+#[test]
+fn two_records_for_the_same_layers_are_a_choice() {
+    // A component whose template is `layers`, each inside the one before.
+    let define = |id: &str, layers: &[&str]| {
+        let template: Vec<_> = layers.iter().enumerate().map(|(at, id)| layer(id, at.checked_sub(1).map(|parent| layers[parent]), 1.)["node"].clone()).collect();
+        json!({ "type": "component.define", "component": { "id": id, "name": id, "templateRootIds": [layers[0]] }, "template": template })
+    };
+    let conflicts = |repo: &Repo, file: &str| {
+        assert_eq!(git(&repo.root, &["merge", "-q", "--no-edit", "try"]).status.code(), Some(1));
+        assert!(repo.file(&format!("designs/checkout/{file}")).contains("<<<<<<<"));
+        repo.resolve(0);
+    };
+    // A template of its own for each component, with the same layers.
+    let repo = Repo::new();
+    repo.diverge(|| repo.edit(json!([define("ours", &["template"])])), || repo.edit(json!([define("theirs", &["template"])])));
+    conflicts(&repo, "components.json");
+
+    // A layer that one side links, and the layer around it that the other side links.
+    let repo = Repo::new();
+    repo.edit(json!([define("card", &["one", "two", "three"]), define("part", &["four", "five"]), layer("leaf", Some("inner"), 1.)]));
+    repo.commit("Add components");
+    let link = |root: &str, component: &str| {
+        let doc = repo.doc();
+        let link = sheet_model::relink::LayerIndex::new(&doc).plan(&doc, root, component).expect("link");
+        repo.edit(json!([link]));
+    };
+    repo.diverge(|| link("b", "card"), || link("inner", "part"));
+    conflicts(&repo, "instances.json");
+}
+
 /// What Sheet cannot read, or would not write back whole, is left to Git's own merge.
 #[test]
 fn files_that_are_not_sheets_own_merge_as_they_do_without_the_driver() {

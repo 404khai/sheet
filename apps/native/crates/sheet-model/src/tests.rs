@@ -2677,13 +2677,15 @@ mod merges {
             ("both edit", &[("margin-left", "10px"), ("margin", "0"), ("color", "blue")][..], &[("margin-left", "20px"), ("margin", "0"), ("color", "red")][..], "margin-left:20px margin:0 color:blue"),
             ("both add at the end", &[base[0], base[1], base[2], ("width", "1px")], &[base[0], base[1], base[2], ("height", "2px")], "margin-left:10px margin:0 color:red width:1px height:2px"),
             ("the branch adds in between", &[base[0], base[1], ("color", "blue")], &[base[0], ("top", "1px"), base[1], base[2]], "margin-left:10px top:1px margin:0 color:blue"),
-            ("main only moves one", &moved, &[base[0], base[1], ("color", "blue")], "margin:0 color:blue margin-left:10px"),
+            ("main moves one and the branch sets another", &moved, &[base[0], base[1], ("color", "blue")], "margin:0 margin-left:10px color:blue"),
             ("the branch only moves one", &[base[0], base[1], ("color", "blue")], &moved, "margin:0 color:blue margin-left:10px"),
             ("the branch moves one and nothing else happens", &base, &moved, "margin:0 color:red margin-left:10px"),
             ("both take one out", &[base[1], base[2]], &[base[0], base[1]], "margin:0"),
             // As an edit in Sheet leaves them: what was set is at the end, where it wins.
             ("each sets another one", &[base[1], base[2], ("margin-left", "8px")], &[base[0], base[2], ("margin", "1px")], "color:red margin-left:8px margin:1px"),
             ("the branch adds before one that main sets", &[base[1], base[2], ("margin-left", "8px")], &[base[0], ("top", "1px"), base[1], base[2]], "top:1px margin:0 color:red margin-left:8px"),
+            ("the branch sets the one that already is last", &[base[1], ("color", "red"), ("margin-left", "8px")], &[base[0], base[1], ("color", "blue")], "margin:0 margin-left:8px color:blue"),
+            ("both set the same two in another order", &[base[2], ("margin", "1px"), ("margin-left", "8px")], &[base[2], ("margin-left", "8px"), ("margin", "1px")], "color:red margin-left:8px margin:1px"),
         ] {
             let result = merge(&declared(&base), &declared(main), &declared(branch), &BTreeMap::new()).expect("merge");
             assert!(result.conflicts.is_empty(), "{what}: {:?}", result.conflicts);
