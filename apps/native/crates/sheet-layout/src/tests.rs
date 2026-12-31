@@ -691,3 +691,19 @@ fn capitalize_starts_each_word_after_punctuation() {
     let got = crate::text::transform("hello-world foo.bar (baz) 'qux' foo's can\u{2019}t cafe\u{301}ine co\u{00AD}op 3d a_b", TextTransform::Capitalize);
     assert_eq!(got, "Hello-World Foo.Bar (Baz) 'Qux' Foo's Can\u{2019}t Cafe\u{301}ine Co\u{00AD}op 3d A_b");
 }
+
+#[test]
+fn grid_named_areas_and_placement_shorthands_place_items() {
+    let page = lay_html(
+        r#"<div id="grid" style="display:grid;width:300px;grid-template-columns:100px 100px 100px;grid-template-rows:40px 40px 40px;grid-template-areas:'head head side' 'main main side'">
+        <div id="head" style="grid-area:head"></div>
+        <div id="main" style="grid-area:main"></div>
+        <div id="side" style="grid-area:side"></div>
+        <div id="wide" style="grid-column:1 / 3;grid-row:3 / span 1"></div></div>"#,
+    );
+    let [x, y, ..] = named(&page, "grid");
+    assert_eq!(named(&page, "head"), [x, y, 200.0, 40.0]);
+    assert_eq!(named(&page, "main"), [x, y + 40.0, 200.0, 40.0]);
+    assert_eq!(named(&page, "side"), [x + 200.0, y, 100.0, 80.0]);
+    assert_eq!(named(&page, "wide"), [x, y + 80.0, 200.0, 40.0]);
+}

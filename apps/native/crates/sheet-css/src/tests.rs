@@ -2086,3 +2086,28 @@ fn editable_effects_keep_authored_filters_and_hidden_settings() {
     assert_eq!(cfx2.filter.len(), 2);
     assert_eq!(cfx2.backdrop_filter.len(), 2);
 }
+
+#[test]
+fn grid_areas_and_placement_shorthands_parse_into_placement() {
+    use crate::style::GridLine;
+    let areas = style_of(r#"<div style='display:grid;grid-template-areas:"head side" "main side"'></div>"#);
+    let grid = areas.grid.as_ref().expect("grid style");
+    assert_eq!(grid.areas.len(), 2);
+    assert_eq!(grid.areas[0], [Some("head".to_owned()), Some("side".to_owned())]);
+    assert_eq!(grid.areas[1], [Some("main".to_owned()), Some("side".to_owned())]);
+    assert_eq!(grid.area_bounds("side"), Some((0, 1, 2, 2)));
+
+    let placed = style_of("<div style='display:grid;grid-column:2 / span 2;grid-row:1 / 3'></div>");
+    let grid = placed.grid.as_ref().expect("grid style");
+    assert_eq!(grid.column, (GridLine::Line(2), GridLine::Span(2)));
+    assert_eq!(grid.row, (GridLine::Line(1), GridLine::Line(3)));
+
+    let named = style_of("<div style='display:grid;grid-area:header'></div>");
+    let grid = named.grid.as_ref().expect("grid style");
+    assert_eq!(grid.area.as_deref(), Some("header"));
+
+    let lines = style_of("<div style='display:grid;grid-area:1 / 2 / 3 / 4'></div>");
+    let grid = lines.grid.as_ref().expect("grid style");
+    assert_eq!(grid.row, (GridLine::Line(1), GridLine::Line(3)));
+    assert_eq!(grid.column, (GridLine::Line(2), GridLine::Line(4)));
+}

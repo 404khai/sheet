@@ -9,7 +9,7 @@ use sheet_css::length::Length;
 use sheet_css::paint::{FilterOp, Transform};
 use sheet_css::style::{ComputedStyle, Display, Overflow, Position, TextAlign};
 use taffy::prelude::*;
-use taffy::style::{AlignContent, AlignItems};
+use taffy::style::{AlignContent, AlignItems, GridPlacement};
 
 use crate::style_map::{Outer, fixed_shift, map};
 use crate::text::{RunBuilder, TextRun};
@@ -391,6 +391,24 @@ impl<'a> Builder<'a> {
             return None;
         }
         let mut style = map(s, outer, in_flex_or_grid, &mut self.tree.lengths);
+        if let Some(parent) = node.parent
+            && let Some(area) = s.grid.as_ref().and_then(|grid| grid.area.as_deref())
+            && let Some(bounds) = self.st.nodes[parent].style.grid.as_ref().and_then(|grid| grid.area_bounds(area))
+        {
+            let (r0, c0, r1, c1) = bounds;
+            if matches!(style.grid_row.start, GridPlacement::Auto) {
+                style.grid_row.start = line((r0 + 1) as i16);
+            }
+            if matches!(style.grid_row.end, GridPlacement::Auto) {
+                style.grid_row.end = line((r1 + 1) as i16);
+            }
+            if matches!(style.grid_column.start, GridPlacement::Auto) {
+                style.grid_column.start = line((c0 + 1) as i16);
+            }
+            if matches!(style.grid_column.end, GridPlacement::Auto) {
+                style.grid_column.end = line((c1 + 1) as i16);
+            }
+        }
         let tag = self.tag(i);
         let attrs = &node.attributes;
         let (id, content) = match tag {
