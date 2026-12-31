@@ -435,7 +435,7 @@ impl Editor {
         let writer = live.map(|a| &a.agent)
             .or_else(|| self.agent_motion.leader.as_ref().filter(|a| a.name == edit.author))
             .cloned().unwrap_or_else(|| Agent {
-                kind: AgentKind::from_client(&edit.author), name: edit.author, session: String::new(),
+                chat: None, kind: AgentKind::from_client(&edit.author), name: edit.author, session: String::new(),
             });
         let recent = RecentEdit { agent: writer, call: activity.map(|a| a.call), at_ms: edit.at_ms, page, layer };
         let motion = &mut self.agent_motion;
@@ -782,8 +782,8 @@ mod tests {
         let ed = app.editor_mut().expect("editor");
         let design = ed.design.id.clone();
         let second = ed.page.clone();
-        let first = Agent { session: "a".into(), kind: AgentKind::Codex, name: "Codex".into() };
-        let other = Agent { session: "b".into(), kind: AgentKind::Codex, name: "Codex 2".into() };
+        let first = Agent { chat: None, session: "a".into(), kind: AgentKind::Codex, name: "Codex".into() };
+        let other = Agent { chat: None, session: "b".into(), kind: AgentKind::Codex, name: "Codex 2".into() };
         let write = |agent, page| presence.begin(&design, agent, "writeHtml", &[], Some(Intent {
             page, target: Target::Canvas,
         }));
@@ -810,8 +810,8 @@ mod tests {
         let design = ed.design.id.clone();
         let page = ed.page.clone();
         let presence = app.presence.clone();
-        let first = Agent { session: "first".into(), kind: AgentKind::Codex, name: "Codex".into() };
-        let second = Agent { session: "second".into(), kind: AgentKind::Codex, name: "Codex 2".into() };
+        let first = Agent { chat: None, session: "first".into(), kind: AgentKind::Codex, name: "Codex".into() };
+        let second = Agent { chat: None, session: "second".into(), kind: AgentKind::Codex, name: "Codex 2".into() };
         let write = |agent, page| presence.begin(&design, agent, "writeHtml", &[], Some(Intent {
             page, target: Target::Canvas,
         }));
@@ -930,7 +930,7 @@ mod tests {
         app.create();
         let design = app.editor().expect("open").design.id.clone();
         let presence = app.presence.clone();
-        let agent = Agent { session: "s".into(), kind: AgentKind::Claude, name: "Claude".into() };
+        let agent = Agent { chat: None, session: "s".into(), kind: AgentKind::Claude, name: "Claude".into() };
         let start = || presence.begin(&design, &agent, "getSelection", &[], Some(Intent {
             page: None, target: Target::Canvas,
         }));
@@ -994,7 +994,7 @@ mod tests {
             ed.set_camera([40., 200.], 1.);
             ed.agent_motion.camera_input(tx);
             ed.selected = None;
-            let codex = Agent { session: "mark".into(), kind: AgentKind::Codex, name: "Codex".into() };
+            let codex = Agent { chat: None, session: "mark".into(), kind: AgentKind::Codex, name: "Codex".into() };
             let target = Target::Layers(ids[..2].to_vec());
             presence.begin(&ed.design.id, &codex, "writeHtml", &[], Some(Intent { page: None, target }));
         });
@@ -1031,7 +1031,7 @@ mod tests {
             let design = ed.design.id.clone();
             // Look far away from the frame.
             ed.set_camera([-40_000., -40_000.], 1.);
-            let codex = Agent { session: "follow".into(), kind: AgentKind::Codex, name: "Codex".into() };
+            let codex = Agent { chat: None, session: "follow".into(), kind: AgentKind::Codex, name: "Codex".into() };
             let intent = Intent { page: None, target: Target::Layers(vec![id.clone()]) };
             presence.begin(&design, &codex, "writeHtml", &[], Some(intent));
             assert!(ed.observe_agents(&presence, sheet_db::now_ms()));
@@ -1075,7 +1075,7 @@ mod tests {
             let frame = ed.selected.clone().expect("frame");
             ed.set_page(None);
             let design = ed.design.id.clone();
-            let codex = Agent { session: "pages".into(), kind: AgentKind::Codex, name: "Codex".into() };
+            let codex = Agent { chat: None, session: "pages".into(), kind: AgentKind::Codex, name: "Codex".into() };
             // A read on the other page leaves you where you are.
             let read = Intent { page: None, target: Target::Layers(vec![frame.clone()]) };
             presence.begin(&design, &codex, "getComputedStyles", &[], Some(read));
@@ -1108,7 +1108,7 @@ mod tests {
         let presence = app.presence.clone();
         app.with_editor(|ed, db| {
             let design = ed.design.id.clone();
-            let claude = Agent { session: "new-page".into(), kind: AgentKind::Claude, name: "Claude".into() };
+            let claude = Agent { chat: None, session: "new-page".into(), kind: AgentKind::Claude, name: "Claude".into() };
             // createPage names no page: the editor learns of it from the write.
             let call = presence.begin(&design, &claude, "createPage", &[], None);
             presence.complete(&design, call, true);
@@ -1149,7 +1149,7 @@ mod tests {
         let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
         rt.frame(0.);
         rt.frame(0.02);
-        let codex = Agent { session: "sheet_test".into(), kind: AgentKind::Codex, name: "Codex".into() };
+        let codex = Agent { chat: None, session: "sheet_test".into(), kind: AgentKind::Codex, name: "Codex".into() };
         let intent = Intent { page: None, target: Target::Layers(vec![id.clone()]) };
         let call = presence.begin(&design, &codex, "writeHtml", &[], Some(intent));
         rt.update(|app, tx| {

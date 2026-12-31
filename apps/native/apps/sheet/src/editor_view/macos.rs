@@ -349,7 +349,7 @@ mod tests {
         let current = ed.design.id.clone();
         let page = ed.doc.pages()[1].id.clone().expect("second page");
         let presence = rt.state.presence.clone();
-        let agent = Agent { session: "c".into(), kind: AgentKind::Claude, name: "Claude".into() };
+        let agent = Agent { chat: None, session: "c".into(), kind: AgentKind::Claude, name: "Claude".into() };
         presence.begin(&current, &agent, "writeHtml", &[], Some(Intent {
             page: Some(page.clone()), target: Target::Canvas,
         }));

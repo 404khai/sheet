@@ -70,6 +70,9 @@ impl AgentKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
+    /// Non-secret attribution held by each in-flight request, including
+    /// after a client disconnects or hands the server to another process.
+    pub chat: Option<String>,
     pub session: String,
     pub kind: AgentKind,
     pub name: String,
@@ -806,7 +809,7 @@ mod tests {
     #[test]
     fn inactive_replays_do_not_renew_badge_timestamp() {
         let presence = Presence::default();
-        let agent = Agent { session: "one".into(), kind: AgentKind::Codex, name: "Codex".into() };
+        let agent = Agent { chat: None, session: "one".into(), kind: AgentKind::Codex, name: "Codex".into() };
         let first = presence.begin("doc", &agent, "uploadAsset", &[], None);
         presence.complete("doc", first, true);
         let prior = sheet_db::now_ms() - 60_000;

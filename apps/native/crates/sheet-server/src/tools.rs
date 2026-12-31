@@ -445,15 +445,11 @@ impl Ctx<'_> {
         }).collect())
     }
 
-    /// Only log a chat tag for the actual MCP session that supplied it.
-    /// Keep the public label and the private transport ID out of each other.
     fn writer(&self) -> String {
-        if let Some(sessions) = self.presence.sessions()
-            && let Ok(sessions) = sessions.lock()
-            && let Some(tag) = sessions.active.get(&self.agent.session).and_then(|s| s.chat.as_deref()) {
-            return format!("{}#{tag}", self.agent.name);
+        match &self.agent.chat {
+            Some(tag) => format!("{}#{tag}", self.agent.name),
+            None => self.agent.name.clone(),
         }
-        self.agent.name.clone()
     }
 
     /// Applies `tx` to the target at `expected`.
@@ -524,7 +520,7 @@ impl crate::Shared {
     pub(super) fn call_tool(&self, ctx: &Ctx<'_>, name: &str, args: &Value) -> (Out, Option<Company>) {
         if let Err(error) = refuse_draft(args) { return (Err(error), None); }
         if (name == "getSelection" || !is_read_only(name)) && name != "finishWork"
-            && let Some((_, tag)) = ctx.writer().split_once('#')
+            && let Some(tag) = ctx.agent.chat.as_deref()
         {
             let focus = match ctx.db.chat_focus(tag) {
                 Ok(focus) => focus,

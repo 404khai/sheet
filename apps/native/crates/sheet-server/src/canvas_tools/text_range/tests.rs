@@ -8,7 +8,7 @@ fn guarded_edits_and_retries_keep_run_ids() {
     let design = db.create("Poster").expect("design").id;
     let ctx = Ctx {
         db: &db, addr: None, screenshots: &Default::default(), presence: &Default::default(), pages: &Default::default(),
-        agent: &Agent { session: "writer".into(), name: "Editor".into(), kind: AgentKind::Other },
+        agent: &Agent { chat: None, session: "writer".into(), name: "Editor".into(), kind: AgentKind::Other },
     };
     let call = |name, mut args: Value| {
         args["designId"] = json!(design);
@@ -73,7 +73,7 @@ fn colour_tokens_must_reach_the_selected_text_through_the_cascade() {
     let design = db.create("Scoped").expect("design").id;
     let ctx = Ctx {
         db: &db, addr: None, screenshots: &Default::default(), presence: &Default::default(), pages: &Default::default(),
-        agent: &Agent { session: "writer".into(), name: "Editor".into(), kind: AgentKind::Other },
+        agent: &Agent { chat: None, session: "writer".into(), name: "Editor".into(), kind: AgentKind::Other },
     };
     let call = |name, mut args: Value| {
         args["designId"] = json!(design);

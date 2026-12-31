@@ -19,7 +19,7 @@ impl Fixture {
         let db = Db::in_memory().expect("database");
         let design = db.create("Night Shift").expect("design").id;
         let shared = Shared::new(Default::default(), Default::default());
-        let agent = Agent { session: "reader".into(), kind: AgentKind::Other, name: "Reader".into() };
+        let agent = Agent { chat: None, session: "reader".into(), kind: AgentKind::Other, name: "Reader".into() };
         Self { db, design, shared, agent }
     }
 
@@ -243,7 +243,7 @@ fn partial_styles_are_opt_in_and_compact_selection_is_guarded() {
     f.db.set_editor_focus(&focus).expect("focus");
     let full = f.call("getSelection", json!({"designId":"another"}));
     assert!(full["selection"][0]["html"].as_str().is_some_and(|s| s.contains("Secret")));
-    let other = Agent { session:"another".into(), kind:AgentKind::Other, name:"Another".into() };
+    let other = Agent { chat: None, session:"another".into(), kind:AgentKind::Other, name:"Another".into() };
     f.shared.presence.begin(&f.design, &other, "setText", &focus.selection, None);
     let mismatch = f.call("getSelection", json!({"designId":"another","strict":true}));
     assert_eq!(mismatch, json!({"open":true,"status":"mismatch","reason":"design","selection":[]}));

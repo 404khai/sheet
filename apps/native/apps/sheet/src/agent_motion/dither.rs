@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn a_finished_call_keeps_working_briefly() {
         use sheet_server::{Agent, AgentKind};
-        let agent = Agent { session: "s".into(), kind: AgentKind::Codex, name: "Codex".into() };
+        let agent = Agent { chat: None, session: "s".into(), kind: AgentKind::Codex, name: "Codex".into() };
         let at = |phase, at_ms| Activity {
             agent: agent.clone(), tool: "writeHtml".into(), node_ids: Vec::new(), at_ms, call: 1, phase, intent: None,
         };

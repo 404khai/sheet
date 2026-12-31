@@ -29,7 +29,7 @@ fn incremental_geometry_matches_a_cold_read_and_falls_back_when_frames_interact(
         let text = &index.children(paragraph)[0];
         assert!(matches!(doc.nodes.get(text), Some(Node::Text(_))));
         let pages = PageCache::default();
-        let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
+        let agent = crate::Agent { chat: None, session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
         let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &pages };
         let initial = Boxes::new(&doc, &db, &pages).page(&None).clone();
         let patch = |id: &str, key: &str, value: &str| Operation::NodePatch {
@@ -462,7 +462,7 @@ fn crossings_require_committed_changes_on_the_same_target_not_cursor_ids() {
 fn final_preview_leaves_overlapping_work_visible() {
     use crate::presence::{Agent, AgentKind, Presence};
     let p = Presence::default();
-    let agent = Agent { session: "a".into(), kind: AgentKind::Codex, name: "A".into() };
+    let agent = Agent { chat: None, session: "a".into(), kind: AgentKind::Codex, name: "A".into() };
     let begin = || p.begin("d", &agent, "writeHtml", &[], None);
     let first = begin();
     let second = begin();
@@ -480,8 +480,8 @@ fn final_preview_leaves_overlapping_work_visible() {
 fn reads_do_not_extend_claims_and_late_completions_do_not_resurrect_them() {
     use crate::presence::{Agent, AgentKind, CLAIM_MS, Commit, Presence};
     let p = Presence::default();
-    let a = Agent { session: "a".into(), kind: AgentKind::Codex, name: "A".into() };
-    let b = Agent { session: "b".into(), kind: AgentKind::Claude, name: "B".into() };
+    let a = Agent { chat: None, session: "a".into(), kind: AgentKind::Codex, name: "A".into() };
+    let b = Agent { chat: None, session: "b".into(), kind: AgentKind::Claude, name: "B".into() };
     let start = |agent: &Agent| Some(p.begin("d", agent, "setText", &["x".into()], None));
     let end = |call, revision| p.conclude("d", call, true, false, Some(Commit { revision, nodes: vec!["x".into()] }));
     assert!(end(start(&a), 1).is_empty());
@@ -505,8 +505,8 @@ fn reads_do_not_extend_claims_and_late_completions_do_not_resurrect_them() {
 fn overlap_claims_follow_commit_order_when_calls_conclude_out_of_order() {
     use crate::presence::{Agent, AgentKind, Commit, Presence};
     let p = Presence::default();
-    let a = Agent { session: "a".into(), kind: AgentKind::Codex, name: "A".into() };
-    let b = Agent { session: "b".into(), kind: AgentKind::Claude, name: "B".into() };
+    let a = Agent { chat: None, session: "a".into(), kind: AgentKind::Codex, name: "A".into() };
+    let b = Agent { chat: None, session: "b".into(), kind: AgentKind::Claude, name: "B".into() };
     let commit = |revision| Commit { revision, nodes: vec!["x".into()] };
     let first = p.begin("d", &a, "setText", &["x".into()], None);
     p.claim("d", first, &commit(10));
@@ -525,7 +525,7 @@ fn overlap_claims_follow_commit_order_when_calls_conclude_out_of_order() {
 fn keyed_no_op_replays_its_original_result_instead_of_overwriting_newer_text() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Retry").expect("design").id;
-    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let agent = crate::Agent { chat: None, session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let call = |name, args: Value| ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
     let written = call("writeHtml", json!({"designId":design,"html":"<p>A</p>"}));
@@ -635,7 +635,7 @@ fn concurrent_retries_return_one_set_of_roots() {
 #[test]
 fn three_transactions_refuse_bad_scene_writes_and_undo_records_atomically() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "test".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "test".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Three.js").expect("design").id;
     let frame = ctx.call("createFrame", &json!({"designId":design})).unwrap_or_else(|e| panic!("{}", e.0))["frameId"].clone();
@@ -708,7 +708,7 @@ fn dry_runs_check_freshness_without_claiming_ids_and_retries_compare_typed_bodie
 #[test]
 fn design_materials_are_writable_and_inspectable_through_the_existing_mcp_tools() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "build".into(), kind: crate::AgentKind::Codex, name: "Builder".into() };
+    let agent = crate::Agent { chat: None, session: "build".into(), kind: crate::AgentKind::Codex, name: "Builder".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &Default::default() };
     let design = db.create("Materials").expect("design").id;
     let tool = |name, mut args: Value| {
@@ -735,7 +735,7 @@ fn design_materials_are_writable_and_inspectable_through_the_existing_mcp_tools(
 #[test]
 fn computed_styles_and_exports_distinguish_local_global_and_inherited_type() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "read".into(), kind: crate::AgentKind::Codex, name: "Reader".into() };
+    let agent = crate::Agent { chat: None, session: "read".into(), kind: crate::AgentKind::Codex, name: "Reader".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &Default::default() };
     let design = db.create("CSS").expect("design").id;
     let tool = |name, mut args: Value| {
@@ -954,7 +954,7 @@ fn mcp_export_design_only_replaces_confirmed_files() {
     }
     let db = sheet_db::Db::in_memory().expect("db");
     let design = db.create("Page").expect("design").id;
-    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let mut args = json!({"designId":design,"format":"html","path":path});
     let export = |args: &Value| ctx.call("exportDesign", args).map_err(|e| e.0);
@@ -1012,7 +1012,7 @@ fn mcp_export_and_comment_layout_never_open_host_images() {
     image::RgbImage::new(8, 8).save(&path).expect("local PNG");
     let db = sheet_db::Db::in_memory().expect("db");
     let design = db.create("Layout").expect("design").id;
-    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let call = |name, mut args: Value| {
         args["designId"] = json!(design);
@@ -1038,7 +1038,7 @@ fn mcp_export_design_reports_only_visible_omissions_inline_and_on_disk() {
     image::RgbImage::from_pixel(16, 16, image::Rgb([255, 0, 0])).save(&path).expect("local PNG");
     let db = sheet_db::Db::open(&dir.path().join("sheet.db")).expect("db");
     let design = db.create("Photo").expect("design").id;
-    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let call = |name, mut args: Value| {
         args["designId"] = json!(design);
@@ -1082,7 +1082,7 @@ fn mcp_export_design_reports_only_visible_omissions_inline_and_on_disk() {
 fn mcp_export_design_matches_screenshot_when_blur_needs_a_gpu() {
     let db = sheet_db::Db::in_memory().expect("db");
     let design = db.create("Blur").expect("design").id;
-    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let written = ctx.call("writeHtml", &json!({"designId":design,
         "html":"<div style='width:64px;height:64px;background:white'><div style='width:32px;height:32px;background:blue;filter:blur(8px)'></div></div>"
@@ -1165,7 +1165,7 @@ fn screenshots_and_image_exports_render_the_design() {
 #[test]
 fn new_frames_clear_a_css_sized_card_and_each_other() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Card").expect("design").id;
     let tool = |name, mut args: Value| {
@@ -1202,7 +1202,7 @@ fn new_frames_clear_a_css_sized_card_and_each_other() {
 #[test]
 fn automatically_placed_html_clears_existing_in_flow_content() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Card").expect("design").id;
     for html in [
@@ -1221,7 +1221,7 @@ fn automatically_placed_html_clears_existing_in_flow_content() {
 #[test]
 fn frame_coordinates_can_pin_either_axis_or_both_on_an_open_page() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Grid").expect("design").id;
     assert!(ctx.call("createFrame", &json!({"designId":design,"top":"120px"})).is_err());
@@ -1259,7 +1259,7 @@ fn frame_coordinates_can_pin_either_axis_or_both_on_an_open_page() {
 #[test]
 fn multi_root_writes_use_free_rows_on_a_bounded_page_or_fail_atomically() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Variants").expect("design").id;
     let page = ctx.call("createPage", &json!({"designId":design,"width":500,"height":400})).unwrap_or_else(|e| panic!("{}", e.0));
@@ -1280,7 +1280,7 @@ fn multi_root_writes_use_free_rows_on_a_bounded_page_or_fail_atomically() {
 #[test]
 fn legacy_deep_design_can_be_inspected_and_repaired_without_rendering() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "repair".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "repair".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Legacy").expect("design").id;
     let mut doc = db.get(&design).expect("read").document;
@@ -1322,7 +1322,7 @@ fn legacy_deep_design_can_be_inspected_and_repaired_without_rendering() {
 #[test]
 fn write_html_rejects_excessive_nesting_and_keeps_the_frame_renderable() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "depth".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "depth".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Nested").expect("design").id;
     let frame = ctx.call("createFrame", &json!({"designId":design,"width":400,"height":300})).unwrap_or_else(|e| panic!("{}", e.0));
@@ -1344,7 +1344,7 @@ fn write_html_rejects_excessive_nesting_and_keeps_the_frame_renderable() {
 #[test]
 fn write_html_resolves_bundled_icons_and_rejects_invalid_requests_atomically() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Toolbar").expect("design").id;
     let write = |html, preview| ctx.call("writeHtml", &json!({"designId":design,"html":html,"preview":preview,"expectedRevision":0}));
@@ -1378,7 +1378,7 @@ fn write_html_resolves_bundled_icons_and_rejects_invalid_requests_atomically() {
 #[test]
 fn phosphor_icons_insert_restyle_and_import_in_a_variant() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Phosphor").expect("create").id;
     let found = ctx.call("searchIcons", &json!({"query":"heart","variant":"duotone"})).unwrap_or_else(|e| panic!("{}", e.0));
@@ -1405,7 +1405,7 @@ fn phosphor_icons_insert_restyle_and_import_in_a_variant() {
 #[test]
 fn moni73_insert_icon_rejects_out_of_range_size() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Icons").expect("design").id;
     let inserted = ctx.call("insertIcon", &json!({
@@ -1445,7 +1445,7 @@ fn moni73_insert_icon_rejects_out_of_range_size() {
 #[test]
 fn moni73_style_icon_rejects_out_of_range_options() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Icons").expect("design").id;
     let inserted = ctx.call("insertIcon", &json!({
@@ -1478,7 +1478,7 @@ fn moni73_style_icon_rejects_out_of_range_options() {
 #[test]
 fn moni73_insert_svg_rejects_out_of_range_options() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Svg").expect("design").id;
     let svg = "<svg viewBox='0 0 24 24'><path d='M1 1h2'/></svg>";
@@ -1499,7 +1499,7 @@ fn moni73_insert_svg_rejects_out_of_range_options() {
 #[test]
 fn agents_can_compare_candidates_and_replace_a_selected_library_icon() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let call = |tool, args: Value| ctx.call(tool, &args).unwrap_or_else(|e| panic!("{}", e.0));
     let design = db.create("Controls").expect("create").id;
@@ -1575,7 +1575,7 @@ fn inline_icons_keep_their_size_in_stretched_rows_and_headless_pngs() {
 #[test]
 fn repeated_rows_resolve_each_icon_and_match_the_full_frame_pixels() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let a = db.create("Toolbar").expect("design").id;
     let b = db.create("Toolbar").expect("reference").id;
@@ -1599,7 +1599,7 @@ fn repeated_rows_resolve_each_icon_and_match_the_full_frame_pixels() {
 #[test]
 fn writing_a_preset_matches_a_separate_frame_and_content_in_one_guarded_edit() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let shared = crate::Shared::new(Default::default(), ctx.presence.clone());
     let write = |args: Value| crate::tool_catalog::call(&shared, &ctx, "writeHtml", &args).0.map_err(|e| e.0);
@@ -1655,7 +1655,7 @@ fn writing_a_preset_matches_a_separate_frame_and_content_in_one_guarded_edit() {
 fn writing_a_preset_respects_page_bounds_and_never_ignores_frame_options() {
     let db = sheet_db::Db::in_memory().expect("db");
     let id = db.create("Variants").expect("design").id;
-    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let write = |mut args: Value| {
         args["designId"] = json!(id);
@@ -1771,7 +1771,7 @@ fn signature(line: &str) -> (&str, &str) {
 #[test]
 fn every_native_operation_is_served() {
     let db = sheet_db::Db::in_memory().unwrap_or_else(|e| panic!("db: {e}"));
-    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let agent = crate::Agent { chat: None, session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     for (_, _, signatures) in expected_tools() {
         for (op, _) in signatures.trim().lines().map(signature) {
@@ -1997,7 +1997,7 @@ fn hybrid_dispatch_preserves_native_edit_and_comment_contracts() {
 fn compact_name_lookup_lists_only_exact_active_matches_without_an_outline() {
     let db = sheet_db::Db::in_memory().expect("db");
     let shared = crate::Shared::new(Default::default(), Default::default());
-    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &shared.presence, screenshots: &shared.screenshots, pages: &shared.pages };
     let context = |args| crate::tool_catalog::call(&shared, &ctx, "context", &args).0.map_err(|e| e.0);
     let id = db.create("Studio").expect("blank").id;
@@ -2025,7 +2025,7 @@ fn compact_name_lookup_lists_only_exact_active_matches_without_an_outline() {
 #[test]
 fn checking_icon_names_agrees_with_inline_icons_without_changing_search() {
     let db = sheet_db::Db::in_memory().expect("db");
-    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: String::new(), kind: crate::AgentKind::Other, name: "Test".into() };
     let shared = crate::Shared::new(Default::default(), Default::default());
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &shared.presence, screenshots: &shared.screenshots, pages: &shared.pages };
     let search = |mut args: Value| {
@@ -2407,7 +2407,7 @@ fn web_exports_keep_the_selected_page_and_embed_assets_across_formats() {
 #[test]
 fn code_components_are_linked_reviewed_and_synced_over_mcp() {
     let db = sheet_db::Db::in_memory().expect("database");
-    let agent = crate::Agent { session: "components".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let agent = crate::Agent { chat: None, session: "components".into(), kind: crate::AgentKind::Other, name: "Test".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
     let design = db.create("Linked").expect("design").id;
     let call = |name: &str, mut args: Value| {
@@ -3019,7 +3019,7 @@ fn browser_capture_replaces_a_frame_in_place() {
 
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Site").expect("design").id;
-    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let agent = crate::Agent { chat: None, session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let page = ctx.call("createPage", &json!({"designId":design,"name":"Web","open":true})).unwrap_or_else(|e| panic!("{}", e.0))["pageId"].clone();
     let first = capture_page(&db, &json!({"designId":design,"pageId":page}), measured_page("First", 400, 200), || ()).expect("first capture").0;
@@ -3118,7 +3118,7 @@ fn browser_capture_refuses_a_bad_destination_before_chrome_starts() {
 
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Guards").expect("design").id;
-    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let agent = crate::Agent { chat: None, session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let call = |name: &str, args: Value| ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
     let page = call("createPage", json!({"designId":design,"open":true}))["pageId"].clone();
@@ -3317,7 +3317,7 @@ fn chrome_captures_an_updated_page_into_the_same_frame() {
     });
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Canvas").expect("design").id;
-    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let agent = crate::Agent { chat: None, session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let call = |args: Value| ctx.call("captureWebsite", &args).unwrap_or_else(|e| panic!("{}", e.0));
     let first = call(json!({"designId":design,"url":url,"width":640,"height":480}));
@@ -3335,7 +3335,7 @@ fn write_html_returns_named_ids_for_data_name_elements() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Named").expect("design");
     let pages = crate::canvas_layout::PageCache::default();
-    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let agent = crate::Agent { chat: None, session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &pages };
     let written = ctx.call("writeHtml", &json!({
         "designId": design.id,
@@ -3405,7 +3405,7 @@ fn agent_guidance_does_not_take_revision_zero_for_a_blank_design() {
 fn write_html_warns_about_css_it_keeps_but_does_not_draw() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Unrendered").expect("design").id;
-    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let agent = crate::Agent { chat: None, session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let call = |name, args: Value| ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
     let html = "<style>.a{float:left;direction:rtl;margin-inline-start:auto}</style><div class='a' style='vertical-align:super;unicode-bidi:isolate'>A</div>";
@@ -4473,7 +4473,7 @@ fn the_app_takes_the_address_from_a_background_server_and_agents_keep_their_sess
 fn phone_frames_report_scaled_insets_and_validate_overrides_before_writing() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Mobile").expect("design").id;
-    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let agent = crate::Agent { chat: None, session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
     let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let call = |name, args: Value| ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
     let presets = call("listFramePresets", json!({"group":"phone"}));
@@ -4604,4 +4604,37 @@ fn a_chat_write_carries_its_session_tag_without_changing_the_public_agent_label(
     let edits = db.edits_between(&id, 0, 1).expect("log").expect("revision");
     assert_eq!(edits[0].chat.as_deref(), Some(tag));
     assert_eq!(db.recent_agent_edit(&id,1).expect("activity").as_deref(),Some("Codex"));
+}
+
+#[test]
+fn chat_scope_survives_server_handoff_and_in_flight_disconnect() {
+    let dir = tempfile::tempdir().expect("library");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("open");
+    let shared = crate::Shared::new(path.clone(), Default::default());
+    let tag = "chat_abcde12345abcde12345abcde1234567";
+    let client = format!("codex.{tag}");
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}).to_string();
+    let agent = crate::mcp(&shared, &db, &init, None, Some(&client)).2.expect("session");
+    assert_eq!(agent.chat.as_deref(), Some(tag));
+    crate::background::save(&path, &shared.sessions).expect("handoff");
+    let next = crate::Shared::new(path.clone(), Default::default());
+    crate::background::restore(&path, &next.sessions);
+    let restored = next.agent(&agent.session).expect("restored");
+    assert_eq!(restored.chat.as_deref(), Some(tag));
+    let design = db.create("Inbox").expect("design").id;
+    let write = mcp_request(2, "writeHtml", json!({"designId":design,"html":"<div>Card</div>","expectedRevision":0})).to_string();
+    // A worker can already hold the Arc when the transport is removed.
+    assert!(next.disconnect(&restored.session));
+    let reply = crate::mcp(&next,&db,&write,Some(&restored),None).1.expect("reply");
+    assert!(call_result(&reply).1, "an inactive turn must be refused");
+    assert_eq!(db.revision(&design).expect("read"),Some(0));
+    db.begin_chat(tag, &sheet_db::EditorFocus {design_id:design.clone(),..Default::default()}).expect("scope");
+    let reply = crate::mcp(&next,&db,&write,Some(&restored),None).1.expect("reply");
+    assert!(!call_result(&reply).1,"{reply}");
+    assert!(db.chat_owns_range(&design,tag,0,1).expect("writer"));
+    let invalid = json!([{"id":"invalid","client":"codex","lastSeen":sheet_db::now_ms(),"chat":"chat_bad"}]);
+    std::fs::write(crate::background::sessions_path(&path),invalid.to_string()).expect("write");
+    crate::background::restore(&path,&next.sessions);
+    assert!(next.agent("invalid").is_none());
 }

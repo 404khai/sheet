@@ -392,7 +392,7 @@ mod tests {
         settings.section = Section::Agents;
         let presence = app.presence.clone();
         let ed = app.editor_mut().expect("editor");
-        let agent = sheet_server::Agent { session: "http".into(), kind: AgentKind::Codex, name: "Codex".into() };
+        let agent = sheet_server::Agent { chat: None, session: "http".into(), kind: AgentKind::Codex, name: "Codex".into() };
         let intent = Intent { page: None, target: Target::Canvas };
         let id = ed.design.id.clone();
         let call = presence.begin(&id, &agent, "setText", &[], Some(intent));
@@ -418,7 +418,7 @@ mod tests {
         app.create();
         let presence = app.presence.clone();
         let ed = app.editor_mut().expect("editor");
-        let agent = sheet_server::Agent { session: "review".into(), kind: AgentKind::Codex, name: "Codex".into() };
+        let agent = sheet_server::Agent { chat: None, session: "review".into(), kind: AgentKind::Codex, name: "Codex".into() };
         for (tool, intent, writes) in [
             ("getTreeSummary", true, false),
             ("applyWebTransaction", false, false),

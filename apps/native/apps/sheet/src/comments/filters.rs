@@ -201,7 +201,7 @@ mod tests {
             ed.resolve_comment(db, &thread.id, true);
             ed.set_page(None);
             let agent = sheet_server::Agent {
-                session: "work".into(), name: "Codex".into(), kind: sheet_server::AgentKind::Codex,
+                chat: None, session: "work".into(), name: "Codex".into(), kind: sheet_server::AgentKind::Codex,
             };
             presence.begin(&ed.design.id, &agent, "writeHtml", &[], None);
             ed.observe_agents(&presence, sheet_db::now_ms());
