@@ -32,6 +32,8 @@ You can back this data up, move it, or delete it by copying or removing that fol
 
 ## 4. The local server and MCP
 
+If you enable **Canvas + Chat**, Sheet checks for supported local agent commands and matching MCP entries. Selecting an agent starts it in your project folder or a temporary folder. Sheet sends your messages, attached content, design name and ID, page ID, and selected layer IDs to that agent. The agent may access project files, store conversation history, or send content to its model provider under its own settings. Sheet keeps its copy of the conversation in memory for the open tab.
+
 The app starts a local server bound to `127.0.0.1`. If you use HTTP agents, paired browsers or public designs, it keeps running after you close the window and starts when you log in, unless you turn off **Settings → Agents → Allow Sheet MCP to run in the background**. It serves the editor, the MCP endpoint, and handoff links. It is not reachable from other machines unless you expose it yourself.
 
 When you point an MCP client (for example Claude or Grok Build) at it, that client can read and change your designs through the tools you allow. The client receives the design context those tools return. What it does with that data is governed by the client's own terms and privacy policy, not ours.
@@ -71,6 +73,7 @@ The marketing website is a static site. It sets no cookies and runs no analytics
 | GitHub | Hosts releases and the update manifest | IP address, user agent |
 | Cloudflare | Hosts the website, web editor, relay and opt-in browser sync | Standard request data, web traffic and, if enabled, the temporary data described above |
 | MCP clients you choose | Work on your designs | Design context you allow |
+| Chat agents you choose | Respond to prompts and use tools | Prompts, attachments, design and selection context |
 
 We do not use payment processors, advertising networks, or data brokers.
 

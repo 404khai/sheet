@@ -4,6 +4,35 @@ Sheet's [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server 
 
 Designs in a [project folder](./projects.md) are files. Agents version them [with Git](./git.md#work-with-an-agent), like code.
 
+## Chat in Sheet
+
+Choose **Settings → Agents → Workspace → Canvas + Chat** in the desktop app. The default **Canvas** layout keeps the original sidebar. You can use external agents in either layout.
+
+1. Install and sign in to the agent you want to use. Check that the [ACP](https://agentclientprotocol.com/protocol/v1/session-setup) command below is available to Sheet. Some providers distribute a separate adapter. For those, **Copy ACP install command** copies a terminal command for you to review and run.
+2. In **Settings → Agents**, choose a transport and click **Set up** or **Repair** beside the agent. **Chat ready** means Sheet found its command and matching MCP entry. The provider checks sign-in when you open the session.
+3. Open a design and choose an agent in **Chat**. Select layers to include their IDs. Use **+**, drop files, or paste a picture. The composer accepts up to four files, including UTF-8 text up to 256 KiB and images if supported. Pick a model from the list the agent returns. Press **Enter** to send or **Shift+Enter** for a new line.
+4. Switch to Layers or Assets while the agent works. A dot on Chat signals activity or an unread response. Open the steps to see tool activity, respond to permission requests, or press Stop to cancel the current prompt.
+
+| Agent | Local command |
+| --- | --- |
+| Claude Code | `claude-agent-acp` |
+| Codex | `codex-acp` |
+| OpenCode | `opencode acp` |
+| GitHub Copilot CLI | `copilot --acp --stdio` |
+| Grok Build | `grok agent stdio` |
+| Antigravity | `agy acp` |
+| Pi | `pi-acp` |
+
+Each open design has its own conversation. **New chat** opens the chooser. **Back to chat** returns to the current session until you select a replacement. Closing a design or quitting ends its chat in Sheet. The agent may keep its own history.
+
+Sheet starts the selected process in the design's project folder, or in a temporary directory for library designs. Project agents can access files according to their own permissions. Only start an agent you trust. It receives prompts, attachments, the design ID and name, page and selection IDs, and access to your configured Sheet tools. The provider may send these to a remote model. An ACP permission card appears only when the agent requests approval.
+
+### Review a reply
+
+Drag across the preview to compare the same area before and after the turn. Click **Before** or **After** for an unobstructed view, and the split icon to reset. Expand the summary to see changed layers and any text diffs the provider reported. **Follow up** references the earlier request in your next message.
+
+The comparison covers saved canvas changes during the turn, including simultaneous edits. **Undo** reverts the displayed range in one transaction only while it is current and the log shows one matching agent writer. If a newer edit arrives or the writers differ, use the editor's ordinary Undo history to review individual steps. Chat Undo never rewrites source files.
+
 ## Starting the MCP server
 
 - **HTTP (default)** — Sheet starts its MCP server at `http://127.0.0.1:4100/mcp`. [Sheet Dev](./development.md#sheet-dev) uses `http://127.0.0.1:4101/mcp` and a separate library. The commands below start the development server.
