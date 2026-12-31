@@ -2079,5 +2079,20 @@
   "Truchet": "トルシェ",
   "Warp": "ワープ",
   "Wave": "波",
-  "Zigzag": "ジグザグ"
+  "Zigzag": "ジグザグ",
+  "What’s new": "新機能",
+  "Full release notes": "すべてのリリースノート",
+  "What’s new in Sheet {{0}}": "Sheet {{0}} の新機能",
+  "Select layers together": "レイヤーをまとめて選択",
+  "Drag across the canvas or inside a frame to select multiple layers.": "キャンバス上やフレーム内でドラッグすると、複数のレイヤーを選択できます。",
+  "Shaders and effects": "シェーダーとエフェクト",
+  "Edit a shader fill and stack effects on the same layer.": "シェーダーの塗りを編集し、同じレイヤーに複数のエフェクトを重ねられます。",
+  "Responsive components": "レスポンシブコンポーネント",
+  "Adapt linked components to their container and export them as React TSX.": "リンクしたコンポーネントをコンテナに合わせて調整し、React TSX として書き出せます。",
+  "Mobile previews": "モバイルプレビュー",
+  "Swipe and scroll in Live, then export your screens to Expo.": "Live でスワイプやスクロールを試し、画面を Expo に書き出せます。",
+  "Undo agent edits": "エージェントの編集を取り消す",
+  "Step back through an agent’s changes just like your own.": "自分の編集と同じように、エージェントの変更も順に取り消せます。",
+  "Links to layers": "レイヤーへのリンク",
+  "Open a design directly on a page, frame or layer.": "指定したページ、フレーム、レイヤーに直接移動してデザインを開けます。"
 }
