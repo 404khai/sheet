@@ -2730,6 +2730,11 @@ mod merges {
         let edited = declared(&[old[1], ("height", "2px"), ("margin-left", "8px"), ("margin", "1px"), old[0]]);
         assert_eq!(names(&both_ways(&declared(&old), &taller, &edited).0), ["color", "width", "height", "margin-left", "margin"]);
 
+        // Keeping Main's height still lets the incoming margin-left override Main's margin.
+        let ours = declared(&[("height", "1px"), ("color", "red"), ("margin", "8px")]);
+        let theirs = declared(&[("height", "2px"), ("margin-left", "1px"), ("color", "red")]);
+        assert_eq!(names(&both_ways(&declared(&[]), &ours, &theirs).0), ["height", "color", "margin", "margin-left"]);
+
         // A choice of its own for each. What both sides put first stays first.
         let [base, main, branch] = [declared(&[]), declared(&main[..2]), declared(&[("margin", "2px"), ("margin-left", "12px")])];
         let picks = merge(&base, &main, &branch, &BTreeMap::new()).expect("review").conflicts.into_iter().map(|c| (c.id, if c.path.ends_with("margin") { Side::Branch } else { Side::Main })).collect();

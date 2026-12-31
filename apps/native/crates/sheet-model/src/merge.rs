@@ -139,15 +139,22 @@ fn written_order<'a>(base: &Entries, main: &'a Entries, branch: &'a Entries, mer
     if !kept {
         return keys;
     }
-    // An order that both sides have, or that Main has among its own, goes before the branch's. The
-    // branch's own is kept wherever it doesn't contradict them.
+    // Only surviving names constrain the order. Keep what both sides agree on and Main's order
+    // among its own values. In order of priority, keep the rest in the branch's order, after
+    // names absent from the branch, and after names the branch put before them. Drop one condition
+    // at a time if none is free to go next. The fixed orders both follow Main so cannot cycle.
+    keys.retain(|key| merged.contains_key(*key));
     let [on_main, on_branch] = [main, branch].map(|side| side.keys().enumerate().map(|(at, key)| (key, at)).collect::<HashMap<_, _>>());
     let first = |places: &HashMap<&String, usize>, a: &String, b: &String| matches!((places.get(a), places.get(b)), (Some(a), Some(b)) if a < b);
-    let before = |a: &String, b: &String| first(&on_main, a, b) && (first(&on_branch, a, b) || (mains(a) && mains(b)));
-    let branchs = |a: &String, b: &String| !mains(a) && !mains(b) && first(&on_branch, a, b);
-    let free = |keys: &[&String], strict: bool| (0..keys.len()).find(|&at| !keys.iter().any(|other| before(other, keys[at]) || strict && branchs(other, keys[at])));
+    let fixed = |a: &String, b: &String| first(&on_main, a, b) && (first(&on_branch, a, b) || (mains(a) && mains(b)));
+    let by_side = |a: &String, b: &String| fixed(a, b) || (!mains(a) && !mains(b) && first(&on_branch, a, b));
+    let incoming_last = |a: &String, b: &String| by_side(a, b) || (!branch.contains_key(a) && !mains(b));
+    let as_written = |a: &String, b: &String| incoming_last(a, b) || (!mains(b) && first(&on_branch, a, b));
+    fn free(keys: &[&String], before: impl Fn(&String, &String) -> bool) -> Option<usize> {
+        keys.iter().position(|key| !keys.iter().any(|other| before(other, key)))
+    }
     let mut ordered = Vec::new();
-    while let Some(next) = free(&keys, true).or_else(|| free(&keys, false)) {
+    while let Some(next) = free(&keys, as_written).or_else(|| free(&keys, incoming_last)).or_else(|| free(&keys, by_side)).or_else(|| free(&keys, fixed)) {
         ordered.push(keys.remove(next));
     }
     ordered
