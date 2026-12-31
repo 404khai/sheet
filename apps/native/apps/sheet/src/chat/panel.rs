@@ -295,6 +295,7 @@ fn composer(t: &Theme, ed: &Editor, width: f32) -> El {
         .on_input_paste(attachments::paste)
         .on_edit(|s: &mut App| s.editor_edit(|ed| Some(&mut ed.chat.draft)))
         .on_input_change(picker::changed)
+        .on_input_selection(picker::changed)
         .on_submit(submit);
     let mut form = col()
         .key("chat/composer")
@@ -364,8 +365,8 @@ fn composer(t: &Theme, ed: &Editor, width: f32) -> El {
         )
         .child(
             el().key("chat/mention")
-                .label(tr!("Mention a layer"))
-                .help(tr!("Mention a layer"))
+                .label(tr!("Mention a frame"))
+                .help(tr!("Mention a frame"))
                 .size(26., 28.)
                 .center()
                 .radius(10.)

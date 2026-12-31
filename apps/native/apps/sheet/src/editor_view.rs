@@ -172,7 +172,7 @@ fn band(ed: &Editor, id: &str) -> Band {
     Band::Out
 }
 
-fn layer_title(ed: &Editor, id: &str) -> String {
+pub(crate) fn layer_title(ed: &Editor, id: &str) -> String {
     if !ed.instance_roots.contains(id) { return ed.doc.layer_name(id) }
     ed.doc.instance_rooted_at(id)
         .and_then(|i| ed.doc.components.get(&i.component_id))

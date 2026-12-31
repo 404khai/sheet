@@ -1,4 +1,4 @@
-//! The model and reasoning controls share a panel. Layer completion keeps
+//! The model and reasoning controls share a panel. Frame completion keeps
 //! keyboard focus in the message while the user types a query.
 use super::{App, Chat, Editor, LeftTab};
 use crate::icons::{agent_logo_color, icon};
@@ -12,7 +12,6 @@ pub(super) struct Picker {
     model: bool,
     search: TextEdit,
     mention: Option<std::ops::Range<usize>>,
-    layers: Vec<String>,
     at: usize,
     limit: usize,
 }
@@ -97,30 +96,26 @@ fn query(edit: &TextEdit) -> Option<std::ops::Range<usize>> {
     Some(start..edit.focus)
 }
 
-fn matches(ed: &Editor, term: &str, limit: usize) -> Vec<String> {
-    let term = term.trim().to_lowercase();
-    let mut hits = Vec::new();
-    let mut todo: Vec<_> = ed.doc.visible_root_ids(&ed.page).iter().rev().cloned().collect();
-    while let Some(id) = todo.pop() {
-        let children = ed.index.children(&id);
-        todo.extend(children.iter().rev().cloned());
-        // A text-only wrapper and its run appear as one row in Layers.
-        if matches!(ed.doc.nodes.get(&id), Some(sheet_model::Node::Text(_)))
-            && ed.doc.nodes.get(&id).and_then(|n| n.parent_id()).is_some_and(|p| ed.index.children(p).len() == 1)
-        {
-            continue;
-        }
-        if term.is_empty()
-            || name(&ed.doc, &id).to_lowercase().contains(&term)
-            || ed.doc.layer_name(&id).to_lowercase().contains(&term)
-        {
-            hits.push(id);
-            if hits.len() > limit {
-                break;
+// Read the current page at both display and activation. A page switch or
+// outside edit can replace the frames without editing the draft.
+fn frames(ed: &Editor) -> Vec<(&str, String)> {
+    let c = &ed.chat;
+    let Some(range) = query(&c.draft).filter(|range| Some(range) == c.picker.mention.as_ref()) else {
+        return Vec::new();
+    };
+    let term = c.draft.text[range.start + 1..range.end].trim().to_lowercase();
+    ed.page_frames()
+        .filter_map(|id| {
+            let element = ed.doc.element(id)?;
+            if !element.attributes.contains_key(sheet_model::NAME_ATTRIBUTE) && !ed.instance_roots.contains(id) {
+                return None;
             }
-        }
-    }
-    hits
+            let title = crate::editor_view::layer_title(ed, id);
+            (!title.trim().is_empty() && (term.is_empty() || title.to_lowercase().contains(&term)))
+                .then_some((id, title))
+        })
+        .take(c.picker.limit + 1)
+        .collect()
 }
 
 pub(super) fn name(doc: &Document, id: &str) -> String {
@@ -164,17 +159,14 @@ pub(super) fn glyph(doc: &Document, id: &str) -> &'static str {
 }
 
 fn fill(ed: &mut Editor, limit: usize) {
-    let c = &ed.chat;
-    let Some(range) = query(&c.draft) else {
-        ed.chat.picker = Picker::default();
-        return;
-    };
-    let layers = matches(ed, &c.draft.text[range.start + 1..range.end], limit);
-    ed.chat.picker = Picker { mention: Some(range), layers, limit, ..Default::default() };
+    ed.chat.picker = Picker { mention: query(&ed.chat.draft), limit, ..Default::default() };
 }
 
 pub(super) fn changed(s: &mut App, tx: &mut Tx) {
     if let Some(ed) = s.editor_mut() {
+        if ed.chat.picker.model {
+            return;
+        }
         fill(ed, 80);
         if ed.chat.picker.mention.is_some() {
             tx.scroll_to_instant("chat/options", 0., 0.);
@@ -193,19 +185,16 @@ pub(super) fn mention(s: &mut App, tx: &mut Tx) {
     }
 }
 
-fn pick_layer(s: &mut App, id: &str, tx: &mut Tx) {
+fn pick_frame(s: &mut App, id: &str, tx: &mut Tx) {
     let Some(ed) = s.editor_mut() else { return };
-    if !ed.doc.nodes.contains_key(id) {
+    if !frames(ed).iter().any(|(key, _)| *key == id) {
         return;
     }
     let c = &mut ed.chat;
-    if let Some(range) = c.picker.mention.take()
-        && query(&c.draft).as_ref() == Some(&range)
-    {
-        c.draft.set_selection(range.start, range.end);
-        c.draft.insert("");
-    }
+    let Some(range) = c.picker.mention.take() else { return };
     c.picker = Picker::default();
+    c.draft.set_selection(range.start, range.end);
+    c.draft.insert("");
     if c.targets.iter().any(|key| key == id) {
         ed.remove_reference(id);
     } else {
@@ -518,50 +507,41 @@ fn model_list(t: &Theme, c: &Chat, height: f32) -> El {
     body
 }
 
-fn layer_list(t: &Theme, ed: &Editor, height: f32) -> El {
+fn frame_list(t: &Theme, ed: &Editor, height: f32) -> El {
     let p = &ed.chat.picker;
+    let hits = frames(ed);
     let mut list =
         col().key("chat/options").w_full().max_h((height - 270.).clamp(93., 238.)).scroll(ScrollSpec::default());
-    for (i, id) in p.layers.iter().take(p.limit).enumerate() {
-        if !ed.doc.nodes.contains_key(id) {
-            continue;
-        }
-        let name = name(&ed.doc, id);
-        let parent = parent_name(ed, id);
-        let chosen = ed.chat.targets.contains(id);
-        let target = id.clone();
+    for (i, (id, title)) in hits.iter().take(p.limit).enumerate() {
+        let chosen = ed.chat.targets.iter().any(|key| key == id);
+        let target = (*id).to_owned();
         list = list.child(
             option(t, i, i == p.at)
-                .h(41.)
-                .label(name.clone())
+                .h(38.)
+                .label(title.clone())
                 .checked(chosen)
-                .child(el().size(25., 25.).center().radius(7.).fill(t.field).child(icon(
-                    glyph(&ed.doc, id),
-                    14.,
-                    t.ink,
-                )))
+                .child(icon("frame-tool", 15., if chosen { t.selection } else { t.muted_fg }))
                 .child(
-                    col()
+                    label(title.clone(), ty::MEDIUM, t.ink)
                         .grow(1.)
                         .min_w(0.)
-                        .gap(1.)
-                        .child(label(name, ty::MEDIUM, t.ink).truncate())
-                        .child(label(parent, ty::XS, t.muted_fg).truncate()),
+                        .truncate()
+                        .help_when_truncated(title.clone()),
                 )
                 .children(chosen.then(|| icon("check", 14., t.selection)))
-                .on_press(move |s: &mut App, tx: &mut Tx| pick_layer(s, &target, tx)),
+                .on_press(move |s: &mut App, tx: &mut Tx| pick_frame(s, &target, tx)),
         );
     }
-    if p.layers.is_empty() {
-        list = list.child(label(tr!("No matching layers"), ty::SM, t.muted_fg).padding(10.));
-    } else if p.layers.len() > p.limit {
+    if hits.is_empty() {
+        list = list.child(label(tr!("No matching frames"), ty::SM, t.muted_fg).padding(10.));
+    } else if hits.len() > p.limit {
         list = list.child(super::panel::action(t, "chat/more", "plus", tr!("Show more")).on_press(|s: &mut App| {
             if let Some(ed) = s.editor_mut() {
                 fill(ed, ed.chat.picker.limit + 80);
             }
         }));
     }
-    col().gap(6.).child(label(tr!("Layers"), ty::LABEL, t.muted_fg).pl(9.).pt(5.)).child(list)
+    col().gap(6.).child(label(tr!("Frames"), ty::LABEL, t.muted_fg).pl(9.).pt(5.)).child(list)
 }
 
 pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -572,7 +552,11 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !p.model && p.mention.is_none() {
         return false;
     }
-    let count = if p.model { models(&ed.chat).count() } else { p.layers.len().min(p.limit) };
+    if p.mention.is_some() && !ev.mods.is_empty() {
+        return false;
+    }
+    let hits = if p.model { Vec::new() } else { frames(ed) };
+    let count = if p.model { models(&ed.chat).count() } else { hits.len().min(p.limit) };
     match ev.key {
         Key::Escape => {
             close(s);
@@ -586,8 +570,8 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Enter | Key::Tab if p.mention.is_some() => {
-            if let Some(id) = p.layers.get(p.at).cloned() {
-                pick_layer(s, &id, tx);
+            if let Some(id) = hits.get(p.at).map(|(id, _)| (*id).to_owned()) {
+                pick_frame(s, &id, tx);
             }
             true
         }
@@ -613,7 +597,7 @@ pub(crate) fn overlay(t: &Theme, ed: &Editor, height: f32) -> Option<El> {
     if !ed.left_open || ed.left != LeftTab::Chat || c.choosing || (!p.model && p.mention.is_none()) {
         return None;
     }
-    let content = if p.model { model_list(t, c, height) } else { layer_list(t, ed, height) };
+    let content = if p.model { model_list(t, c, height) } else { frame_list(t, ed, height) };
     let [a, b, d] = elevation(t);
     let panel = col()
         .key("chat/popover")
@@ -656,28 +640,55 @@ mod tests {
     }
 
     #[test]
-    fn layer_search_includes_folded_descendants_and_keeps_distinct_ids() {
+    fn mentions_offer_only_named_frames_on_the_active_page() {
         let mut app = App::init_at(":memory:".into(), true);
         app.create_named("Contacts");
         app.with_editor(|ed, db| {
-            let html =
-                "<div data-name='Inbox'><span>Jenny</span></div><div data-name='Contacts'><span>Jenny</span></div>";
-            let plan =
-                ed.doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("two frames");
+            let html = "<div data-name='Inbox'><span data-name='Profile name'>Jenny</span></div><div data-name='Profile'><span>Jenny</span></div><div>Loose text</div>";
+            let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("frames");
             let roots = plan.roots;
-            ed.transact(db, sheet_model::Transaction::new("seed", plan.operations));
-            ed.collapsed.extend(roots.clone());
-            let found = matches(ed, "Jenny", 80);
-            assert_eq!(found.len(), 2);
-            assert!(contains(&ed.doc, &roots[0], &found[0]));
-            assert!(contains(&ed.doc, &roots[1], &found[1]));
-            ed.chat.enabled = true;
+            ed.transact(db,sheet_model::Transaction::new("Seed", plan.operations));
+            ed.chat.draft=TextEdit::new("@");
+            fill(ed,80);
+            assert_eq!(frames(ed), [(roots[0].as_str(),"Inbox".into()),(roots[1].as_str(),"Profile".into())]);
+            ed.chat.draft=TextEdit::new("@PRO");
+            fill(ed,80);
+            assert_eq!(frames(ed),[(roots[1].as_str(),"Profile".into())]);
+            ed.add_page(db);
+            assert!(frames(ed).is_empty());
+            ed.add_frame(db,100.,100.,"Project");
+            assert_eq!(frames(ed),[(ed.selected.as_deref().expect("frame"),"Project".into())]);
+            ed.switch_page(None);
+            assert_eq!(frames(ed)[0].0,roots[1]);
+            ed.chat.enabled=true;
             ed.show_chat();
-            ed.chat.targets = found.clone();
-            ed.select(Some(found[1].clone()));
-            ed.remove_reference(&found[1]);
-            assert_eq!(ed.chat.targets, found[..1]);
+            ed.chat.targets=roots[..2].to_vec();
+            ed.select(Some(roots[1].clone()));
+            ed.remove_reference(&roots[1]);
+            assert_eq!(ed.chat.targets,roots[..1]);
             assert!(ed.selected.is_none());
         });
+    }
+
+    #[test]
+    fn shift_enter_and_moving_the_caret_never_pick_a_stale_frame() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create_named("Contacts");
+        app.with_editor(|ed, db| {
+            ed.add_frame(db, 100., 100., "Inbox");
+            ed.select(None);
+            ed.show_chat();
+            ed.chat.draft = TextEdit::new("@Inbox");
+            fill(ed, 80);
+        });
+        let mut tx = Tx::default();
+        let event = KeyEvent { key: Key::Enter, mods: rune::Mods { shift: true, ..Default::default() } };
+        assert!(!key(&mut app, &event, &mut tx));
+        let id = app.editor().expect("open").page_frames().next().expect("inbox").to_owned();
+        app.editor_mut().expect("open").chat.draft.set_selection(0, 0);
+        pick_frame(&mut app, &id, &mut tx);
+        assert!(app.editor().expect("open").selected.is_none());
+        changed(&mut app, &mut tx);
+        assert!(!app.editor().expect("open").chat.picker.open());
     }
 }
