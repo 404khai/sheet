@@ -159,6 +159,7 @@ pub struct Prefs {
     pub onboarded: bool,
     /// Whether the version control tour has appeared, so it shows once.
     pub git_tour_seen: bool,
+    pub seen_releases: std::collections::BTreeSet<String>,
     /// The store opened from Sheet. Installation itself happens in Chrome.
     pub web_capture_opened: bool,
     /// Earliest time to show the Home reminder again, in Unix milliseconds.
@@ -210,6 +211,7 @@ impl Default for Prefs {
             theme: ThemeChoice::System, accent: Accent::Mono, language: Language::default(), app_icon: AppIcon::default(), automatic_updates: true, background_agents: true, vibrancy: true,
             agent_transport: AgentTransport::Http, liquid_glass: true, always_show_title_bar: true, global_assets: false, device_frames: false, layers_w: LAYERS_W,
             inspector_w: INSPECTOR_W, onboarded: false, git_tour_seen: false, web_capture_opened: false,
+            seen_releases: Default::default(),
             web_capture_snoozed_until_ms: 0, ui_scale: 1.0,
         }
     }
@@ -243,6 +245,7 @@ impl Prefs {
             layers_w: dimension("layersWidth", LAYERS_W),
             inspector_w: dimension("inspectorWidth", INSPECTOR_W),
             onboarded: v["onboarded"].as_bool().unwrap_or(false),
+            seen_releases: v["seenReleases"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect(),
             git_tour_seen: v["gitTourSeen"].as_bool().unwrap_or(false),
             web_capture_opened: v["webCaptureOpened"].as_bool().unwrap_or(false),
             web_capture_snoozed_until_ms: v["webCaptureSnoozedUntilMs"].as_i64().unwrap_or(0),
@@ -265,6 +268,7 @@ impl Prefs {
             "alwaysShowTitleBar": self.always_show_title_bar,
             "layersWidth": self.layers_w.round(),
             "inspectorWidth": self.inspector_w.round(), "onboarded": self.onboarded, "gitTourSeen": self.git_tour_seen, "uiScale": self.ui_scale,
+            "seenReleases": self.seen_releases,
             "webCaptureOpened": self.web_capture_opened,
             "webCaptureSnoozedUntilMs": self.web_capture_snoozed_until_ms,
         })).map_err(|e| e.to_string())?;
@@ -531,8 +535,10 @@ fn about(t: &Theme, app: &App) -> El {
         .child(label(tr!("Local data"), ty::MEDIUM, t.ink))
         .child(copy_field(t, "settings/path/copy", tr!("Copy database path"), &display.display().to_string(), path.display().to_string())
             .w_full().mt(6.0));
-    col().w_full().child(identity.mb(8.0))
-        .child(crate::web_capture::setting(t, &app.web_capture_store)).child(rule(t))
+    let body = col().w_full().child(identity.mb(8.0));
+    #[cfg(not(target_arch = "wasm32"))]
+    let body = if let Some(link) = crate::whats_new::about(t) { body.child(link).child(rule(t)) } else { body };
+    body.child(crate::web_capture::setting(t, &app.web_capture_store)).child(rule(t))
         .child(update_settings(t, app)).child(rule(t)).child(data)
 }
 

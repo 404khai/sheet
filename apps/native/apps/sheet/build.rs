@@ -15,13 +15,9 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=sheet=-Wl,-sectcreate,__TEXT,__info_plist,{plist}");
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        embed_resource::compile_for(
-            "icons/sheet.rc",
-            ["sheet"],
-            embed_resource::ParamsIncludeDirs(["icons"]),
-        )
-        .manifest_required()
-        .expect("could not embed Sheet's Windows app icon");
+        embed_resource::compile_for("icons/sheet.rc", ["sheet"], embed_resource::ParamsIncludeDirs(["icons"]))
+            .manifest_required()
+            .expect("could not embed Sheet's Windows app icon");
     }
 }
 
@@ -42,8 +38,12 @@ fn release_notes(out: &std::path::Path) {
     };
     let mut notes = String::from("vec![");
     for (i, row) in rows.iter().enumerate() {
-        let field = |key: &str| row[key].as_str().filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| panic!("{path}, entry {} needs a nonempty {key}", i + 1));
+        let field = |key: &str| {
+            row[key]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| panic!("{path}, entry {} needs a nonempty {key}", i + 1))
+        };
         let (icon, title, detail) = (field("icon"), field("title"), field("detail"));
         // Rust string escaping keeps the JSON plain data. tr! validates the
         // English keys at compile time and resolves the chosen locale at view time.

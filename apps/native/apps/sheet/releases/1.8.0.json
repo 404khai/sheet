@@ -12,7 +12,7 @@
   {
     "icon": "component",
     "title": "Responsive components",
-    "detail": "Adapt linked components to their container and export them as React TSX."
+    "detail": "Fit components to their container and export React TSX."
   },
   {
     "icon": "play",
