@@ -154,23 +154,52 @@ struct Source {
 
 impl Source {
     fn render(self, focus: Option<&str>, images: &Images) -> Option<[Pixels; 2]> {
-        // Never fit unrelated frames together. Use a single local crop for
-        // this change, shared between both revisions even for a long move.
-        let page = focus
-            .and_then(|id| {
-                self.docs.iter().rev().find(|doc| doc.nodes.contains_key(id)).map(|doc| sheet_render::page_of(doc, id))
-            })
-            .unwrap_or(self.page);
+        // Never fit unrelated frames together. On the same page, share one local
+        // crop across both revisions; across pages, use matching crop dimensions
+        // centered on each revision's own painted bounds.
         let images = images.synchronous();
-        let trees = self.docs.each_ref().map(|doc| sheet_render::lay_out(doc, &page, &images));
-        let crop = region(self.docs.iter().zip(&trees).filter_map(|(doc, (styled, layout))| match focus {
+        let [a, b] = self.docs;
+        let pages = match focus {
+            Some(id) => {
+                let pa = a.nodes.contains_key(id).then(|| sheet_render::page_of(&a, id));
+                let pb = b.nodes.contains_key(id).then(|| sheet_render::page_of(&b, id));
+                let fallback = pb.clone().or_else(|| pa.clone()).unwrap_or_else(|| self.page.clone());
+                [pa.unwrap_or_else(|| fallback.clone()), pb.unwrap_or(fallback)]
+            }
+            None => [self.page.clone(), self.page.clone()],
+        };
+        let left = sheet_render::lay_out(&a, &pages[0], &images);
+        let right = sheet_render::lay_out(&b, &pages[1], &images);
+        let rect_of = |doc: &Document, (styled, layout): &(sheet_css::StyledTree, sheet_layout::Layout)| match focus {
             Some(id) => painted(doc, styled, layout, id),
             None => sheet_render::content_bounds(layout),
-        }))?;
-        let [left, right] = trees;
-        let [a, b] = self.docs;
-        let draw = |doc, tree| sheet_render::capture::review_tile(doc, tree, &page, crop, &images).ok();
-        Some([draw(a, left)?, draw(b, right)?])
+        };
+        let [ra, rb] = [rect_of(&a, &left), rect_of(&b, &right)];
+        let [crop_a, crop_b] = if pages[0] == pages[1] {
+            let crop = region([ra, rb].into_iter().flatten())?;
+            [crop, crop]
+        } else {
+            let ca = ra.and_then(|r| region(std::iter::once(r)));
+            let cb = rb.and_then(|r| region(std::iter::once(r)));
+            match (ra, ca, rb, cb) {
+                (Some([ax, ay, aw, ah]), Some(ca), Some([bx, by, bw, bh]), Some(cb)) => {
+                    let width = ca[2].max(cb[2]);
+                    let height = ca[3].max(cb[3]);
+                    [
+                        [ax + (aw - width) * 0.5, ay + (ah - height) * 0.5, width, height],
+                        [bx + (bw - width) * 0.5, by + (bh - height) * 0.5, width, height],
+                    ]
+                }
+                _ => {
+                    let crop = ca.or(cb)?;
+                    [crop, crop]
+                }
+            }
+        };
+        Some([
+            sheet_render::capture::review_tile(a, left, &pages[0], crop_a, &images).ok()?,
+            sheet_render::capture::review_tile(b, right, &pages[1], crop_b, &images).ok()?,
+        ])
     }
 }
 
@@ -276,11 +305,17 @@ impl Review {
 
 impl Turn {
     pub fn review(&mut self, db: &Db, images: &Images) {
-        let edits: Vec<_> = self
+        let mut completed: Vec<(u64, usize)> = self
             .steps
-            .iter_mut()
-            .filter(|s| s.status.as_deref() == Some("completed"))
-            .flat_map(|s| std::mem::take(&mut s.files))
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.status.as_deref() == Some("completed") && !s.files.is_empty())
+            .map(|(idx, s)| (self.file_seq.get(&s.id).copied().unwrap_or(0), idx))
+            .collect();
+        completed.sort_by_key(|&(seq, idx)| (seq, idx));
+        let edits: Vec<_> = completed
+            .into_iter()
+            .flat_map(|(_, idx)| std::mem::take(&mut self.steps[idx].files))
             .collect();
         let canvas = self.review.before.take().and_then(|before| {
             let (to, after) = db.live_document(&before.doc.id).ok()?;
@@ -666,6 +701,48 @@ mod tests {
         ]);
         assert_eq!(report.len(), 1);
         assert_eq!((report[0].plus, report[0].minus), (2, 1));
+    }
+
+    #[test]
+    fn out_of_order_completed_steps_aggregate_file_edits_by_completion_order() {
+        let mut turn = Turn {
+            id: "t".into(),
+            review: Review::default(),
+            question: String::new(),
+            selection: String::new(),
+            attachments: vec![],
+            reply: String::new(),
+            steps: vec![],
+            file_seq: Default::default(),
+            next_file_seq: 0,
+            expanded: false,
+            seconds: 0,
+            stop: None,
+        };
+        let tool = |id: &str, status: Option<&str>, edit: Option<(&str, &str)>| sheet_acp::Tool {
+            id: id.into(),
+            title: None,
+            status: status.map(str::to_owned),
+            files: edit
+                .map(|(a, b)| vec![FileEdit { path: "f.css".into(), before: a.into(), after: b.into() }])
+                .unwrap_or_default(),
+        };
+        turn.tool(tool("a", Some("in_progress"), None));
+        turn.tool(tool("b", Some("in_progress"), None));
+        turn.tool(tool("b", Some("completed"), Some(("x", "y"))));
+        turn.tool(tool("a", Some("completed"), Some(("y", "z"))));
+        let mut completed: Vec<(u64, usize)> = turn
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.status.as_deref() == Some("completed") && !s.files.is_empty())
+            .map(|(idx, s)| (turn.file_seq.get(&s.id).copied().unwrap_or(0), idx))
+            .collect();
+        completed.sort_by_key(|&(seq, idx)| (seq, idx));
+        let edits: Vec<_> = completed.into_iter().flat_map(|(_, idx)| std::mem::take(&mut turn.steps[idx].files)).collect();
+        let report = files(edits);
+        assert_eq!(report.len(), 1);
+        assert_eq!((report[0].plus, report[0].minus), (1, 1));
     }
 
     #[test]

@@ -86,6 +86,8 @@ struct Turn {
     attachments: Vec<Attachment>,
     reply: String,
     steps: Vec<Tool>,
+    file_seq: std::collections::HashMap<String, u64>,
+    next_file_seq: u64,
     expanded: bool,
     seconds: u64,
     stop: Option<String>,
@@ -93,17 +95,28 @@ struct Turn {
 
 impl Turn {
     fn tool(&mut self, update: Tool) {
-        if let Some(step) = self.steps.iter_mut().find(|t| t.id == update.id) {
+        let id = update.id.clone();
+        let has_files = !update.files.is_empty();
+        let completed = update.status.as_deref() == Some("completed");
+        if let Some(step) = self.steps.iter_mut().find(|t| t.id == id) {
             if update.title.is_some() {
                 step.title = update.title;
             }
             if update.status.is_some() {
                 step.status = update.status;
             }
-            if !update.files.is_empty() {
+            if has_files {
                 step.files = update.files;
             }
+            if has_files || (completed && !step.files.is_empty()) {
+                self.next_file_seq += 1;
+                self.file_seq.insert(id, self.next_file_seq);
+            }
         } else {
+            if has_files {
+                self.next_file_seq += 1;
+                self.file_seq.insert(id, self.next_file_seq);
+            }
             self.steps.push(update);
         }
     }
@@ -325,6 +338,8 @@ impl Editor {
             attachments,
             reply: String::new(),
             steps: vec![],
+            file_seq: Default::default(),
+            next_file_seq: 0,
             expanded: false,
             seconds: 0,
             stop: None,

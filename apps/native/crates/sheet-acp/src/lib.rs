@@ -72,7 +72,6 @@ pub fn discover(home: &Path) -> Vec<Provider> {
         (Agent::GithubCopilot, "copilot", &["--acp", "--stdio"]),
         (Agent::GrokBuild, "grok", &["agent", "stdio"]),
         (Agent::Antigravity, "agy", &["acp"]),
-        (Agent::Pi, "pi-acp", &[]),
     ];
     commands
         .iter()

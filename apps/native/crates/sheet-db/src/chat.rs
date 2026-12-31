@@ -3,9 +3,56 @@
 use crate::{Db, DbError, EditorFocus, now_ms, sql};
 use rusqlite::{OptionalExtension, params};
 use sheet_model::Document;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+fn retiring_by_path() -> &'static Mutex<HashMap<PathBuf, HashSet<String>>> {
+    static MAP: OnceLock<Mutex<HashMap<PathBuf, HashSet<String>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn db_key(conn: &rusqlite::Connection) -> Option<PathBuf> {
+    let path = conn.path()?;
+    if path.is_empty() { return None; }
+    Some(PathBuf::from(path))
+}
 
 impl Db {
+    fn mark_retiring(&self, chat: &str) {
+        self.retiring_chats.borrow_mut().insert(chat.to_owned());
+        if let Some(key) = db_key(&self.conn)
+            && let Ok(mut map) = retiring_by_path().lock()
+        {
+            map.entry(key).or_default().insert(chat.to_owned());
+        }
+    }
+
+    fn clear_retiring(&self, chat: &str) {
+        self.retiring_chats.borrow_mut().remove(chat);
+        if let Some(key) = db_key(&self.conn)
+            && let Ok(mut map) = retiring_by_path().lock()
+            && let Some(set) = map.get_mut(&key)
+        {
+            set.remove(chat);
+            if set.is_empty() {
+                map.remove(&key);
+            }
+        }
+    }
+
+    fn is_retiring(&self, chat: &str) -> bool {
+        if self.retiring_chats.borrow().contains(chat) {
+            return true;
+        }
+        db_key(&self.conn).is_some_and(|key| {
+            retiring_by_path()
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&key).map(|set| set.contains(chat)))
+                .unwrap_or(false)
+        })
+    }
     /// This runs on the UI thread after a reply. Avoid loading or deserializing
     /// the transactions until an actual undo requests them.
     pub fn chat_owns_range(&self, design: &str, tag: &str, from: i64, to: i64) -> Result<bool, DbError> {
@@ -34,16 +81,16 @@ impl Db {
             )
             .map_err(sql("set the chat selection"))?;
         // A new turn in the same session supersedes any deferred deletion.
-        self.retiring_chats.borrow_mut().remove(chat);
+        self.clear_retiring(chat);
         Ok(())
     }
 
     pub fn finish_chat(&self, chat: &str) -> Result<(), DbError> {
         let result = self.try_write(|| self.delete_chat(chat));
         if result.is_err() {
-            self.retiring_chats.borrow_mut().insert(chat.to_owned());
+            self.mark_retiring(chat);
         } else {
-            self.retiring_chats.borrow_mut().remove(chat);
+            self.clear_retiring(chat);
         }
         result
     }
@@ -57,14 +104,30 @@ impl Db {
     /// attempt at exit gets the normal SQLite busy timeout.
     pub fn retry_chat_cleanup(&self, quitting: bool) -> bool {
         let mut pending = self.retiring_chats.borrow_mut();
+        let key = db_key(&self.conn);
         pending.retain(|tag| {
             let removed = if quitting { self.delete_chat(tag) } else { self.try_write(|| self.delete_chat(tag)) };
+            if removed.is_ok()
+                && let Some(ref key) = key
+                && let Ok(mut map) = retiring_by_path().lock()
+                && let Some(set) = map.get_mut(key)
+            {
+                set.remove(tag);
+                if set.is_empty() {
+                    map.remove(key);
+                }
+            }
             removed.is_err()
         });
         !pending.is_empty()
     }
 
     pub fn chat_turn(&self, chat: &str) -> Result<(String, EditorFocus), DbError> {
+        if self.is_retiring(chat) {
+            return Err(DbError::Invalid(
+                "This chat request is no longer active. Send a new message in Sheet.".into(),
+            ));
+        }
         let (turn, design_id, page_id, ids): (String, String, Option<String>, String) = self
             .conn
             .query_row(
@@ -129,8 +192,24 @@ pub(super) fn check(before: &Document, after: &Document, selection: &[String]) -
             }
         }
         for (id, instance) in old.instances.iter() {
-            if new.instances.get(id) != Some(instance) && !inside(old, &instance.root_id, &roots) {
+            let other = new.instances.get(id);
+            if other == Some(instance) || inside(old, &instance.root_id, &roots) {
+                continue;
+            }
+            let Some(other) = other else {
                 return Err(outside());
+            };
+            let mut old_base = instance.clone();
+            let mut new_base = other.clone();
+            old_base.overrides.clear();
+            new_base.overrides.clear();
+            if old_base != new_base {
+                return Err(outside());
+            }
+            for (node_id, ov) in &instance.overrides {
+                if other.overrides.get(node_id) != Some(ov) && !inside(old, node_id, &roots) {
+                    return Err(outside());
+                }
             }
         }
     }
@@ -258,5 +337,80 @@ mod tests {
         let active_author = format!("Claude#chat_one@{active_turn}");
         db.apply(&id, 1, &patch("Fresh"), &active_author).expect("active turn write");
         assert!(db.chat_owns_range(&id, "chat_one", 1, 2).expect("owns range"));
+    }
+
+    #[test]
+    fn busy_finish_immediately_rejects_pending_writes_after_lock_release() {
+        let dir = tempfile::tempdir().expect("library");
+        let path = dir.path().join("chat.db");
+        let db = Db::open(&path).expect("open");
+        let second = Db::open(&path).expect("second db");
+        let writer = rusqlite::Connection::open(&path).expect("locker");
+        let id = db.create("One frame").expect("design").id;
+        let plan = db
+            .get(&id)
+            .expect("design")
+            .document
+            .import_html("<div><span>Alpha</span></div>", sheet_model::html::Target::Append { parent: None })
+            .expect("html");
+        let root = plan.roots[0].clone();
+        db.apply(&id, 0, &Transaction::new("Seed", plan.operations), "editor").expect("seed");
+        let (_, doc) = db.live_document(&id).expect("saved");
+        let text_a = doc.nodes.iter().find(|(_, n)| matches!(n, Node::Text(_))).expect("text").0.clone();
+        let focus = EditorFocus { design_id: id.clone(), selection: vec![root], page_id: None };
+        db.begin_chat("chat_busy", &focus).expect("start");
+        let (turn, _) = db.chat_turn("chat_busy").expect("turn");
+        let author = format!("Claude#chat_busy@{turn}");
+
+        writer.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        assert!(db.finish_chat("chat_busy").expect_err("busy").is_busy());
+        writer.execute_batch("ROLLBACK").expect("unlock");
+
+        let tx = Transaction::new(
+            "late",
+            vec![Operation::NodePatch { id: text_a, patch: NodePatch::Text { text: "Late".into() } }],
+        );
+        assert!(db.apply(&id, 1, &tx, &author).is_err());
+        assert!(second.apply(&id, 1, &tx, &author).is_err());
+        assert_eq!(db.live_document(&id).expect("unchanged").0, 1);
+    }
+
+    #[test]
+    fn override_edits_on_selected_instance_descendant_are_allowed() {
+        let mut before = Document::empty("d", "Demo", 0.);
+        let plan = before
+            .import_html("<div><span>Hello</span><span>Other</span></div>", sheet_model::html::Target::Append { parent: None })
+            .expect("html");
+        let root = plan.roots[0].clone();
+        before = before.apply(&Transaction::new("seed", plan.operations)).expect("seed").document;
+        let texts: Vec<String> = before
+            .nodes
+            .iter()
+            .filter_map(|(k, n)| matches!(n, Node::Text(_)).then(|| k.clone()))
+            .collect();
+        let (t1, t2) = (texts[0].clone(), texts[1].clone());
+        let inst = sheet_model::Instance {
+            id: "inst_1".into(),
+            component_id: "comp_1".into(),
+            root_id: root.clone(),
+            bindings: Default::default(),
+            overrides: Default::default(),
+            props: Default::default(),
+            source: None,
+            populated: false,
+        };
+        before.instances.insert("inst_1".into(), inst);
+
+        let mut after = before.clone();
+        after.instances.get_mut("inst_1").expect("inst").overrides.insert(t1.clone(), sheet_model::Override::Text { text: "Updated".into() });
+        check(&before, &after, &[t1.clone()]).expect("selected descendant override allowed");
+
+        let mut outside_ov = before.clone();
+        outside_ov.instances.get_mut("inst_1").expect("inst").overrides.insert(t2.clone(), sheet_model::Override::Text { text: "Other".into() });
+        assert!(check(&before, &outside_ov, &[t1.clone()]).is_err());
+
+        let mut prop_edit = before.clone();
+        prop_edit.instances.get_mut("inst_1").expect("inst").props.insert("label".into(), sheet_model::PropValue::Text("x".into()));
+        assert!(check(&before, &prop_edit, &[t1]).is_err());
     }
 }

@@ -23,7 +23,6 @@ Choose **Settings → Agents → Workspace → Canvas + Chat** in the desktop ap
 | GitHub Copilot CLI | `copilot --acp --stdio` |
 | Grok Build | `grok agent stdio` |
 | Antigravity | `agy acp` |
-| Pi | `pi-acp` |
 
 The chips above your message define the edit scope at send time. With chips present, Sheet rejects an entire transaction if it changes a different layer, a shared stylesheet or a component definition. Descendants of selected frames are included. Without chips, the whole open design is in scope. These checks cover writes through the chat’s Sheet MCP connection. They do not restrict separate external clients, direct file access or the agent’s other tools. If your adapter lacks HTTP support, configure Stdio in Settings.
 

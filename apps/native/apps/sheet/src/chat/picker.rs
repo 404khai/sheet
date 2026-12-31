@@ -160,6 +160,9 @@ pub(super) fn glyph(doc: &Document, id: &str) -> &'static str {
 
 fn fill(ed: &mut Editor, limit: usize) {
     ed.chat.picker = Picker { mention: query(&ed.chat.draft), limit, ..Default::default() };
+    if ed.chat.picker.mention.is_some() && frames(ed).is_empty() {
+        ed.chat.picker.mention = None;
+    }
 }
 
 pub(super) fn changed(s: &mut App, tx: &mut Tx) {
@@ -573,9 +576,11 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Enter | Key::Tab if p.mention.is_some() => {
-            if count > 0
-                && let Some(id) = hits.get(active).map(|(id, _)| (*id).to_owned())
-            {
+            if count == 0 {
+                close(s);
+                return false;
+            }
+            if let Some(id) = hits.get(active).map(|(id, _)| (*id).to_owned()) {
                 pick_frame(s, &id, tx);
             }
             true
@@ -695,5 +700,26 @@ mod tests {
         assert!(app.editor().expect("open").selected.is_none());
         changed(&mut app, &mut tx);
         assert!(!app.editor().expect("open").chat.picker.open());
+    }
+
+    #[test]
+    fn no_hit_mention_closes_picker_for_enter_and_reopens_on_backspace() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create_named("Contacts");
+        app.with_editor(|ed, db| {
+            ed.add_frame(db, 100., 100., "Inbox");
+            ed.select(None);
+            ed.show_chat();
+            ed.chat.draft = TextEdit::new("@zzz");
+        });
+        let mut tx = Tx::default();
+        changed(&mut app, &mut tx);
+        assert!(!app.editor().expect("open").chat.picker.open());
+        let enter = KeyEvent { key: Key::Enter, mods: rune::Mods::default() };
+        assert!(!key(&mut app, &enter, &mut tx));
+
+        app.editor_mut().expect("open").chat.draft = TextEdit::new("@");
+        changed(&mut app, &mut tx);
+        assert!(app.editor().expect("open").chat.picker.open());
     }
 }

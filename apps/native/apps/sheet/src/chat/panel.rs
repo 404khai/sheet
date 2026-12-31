@@ -739,8 +739,7 @@ pub(crate) fn setup(t: &Theme, agent: sheet_setup::Agent, installed: bool) -> El
     let package = match agent {
         Agent::ClaudeCode => "@agentclientprotocol/claude-agent-acp",
         Agent::Codex => "@agentclientprotocol/codex-acp",
-        Agent::Pi => "pi-acp",
-        Agent::VsCode | Agent::PrimeAgent => return label(tr!("External only"), ty::SM, t.muted_fg),
+        Agent::VsCode | Agent::PrimeAgent | Agent::Pi => return label(tr!("External only"), ty::SM, t.muted_fg),
         _ => return label(tr!("Install the CLI to chat"), ty::SM, t.muted_fg),
     };
     let command = format!("npm install -g {package}");
