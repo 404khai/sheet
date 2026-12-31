@@ -205,6 +205,10 @@ impl FrameNav {
         self.live = None;
     }
 
+    pub(crate) fn set_live_overview(&mut self) {
+        self.live = Some(None);
+    }
+
     fn open(&mut self, popover: Popover) {
         // A pinned preview comes back when the popover closes.
         if !self.pinned { self.dismiss(); }
@@ -295,6 +299,7 @@ impl Editor {
             if self.playable_root(&id) {
                 self.activate_inline(id.clone(), tx);
             } else {
+                self.clear_inline_focus(tx);
                 self.nav.live = Some(Some(id.clone()));
             }
         } else {
@@ -317,9 +322,10 @@ impl Editor {
     }
 
     /// Pulls back to the whole page, with no frame picked out.
-    pub(crate) fn go_to_overview(&mut self) {
+    pub(crate) fn go_to_overview(&mut self, tx: &mut Tx) {
         if self.presenting() { return; }
         if self.live_canvas {
+            self.clear_inline_focus(tx);
             self.nav.live = Some(None);
         } else if self.selected.is_some() {
             self.select(None);
@@ -374,11 +380,11 @@ fn visit(s: &mut App, id: &str, tx: &mut Tx) {
     });
 }
 
-fn visit_overview(s: &mut App) {
+fn visit_overview(s: &mut App, tx: &mut Tx) {
     s.with_editor(|ed, db| {
         ed.commit_canvas_text(db);
         ed.nav.close();
-        ed.go_to_overview();
+        ed.go_to_overview(tx);
     });
 }
 

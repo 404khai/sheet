@@ -79,12 +79,13 @@ fn tile_key(page: &PageId) -> String {
 }
 
 /// Shows another page whole, wherever its camera was left.
-fn switch(s: &mut App, page: PageId) {
+fn switch(s: &mut App, page: PageId, tx: &mut Tx) {
     s.with_editor(|ed, db| {
         ed.commit_canvas_text(db);
+        if ed.canvas_text.is_some() { return; }
         ed.nav.close();
         ed.nav.dismiss();
-        ed.switch_page_overview(page);
+        ed.switch_page_overview(page, tx);
     });
 }
 
@@ -159,5 +160,5 @@ fn tile(t: &Theme, ed: &Editor, i: usize) -> El {
             if let Some(page) = to.and_then(|to| s.editor()?.lists().pages.get(to).map(|p| p.id.clone())) { focus(&page, true, tx); }
             true
         })
-        .on_press(move |s: &mut App| switch(s, to.clone()))
+        .on_press(move |s: &mut App, tx: &mut Tx| switch(s, to.clone(), tx))
 }

@@ -33,6 +33,7 @@ pub(crate) struct FrameIndex {
 pub(super) struct Key {
     page: PageId,
     canvas_gen: u64,
+    live_gen: u64,
     trees: [usize; 2],
     comments: u64,
 }
@@ -86,6 +87,7 @@ impl Editor {
         let key = Key {
             page: self.page.clone(),
             canvas_gen: self.canvas_gen,
+            live_gen: self.live_gen,
             trees: [Arc::as_ptr(&self.styled) as usize, Arc::as_ptr(&self.layout) as usize],
             comments: self.nav.comments_gen,
         };

@@ -138,15 +138,19 @@ pub(super) fn picture(t: &Theme, ed: &Editor, frame: &Frame, [w, h]: [f32; 2], a
     }
 }
 
+pub(super) fn peek_key(t: &Theme, ed: &Editor, id: &str) -> FrameKey {
+    let stage = ed.stage_fill(t.canvas);
+    FrameKey {
+        design: ed.design.id.clone(), page: ed.page.clone(), frame: format!("peek/{id}"),
+        canvas_gen: ed.canvas_gen, frame_gen: ed.frame_gens.get(id).copied().unwrap_or(0),
+        dark: t.dark, stage: rune::Color { a: 1., ..t.canvas.mix(stage, stage.a) },
+    }
+}
+
 fn raster(t: &Theme, ed: &Editor, frame: &Frame, k: f32, ask: bool) -> Option<Pixels> {
     if !ed.nav.rasters || !ed.nav.peeks.enabled() { return None; }
     let &root = ed.layout.by_node.get(&frame.id)?;
-    let stage = ed.stage_fill(t.canvas);
-    let key = FrameKey {
-        design: ed.design.id.clone(), page: ed.page.clone(), frame: format!("peek/{}", frame.id),
-        canvas_gen: ed.canvas_gen, frame_gen: ed.frame_gens.get(&frame.id).copied().unwrap_or(0),
-        dark: t.dark, stage: rune::Color { a: 1., ..t.canvas.mix(stage, stage.a) },
-    };
+    let key = peek_key(t, ed, &frame.id);
     // Two device pixels a point is sharp on every display, and one size for all of them.
     let scale = k * 2.;
     let ready = ed.nav.peeks.get(&key, scale);

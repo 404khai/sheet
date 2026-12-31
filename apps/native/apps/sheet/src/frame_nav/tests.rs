@@ -712,12 +712,15 @@ fn only_the_frame_in_the_preview_is_ever_rasterized() {
         assert!(queued(&rt) <= 1, "one at a time while running along the ticks");
     }
     edit(&mut rt, |ed, _| { ed.nav.peeks.finish(); });
+    let last = frame(&rt, 12);
     for _ in 0..60 {
         rt.frame(STEP);
         std::thread::sleep(std::time::Duration::from_millis(2));
-        if queued(&rt) == 0 { break; }
+        let ready = editor(&rt).nav.peeks.latest(&super::preview::peek_key(&rt.state.view_theme.get(), editor(&rt), &last)).is_some();
+        if ready && queued(&rt) == 0 { break; }
     }
-    assert!(editor(&rt).nav.peeks.generation() > asked, "the last one hovered arrives");
+    let key = super::preview::peek_key(&rt.state.view_theme.get(), editor(&rt), &last);
+    assert!(editor(&rt).nav.peeks.generation() > asked && editor(&rt).nav.peeks.latest(&key).is_some(), "the last one hovered arrives");
 
     rt.pointer_move(700., 300.);
     rt.frame(0.3);
@@ -1162,7 +1165,7 @@ fn reentering_an_interactive_frame_in_live_clears_the_navigation_override() {
     assert_eq!(editor(&rt).current_frame(), Some(interactive.clone()));
 
     // Navigate to overview, then click directly back into the previously entered interactive frame.
-    edit(&mut rt, |ed, _| ed.go_to_overview());
+    rt.update(|app, tx| if let Some(ed) = app.editor_mut() { ed.go_to_overview(tx); });
     rest(&mut rt);
     assert_eq!(editor(&rt).current_frame(), None);
 
@@ -1181,7 +1184,7 @@ fn reentering_an_interactive_frame_in_live_clears_the_navigation_override() {
     assert_eq!(editor(&rt).frame_beside(false), Some(static_frame.clone()), "next frame steps from the re-entered frame");
 
     // Overview followed by hovering over the playable frame keeps overview; clicking its label activates it.
-    edit(&mut rt, |ed, _| ed.go_to_overview());
+    rt.update(|app, tx| if let Some(ed) = app.editor_mut() { ed.go_to_overview(tx); });
     rest(&mut rt);
     assert_eq!(editor(&rt).current_frame(), None);
     rt.pointer_move(sx, sy);
@@ -1192,6 +1195,83 @@ fn reentering_an_interactive_frame_in_live_clears_the_navigation_override() {
     rt.frame(STEP);
     assert_eq!(editor(&rt).current_frame(), Some(interactive), "clicking a playable frame title restores it as current");
     assert_eq!(editor(&rt).frame_beside(false), Some(static_frame), "next frame steps from the title-activated frame");
+}
+
+#[test]
+fn deselect_cancels_design_flight_and_active_page_pick_resets_to_overview() {
+    let mut rt = board(40, SIZE);
+    let key = tick(&rt, 9);
+    rt.click(&key);
+    for _ in 0..4 { rt.frame(STEP); }
+    assert!(editor(&rt).agent_motion.moving_camera());
+    rt.update(|app, tx| { crate::Command::Deselect.run(app, tx); });
+    rt.frame(STEP);
+    assert!(!editor(&rt).agent_motion.moving_camera(), "deselect cancels an active Design flight");
+
+    // Picking the active page from the page popover clears current-frame state and fits overview.
+    let first = frame(&rt, 0);
+    edit(&mut rt, |ed, _| ed.select(Some(first)));
+    settle(&mut rt);
+    open_pages(&mut rt);
+    rt.click("pages/tile/main");
+    settle(&mut rt);
+    assert_eq!(editor(&rt).selected, None);
+    assert!(editor(&rt).shows_overview());
+}
+
+#[test]
+fn navigating_to_static_frame_or_overview_releases_live_input_focus() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        insert(ed, db, concat!(
+            "<main data-name='Form' style='position:absolute;left:0;top:0;width:400px;height:300px;background:#dde'><input type='text' style='width:200px;height:40px'></main>",
+            "<main data-name='Static' style='position:absolute;left:480px;top:0;width:400px;height:300px;background:#edd'><p>Note</p></main>",
+            "<main data-name='Third' style='position:absolute;left:960px;top:0;width:400px;height:300px;background:#ded'><p>End</p></main>",
+        ));
+        ed.left_open = false;
+        ed.select(None);
+        ed.fitted = false;
+    });
+    let mut rt = runtime(app, SIZE);
+    rest(&mut rt);
+    let form = frame(&rt, 0);
+    let static_frame = frame(&rt, 1);
+    let third = frame(&rt, 2);
+
+    rt.update(|app, tx| {
+        let mut f = |ed: &mut Editor, db: &sheet_db::Db| ed.enter_live_canvas(db, tx);
+        app.with_editor(&mut f);
+    });
+    rt.frame(STEP);
+    rt.update({
+        let form = form.clone();
+        move |app, tx| if let Some(ed) = app.editor_mut() { ed.go_to_frame(form, tx); }
+    });
+    rest(&mut rt);
+
+    // Click inside the input so Live holds focused prototype input state.
+    let [fx, fy, ..] = editor(&rt).displayed_rect(&form).expect("rect");
+    let [vx, vy, ..] = editor(&rt).viewport;
+    let [px, py] = editor(&rt).pan;
+    let zoom = editor(&rt).zoom;
+    let (ix, iy) = (vx + px + (fx + 40.) * zoom, vy + py + (fy + 20.) * zoom);
+    rt.pointer_down(ix, iy);
+    rt.frame(STEP);
+    rt.pointer_up(ix, iy);
+    rt.frame(STEP);
+    assert!(editor(&rt).prototype.as_ref().and_then(|p| p.focused.as_ref()).is_some(), "input focused in Live");
+
+    // Navigate to static frame: prototype focus releases so pressing N steps to Third.
+    rt.update({
+        let static_frame = static_frame.clone();
+        move |app, tx| if let Some(ed) = app.editor_mut() { ed.go_to_frame(static_frame, tx); }
+    });
+    rest(&mut rt);
+    assert!(editor(&rt).prototype.as_ref().and_then(|p| p.focused.as_ref()).is_none());
+    press(&mut rt, Key::Text("n".into()), Mods::default());
+    rest(&mut rt);
+    assert_eq!(editor(&rt).current_frame(), Some(third));
 }
 
 #[test]

@@ -1752,6 +1752,7 @@ impl Editor {
             return false;
         }
         self.images_seen = g;
+        self.nav.peeks.clear();
         if self.layout_awaits || self.motion_frame.is_some() || self.prototype.is_some() {
             self.keep_drafts(|ed| {
                 ed.clear_motion_frame();
@@ -2105,13 +2106,23 @@ impl Editor {
 
     /// Switches to `page` and fits it whole. When clearing the selection will close a docked
     /// inspector on the next layout pass, wait for that wider viewport to do the final fit.
-    pub(crate) fn switch_page_overview(&mut self, page: PageId) {
+    pub(crate) fn switch_page_overview(&mut self, page: PageId, tx: &mut rune::Tx) {
         #[cfg(target_os = "macos")]
         let docked = |e: &Self| e.inspector_open() && e.docked_inspector();
         #[cfg(not(target_os = "macos"))]
         let docked = |e: &Self| e.inspector_open();
         let had_docked = docked(self);
-        self.switch_page(page);
+        if self.page == page {
+            self.agent_motion.pause_follow();
+            if self.live_canvas {
+                self.clear_inline_focus(tx);
+                self.nav.set_live_overview();
+            } else if self.selected.is_some() {
+                self.select(None);
+            }
+        } else {
+            self.switch_page(page);
+        }
         self.fit();
         if had_docked && !docked(self) {
             self.page_cameras.remove(&self.page);

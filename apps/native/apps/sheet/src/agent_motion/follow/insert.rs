@@ -124,7 +124,12 @@ impl Editor {
 
     pub(super) fn step_insert(&mut self, mut insert: InsertReveal, tx: &mut Tx) -> bool {
         let navigates = insert.target.navigates();
-        let away = if navigates { self.presenting() } else { self.prototype.is_some() || self.selected != insert.id };
+        let away = if navigates {
+            self.presenting()
+                || matches!(&insert.target, Target::Frame(id) if !self.live_canvas && self.current_frame().as_deref() != Some(id.as_str()))
+        } else {
+            self.prototype.is_some() || self.selected != insert.id
+        };
         if away || self.canvas_text.is_some()
             || matches!(&insert.target, Target::Selection { others, .. } if *others != self.additional_selection)
         {

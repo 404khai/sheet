@@ -138,6 +138,20 @@ impl Editor {
         if self.hovered.as_ref().is_some_and(|id| *id != play.current) { Cursor::Pointer } else { Cursor::Default }
     }
 
+    /// Clears transient Live focus and press state for editor navigation without dispatching
+    /// prototype blur actions that could replace the requested destination.
+    pub(crate) fn clear_inline_focus(&mut self, tx: &mut Tx) {
+        if let Some(mut play) = self.prototype.take() {
+            play.focused = None;
+            play.key_focus = false;
+            play.hovered = None;
+            play.press(None);
+            play.refresh(self, tx.clock());
+            self.invalidate_play(&mut play);
+            self.show_prototype(play);
+        }
+    }
+
     /// Capture the press for its entire lifetime, including a release outside
     /// the frame. An empty part of the canvas is always available to drag.
     pub(crate) fn inline_drag(&mut self, at: [f32; 2], drag: &Drag, tx: &mut Tx) {
