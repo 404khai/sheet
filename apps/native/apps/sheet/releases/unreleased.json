@@ -8,5 +8,10 @@
     "icon": "droplet",
     "title": "Penpot gradients import",
     "detail": "Linear and radial gradient fills from Penpot files now become CSS gradients on import."
+  },
+  {
+    "icon": "grid",
+    "title": "Place things on CSS grids",
+    "detail": "grid-template-areas, grid-area, grid-column and grid-row now pin children to named areas and line spans instead of being ignored."
   }
 ]

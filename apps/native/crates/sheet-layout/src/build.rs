@@ -391,6 +391,35 @@ impl<'a> Builder<'a> {
             return None;
         }
         let mut style = map(s, outer, in_flex_or_grid, &mut self.tree.lengths);
+        if let Some(area) = s.grid.as_ref().and_then(|grid| grid.area.as_deref()) {
+            let mut container = node.parent;
+            while let Some(parent) = container {
+                if self.style(parent).display == Display::Contents {
+                    container = self.st.nodes[parent].parent;
+                } else {
+                    break;
+                }
+            }
+            let bounds = container
+                .and_then(|parent| self.st.nodes[parent].style.grid.as_ref())
+                .and_then(|grid| grid.area_bounds(area));
+            if let Some((r0, c0, r1, c1)) = bounds
+                && let Some(grid) = s.grid.as_ref()
+            {
+                if !grid.row_set.0 {
+                    style.grid_row.start = line((r0 + 1) as i16);
+                }
+                if !grid.row_set.1 {
+                    style.grid_row.end = line((r1 + 1) as i16);
+                }
+                if !grid.column_set.0 {
+                    style.grid_column.start = line((c0 + 1) as i16);
+                }
+                if !grid.column_set.1 {
+                    style.grid_column.end = line((c1 + 1) as i16);
+                }
+            }
+        }
         let tag = self.tag(i);
         let attrs = &node.attributes;
         let (id, content) = match tag {
