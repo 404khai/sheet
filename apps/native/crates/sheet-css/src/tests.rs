@@ -2169,4 +2169,16 @@ fn grid_template_areas_use_css_whitespace_and_template_names() {
         styled.nodes[root].style.grid.as_ref().expect("grid").areas,
         vec![vec![Some("left".to_owned()), Some("right".to_owned())]],
     );
+
+    let document = Document::empty("d", "Areas", 0.0);
+    let plan = document
+        .import_html(
+            "<style>.a { grid-template-areas: \"left right\" } .a { grid-template-areas: initial }</style><div class='a'></div>",
+            sheet_model::html::Target::Append { parent: None },
+        )
+        .expect("import");
+    let document = document.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let styled = StyledTree::build(&document, &document.roots, Env { viewport: (800., 600.) });
+    let root = styled.by_id[&document.roots[0]];
+    assert!(styled.nodes[root].style.grid.as_ref().is_none_or(|grid| grid.areas.is_empty()));
 }
