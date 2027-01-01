@@ -707,3 +707,15 @@ fn grid_named_areas_and_placement_shorthands_place_items() {
     assert_eq!(named(&page, "side"), [x + 200.0, y, 100.0, 80.0]);
     assert_eq!(named(&page, "wide"), [x, y + 80.0, 200.0, 40.0]);
 }
+
+#[test]
+fn grid_named_areas_resolve_through_contents_and_keep_explicit_edges() {
+    let page = lay_html(
+        r#"<div id="grid" style="display:grid;width:300px;grid-template-columns:100px 100px 100px;grid-template-rows:40px 40px 40px;grid-template-areas:'head head side' 'main main side'">
+        <div style="display:contents"><div id="head" style="grid-area:head"></div></div>
+        <div id="side" style="grid-area:side;grid-column:1"></div></div>"#,
+    );
+    let [x, y, ..] = named(&page, "grid");
+    assert_eq!(named(&page, "head"), [x, y, 200.0, 40.0]);
+    assert_eq!(named(&page, "side"), [x, y, 100.0, 80.0]);
+}

@@ -543,24 +543,31 @@ pub struct GridStyle {
     pub areas: Vec<Vec<Option<String>>>,
     /// `grid-area: <custom-ident>`, resolved against the parent's areas during layout.
     pub area: Option<String>,
+    /// Which edges of `column` and `row` a declaration set, so a named area leaves explicit ones alone.
+    pub column_set: (bool, bool),
+    pub row_set: (bool, bool),
+}
+
+fn bounds_of(areas: &[Vec<Option<String>>], name: &str) -> Option<(usize, usize, usize, usize)> {
+    let mut bounds: Option<(usize, usize, usize, usize)> = None;
+    for (row, cells) in areas.iter().enumerate() {
+        for (column, cell) in cells.iter().enumerate() {
+            if cell.as_deref() != Some(name) {
+                continue;
+            }
+            bounds = Some(match bounds {
+                None => (row, column, row + 1, column + 1),
+                Some((r0, c0, r1, c1)) => (r0.min(row), c0.min(column), r1.max(row + 1), c1.max(column + 1)),
+            });
+        }
+    }
+    bounds
 }
 
 impl GridStyle {
     /// The `(row_start, column_start, row_end, column_end)` half-open cell bounds of a named area.
     pub fn area_bounds(&self, name: &str) -> Option<(usize, usize, usize, usize)> {
-        let mut bounds: Option<(usize, usize, usize, usize)> = None;
-        for (row, cells) in self.areas.iter().enumerate() {
-            for (column, cell) in cells.iter().enumerate() {
-                if cell.as_deref() != Some(name) {
-                    continue;
-                }
-                bounds = Some(match bounds {
-                    None => (row, column, row + 1, column + 1),
-                    Some((r0, c0, r1, c1)) => (r0.min(row), c0.min(column), r1.max(row + 1), c1.max(column + 1)),
-                });
-            }
-        }
-        bounds
+        bounds_of(&self.areas, name)
     }
 }
 
@@ -575,6 +582,8 @@ impl Default for GridStyle {
             row: (GridLine::Auto, GridLine::Auto),
             areas: Vec::new(),
             area: None,
+            column_set: (false, false),
+            row_set: (false, false),
         }
     }
 }
@@ -1246,7 +1255,7 @@ pub(crate) fn track_list(s: &str, u: &Units) -> Option<TrackList> {
 fn grid_line(s: &str) -> GridLine {
     let l = s.trim().to_ascii_lowercase();
     if let Some(n) = l.strip_prefix("span") {
-        return GridLine::Span(n.trim().parse().unwrap_or(1));
+        return n.trim().parse().map(GridLine::Span).unwrap_or(GridLine::Auto);
     }
     l.parse().map(GridLine::Line).unwrap_or(GridLine::Auto)
 }
@@ -1254,16 +1263,25 @@ fn grid_line(s: &str) -> GridLine {
 /// A `grid-area` custom identifier, as opposed to `auto`, `span` or a line number.
 fn grid_ident(s: &str) -> Option<String> {
     let value = s.trim();
-    let lower = value.to_ascii_lowercase();
-    if value.is_empty() || lower == "auto" || lower.starts_with("span") {
+    if value.is_empty() {
         return None;
     }
+    let lower = value.to_ascii_lowercase();
+    if matches!(lower.as_str(), "auto" | "span" | "default" | "inherit" | "initial" | "unset" | "revert" | "revert-layer") {
+        return None;
+    }
+    let name_start = |c: char| c.is_alphabetic() || c == '_' || !c.is_ascii();
+    let name_char = |c: char| c.is_alphanumeric() || c == '_' || c == '-' || !c.is_ascii();
     let mut chars = value.chars();
     let first = chars.next()?;
-    if !(first.is_ascii_alphabetic() || first == '_') {
+    if first == '-' {
+        if !chars.clone().next().is_some_and(name_start) {
+            return None;
+        }
+    } else if !name_start(first) {
         return None;
     }
-    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+    if !chars.all(name_char) {
         return None;
     }
     Some(value.to_owned())
@@ -1297,10 +1315,28 @@ fn grid_areas(v: &str) -> Option<Vec<Vec<Option<String>>>> {
         if !closed {
             return None;
         }
-        let cells = row
-            .split_whitespace()
-            .map(|cell| if cell.chars().all(|c| c == '.') { Some(None) } else { grid_ident(cell).map(Some) })
-            .collect::<Option<Vec<_>>>()?;
+        let mut cells: Vec<Option<String>> = Vec::new();
+        let mut cell = row.chars().peekable();
+        while let Some(&c) = cell.peek() {
+            if c.is_whitespace() {
+                cell.next();
+            } else if c == '.' {
+                while cell.peek() == Some(&'.') {
+                    cell.next();
+                }
+                cells.push(None);
+            } else {
+                let mut token = String::new();
+                while let Some(&c) = cell.peek() {
+                    if c.is_whitespace() || c == '.' {
+                        break;
+                    }
+                    token.push(c);
+                    cell.next();
+                }
+                cells.push(Some(grid_ident(&token)?));
+            }
+        }
         if cells.is_empty() {
             return None;
         }
@@ -1311,6 +1347,21 @@ fn grid_areas(v: &str) -> Option<Vec<Vec<Option<String>>>> {
     }
     if rows.is_empty() || rows.iter().any(|row| row.len() != rows[0].len()) {
         return None;
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for row in &rows {
+        for name in row.iter().flatten() {
+            if !names.contains(&name.as_str()) {
+                names.push(name);
+            }
+        }
+    }
+    for name in names {
+        let (r0, c0, r1, c1) = bounds_of(&rows, name)?;
+        let count = rows.iter().flatten().filter(|cell| cell.as_deref() == Some(name)).count();
+        if count != (r1 - r0) * (c1 - c0) {
+            return None;
+        }
     }
     Some(rows)
 }
@@ -1607,15 +1658,32 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             "grid-template-rows" => s.grid_mut().rows = track_list(v, &u).unwrap_or(TrackList::None),
             "grid-auto-rows" => s.grid_mut().auto_rows = split_ws(v).into_iter().filter_map(|t| track(t, &u)).collect(),
             "grid-auto-flow" => s.grid_mut().auto_flow_column = lower.contains("column"),
-            "grid-column-start" => s.grid_mut().column.0 = grid_line(v),
-            "grid-column-end" => s.grid_mut().column.1 = grid_line(v),
-            "grid-row-start" => s.grid_mut().row.0 = grid_line(v),
-            "grid-row-end" => s.grid_mut().row.1 = grid_line(v),
+            "grid-column-start" => {
+                let grid = s.grid_mut();
+                grid.column.0 = grid_line(v);
+                grid.column_set.0 = true;
+            }
+            "grid-column-end" => {
+                let grid = s.grid_mut();
+                grid.column.1 = grid_line(v);
+                grid.column_set.1 = true;
+            }
+            "grid-row-start" => {
+                let grid = s.grid_mut();
+                grid.row.0 = grid_line(v);
+                grid.row_set.0 = true;
+            }
+            "grid-row-end" => {
+                let grid = s.grid_mut();
+                grid.row.1 = grid_line(v);
+                grid.row_set.1 = true;
+            }
             "grid-column" => {
                 let grid = s.grid_mut();
                 let mut pair = grid.column;
                 if grid_shorthand(v, &mut pair) {
                     grid.column = pair;
+                    grid.column_set = (true, true);
                 }
             }
             "grid-row" => {
@@ -1623,6 +1691,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                 let mut pair = grid.row;
                 if grid_shorthand(v, &mut pair) {
                     grid.row = pair;
+                    grid.row_set = (true, true);
                 }
             }
             "grid-template-areas" => {
@@ -1638,12 +1707,16 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                         grid.area = Some(name);
                         grid.row = (GridLine::Auto, GridLine::Auto);
                         grid.column = (GridLine::Auto, GridLine::Auto);
+                        grid.row_set = (false, false);
+                        grid.column_set = (false, false);
                     } else {
                         let at = |index: usize| parts.get(index).map_or(GridLine::Auto, |part| grid_line(part));
                         let grid = s.grid_mut();
                         grid.area = None;
                         grid.row = (at(0), at(2));
                         grid.column = (at(1), at(3));
+                        grid.row_set = (true, true);
+                        grid.column_set = (true, true);
                     }
                 }
             }

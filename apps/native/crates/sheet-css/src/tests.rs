@@ -2111,3 +2111,32 @@ fn grid_areas_and_placement_shorthands_parse_into_placement() {
     assert_eq!(grid.row, (GridLine::Line(1), GridLine::Line(3)));
     assert_eq!(grid.column, (GridLine::Line(2), GridLine::Line(4)));
 }
+
+#[test]
+fn grid_names_validate_and_areas_must_be_rectangles() {
+    use crate::style::GridLine;
+    for name in ["spanner", "spanish", "-main", "r\u{00e9}sum\u{00e9}"] {
+        let style = style_of(&format!("<div style='display:grid;grid-area:{name}'></div>"));
+        assert_eq!(style.grid.as_ref().expect("grid style").area.as_deref(), Some(name), "grid-area: {name}");
+    }
+    for keyword in ["span", "auto"] {
+        let style = style_of(&format!("<div style='display:grid;grid-area:{keyword}'></div>"));
+        assert_eq!(style.grid.as_ref().expect("grid style").area, None, "grid-area: {keyword}");
+    }
+
+    let dotted = style_of("<div style='display:grid;grid-template-areas:\"left.right\"'></div>");
+    assert_eq!(
+        dotted.grid.as_ref().expect("grid style").areas,
+        vec![vec![Some("left".to_owned()), None, Some("right".to_owned())]],
+    );
+
+    let lopsided = style_of("<div style='display:grid;grid-template-columns:100px 100px;grid-template-areas:\"a a\" \"a b\"'></div>");
+    assert!(lopsided.grid.as_ref().expect("grid style").areas.is_empty());
+
+    let split = style_of("<div style='display:grid;grid-area:side;grid-column:1'></div>");
+    let grid = split.grid.as_ref().expect("grid style");
+    assert_eq!(grid.area.as_deref(), Some("side"));
+    assert_eq!(grid.column, (GridLine::Line(1), GridLine::Auto));
+    assert_eq!(grid.column_set, (true, true));
+    assert_eq!(grid.row_set, (false, false));
+}
