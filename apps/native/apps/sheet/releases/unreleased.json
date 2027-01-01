@@ -8,5 +8,10 @@
     "icon": "sparkles",
     "title": "Bring Sketch gradients into Sheet",
     "detail": "Importing a Sketch file now keeps linear, radial and angular gradient fills as CSS gradients."
+  },
+  {
+    "icon": "grid",
+    "title": "Place things on CSS grids",
+    "detail": "grid-template-areas, grid-area, grid-column and grid-row now pin children to named areas and line spans instead of being ignored."
   }
 ]
