@@ -653,14 +653,27 @@ fn gradient_css(gradient: &RawGradient, layer: &RawLayer) -> Option<String> {
             Some(format!("linear-gradient({}deg, {})", trim(gradient_angle(dx, dy)), stops_css(&positioned)))
         }
         1 => {
-            let (rx, ry) = (dx.abs(), dy.abs());
-            if rx <= 0.0 || ry <= 0.0 {
+            let length = dx.hypot(dy);
+            if !length.is_finite() || length <= 0.0 {
+                return None;
+            }
+            let ratio = gradient.elipse_length.unwrap_or(1.0);
+            if !ratio.is_finite() || ratio <= 0.0 {
+                return None;
+            }
+            let (rx, ry) = if dx.abs() >= dy.abs() {
+                (length, length * ratio)
+            } else {
+                (length * ratio, length)
+            };
+            let (rx, ry) = (rx / width * 100.0, ry / height * 100.0);
+            if !rx.is_finite() || !ry.is_finite() || rx <= 0.0 || ry <= 0.0 {
                 return None;
             }
             Some(format!(
-                "radial-gradient({} {} at {}% {}%, {})",
-                px(rx),
-                px(ry),
+                "radial-gradient(ellipse {}% {}% at {}% {}%, {})",
+                trim(rx),
+                trim(ry),
                 trim(from_x * 100.0),
                 trim(from_y * 100.0),
                 stops_css(&stops)

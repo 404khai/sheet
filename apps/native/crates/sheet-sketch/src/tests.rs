@@ -192,7 +192,7 @@ fn gradient_fills_become_css_gradients() {
     );
     assert_eq!(
         style("Radial").get("background-image").map(String::as_str),
-        Some("radial-gradient(50px 25px at 50% 50%, #ffffff 0%, #000000 100%)")
+        Some("radial-gradient(ellipse 55.902% 111.803% at 50% 50%, #ffffff 0%, #000000 100%)")
     );
     assert_eq!(
         style("Angular").get("background-image").map(String::as_str),
@@ -203,7 +203,7 @@ fn gradient_fills_become_css_gradients() {
 #[test]
 fn inset_linear_gradient_handles_remap_stops() {
     let linear = r#"{"gradientType":0,"from":"{0.25, 0.5}","to":"{0.75, 0.5}","stops":[{"position":0,"color":{"red":1,"green":0,"blue":0,"alpha":1}},{"position":1,"color":{"red":0,"green":0,"blue":1,"alpha":1}}]}"#;
-    let radial = r#"{"gradientType":1,"from":"{0.5, 0.5}","to":"{1, 1}","stops":[{"position":0,"color":{"red":1,"green":1,"blue":1,"alpha":1}},{"position":1,"color":{"red":0,"green":0,"blue":0,"alpha":1}}]}"#;
+    let radial = r#"{"gradientType":1,"from":"{0.5, 0.5}","to":"{1, 0.5}","elipseLength":0.5,"stops":[{"position":0,"color":{"red":1,"green":1,"blue":1,"alpha":1}},{"position":1,"color":{"red":0,"green":0,"blue":0,"alpha":1}}]}"#;
     let angular = r#"{"gradientType":2,"from":"{0.5, 0.5}","to":"{1, 0.5}","stops":[{"position":0,"color":{"red":1,"green":0,"blue":0,"alpha":1}},{"position":1,"color":{"red":0,"green":1,"blue":0,"alpha":1}}]}"#;
     let bytes = gradient_page(linear, radial, angular);
     let import = from_sketch(&bytes).expect("archive");
@@ -219,12 +219,16 @@ fn inset_linear_gradient_handles_remap_stops() {
             ids
         })
         .collect();
-    let layer = ids
-        .iter()
-        .find(|id| applied.document.layer_name(id) == "Linear")
-        .expect("Linear layer");
+    let style = |name: &str| {
+        let id = ids.iter().find(|id| applied.document.layer_name(id) == name).expect("layer");
+        applied.document.element(id).expect("element").styles.get("background-image").cloned()
+    };
     assert_eq!(
-        applied.document.element(layer).expect("element").styles.get("background-image").map(String::as_str),
+        style("Linear").as_deref(),
         Some("linear-gradient(90deg, #ff0000 25%, #0000ff 75%)")
+    );
+    assert_eq!(
+        style("Radial").as_deref(),
+        Some("radial-gradient(ellipse 50% 50% at 50% 50%, #ffffff 0%, #000000 100%)")
     );
 }

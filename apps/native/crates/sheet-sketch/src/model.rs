@@ -129,6 +129,8 @@ pub(crate) struct RawGradient {
     #[serde(default)]
     pub to: String,
     #[serde(default)]
+    pub elipse_length: Option<f64>,
+    #[serde(default)]
     pub stops: Vec<RawGradientStop>,
 }
 
