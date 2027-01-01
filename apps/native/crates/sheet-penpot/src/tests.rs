@@ -623,6 +623,27 @@ fn unsupported_text_fills_warn_even_on_a_single_run() {
             .any(|w| w.starts_with("Title: ") && w.contains("gradient")),
         "{warnings:?}"
     );
+
+    let (doc, warnings) = import_paragraph(json!({
+        "characters": "Hello",
+        "fills": [{
+            "fillColorGradient": {
+                "type": "linear",
+                "startX": 0.0, "startY": 0.0, "endX": 1.0, "endY": 0.0,
+                "stops": [
+                    { "color": "#ff0000", "opacity": 1, "offset": 0 },
+                    { "color": "#0000ff", "opacity": 1, "offset": 1 }
+                ]
+            }
+        }]
+    }));
+    assert!(!element(&doc, "Title").styles.contains_key("color"));
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.starts_with("Title: ") && w.contains("gradient")),
+        "{warnings:?}"
+    );
 }
 
 #[test]
@@ -812,4 +833,168 @@ fn open_pages_keep_their_penpot_background() {
     );
     let undone = doc.apply(&applied.inverse).expect("undo").document;
     assert_eq!(undone.metadata.stage_colors, original.metadata.stage_colors);
+}
+
+#[test]
+fn penpot_gradient_fills_become_css_gradients() {
+    let mut root = shape(ROOT_ID, "frame", "Root Frame", 0.0, 0.0, 0.01, 0.01);
+    root["shapes"] = json!(["linear", "radial"]);
+    let mut linear = shape("linear", "rect", "Fade", 0.0, 0.0, 100.0, 50.0);
+    linear["fills"] = json!([{
+        "fillColorGradient": {
+            "type": "linear",
+            "startX": 0.0, "startY": 0.0, "endX": 1.0, "endY": 0.0,
+            "stops": [
+                { "color": "#ff0000", "opacity": 1, "offset": 0 },
+                { "color": "#0000ff", "opacity": 1, "offset": 1 }
+            ]
+        }
+    }]);
+    let mut radial = shape("radial", "circle", "Glow", 0.0, 0.0, 100.0, 50.0);
+    radial["fills"] = json!([{
+        "fillColorGradient": {
+            "type": "radial",
+            "startX": 0.5, "startY": 0.5, "endX": 1.0, "endY": 1.0,
+            "stops": [
+                { "color": "#ffffff", "opacity": 1, "offset": 0 },
+                { "color": "#000000", "opacity": 0.5, "offset": 1 }
+            ]
+        }
+    }]);
+    let bytes = archive(
+        manifest(1),
+        &[
+            ("files/file.json", json!({ "id": "file", "name": "Gradients" })),
+            page_entry("page", "Page 1"),
+            ("files/file/pages/page/00000000-0000-0000-0000-000000000000.json", root),
+            ("files/file/pages/page/linear.json", linear),
+            ("files/file/pages/page/radial.json", radial),
+        ],
+    );
+    let import = from_bytes(&bytes).expect("gradient archive");
+    let (doc, warnings) = apply(&import);
+    assert!(
+        !warnings.iter().any(|warning| warning.contains("gradient")),
+        "gradients should import without warnings: {warnings:?}"
+    );
+    assert_eq!(
+        element(&doc, "Fade").styles.get("background-image").map(String::as_str),
+        Some("linear-gradient(90deg, #FF0000 0%, #0000FF 100%)")
+    );
+    assert_eq!(
+        element(&doc, "Glow").styles.get("background-image").map(String::as_str),
+        Some("radial-gradient(ellipse 55.9% 223.61% at 50% 50%, #FFFFFF 0%, rgba(0, 0, 0, 0.5) 100%)")
+    );
+}
+
+#[test]
+fn penpot_gradients_keep_their_handles_and_stacking_order() {
+    let mut root = shape(ROOT_ID, "frame", "Root Frame", 0.0, 0.0, 0.01, 0.01);
+    root["shapes"] = json!(["default", "inset", "faded", "above", "below"]);
+    let mut default = shape("default", "rect", "Default", 0.0, 0.0, 100.0, 100.0);
+    default["fills"] = json!([{
+        "fillColorGradient": {
+            "type": "radial", "width": 1,
+            "startX": 0.5, "startY": 0.5, "endX": 0.5, "endY": 1.0,
+            "stops": [
+                { "color": "#ff0000", "opacity": 1, "offset": 0 },
+                { "color": "#0000ff", "opacity": 1, "offset": 1 }
+            ]
+        }
+    }]);
+    let mut inset = shape("inset", "rect", "Inset", 0.0, 0.0, 100.0, 50.0);
+    inset["fills"] = json!([{
+        "fillColorGradient": {
+            "type": "linear",
+            "startX": 0.25, "startY": 0.5, "endX": 0.75, "endY": 0.5,
+            "stops": [
+                { "color": "#ff0000", "opacity": 1, "offset": 0 },
+                { "color": "#0000ff", "opacity": 1, "offset": 1 }
+            ]
+        }
+    }]);
+    inset["strokes"] = json!([{
+        "strokeColor": "#000000", "strokeOpacity": 1, "strokeWidth": 20,
+        "strokeStyle": "solid", "strokeAlignment": "center"
+    }]);
+    let mut faded = shape("faded", "rect", "Faded", 0.0, 0.0, 100.0, 50.0);
+    faded["fills"] = json!([{
+        "fillOpacity": 0.5,
+        "fillColorGradient": {
+            "type": "linear",
+            "startX": 0.0, "startY": 0.0, "endX": 1.0, "endY": 0.0,
+            "stops": [
+                { "color": "#ff0000", "opacity": 1, "offset": 0 },
+                { "color": "#0000ff", "opacity": 1, "offset": 1 }
+            ]
+        }
+    }]);
+    let mut above = shape("above", "rect", "Above", 0.0, 0.0, 100.0, 50.0);
+    above["fills"] = json!([
+        { "fillColor": "#ffff00", "fillOpacity": 1 },
+        { "fillColorGradient": {
+            "type": "linear",
+            "startX": 0.0, "startY": 0.0, "endX": 1.0, "endY": 0.0,
+            "stops": [
+                { "color": "#ff0000", "opacity": 1, "offset": 0 },
+                { "color": "#0000ff", "opacity": 1, "offset": 1 }
+            ]
+        } }
+    ]);
+    let mut below = shape("below", "rect", "Below", 0.0, 0.0, 100.0, 50.0);
+    below["fills"] = json!([
+        { "fillColorGradient": {
+            "type": "linear",
+            "startX": 0.0, "startY": 0.0, "endX": 1.0, "endY": 0.0,
+            "stops": [
+                { "color": "#ff0000", "opacity": 1, "offset": 0 },
+                { "color": "#0000ff", "opacity": 1, "offset": 1 }
+            ]
+        } },
+        { "fillColor": "#ffff00", "fillOpacity": 1 }
+    ]);
+    let bytes = archive(
+        manifest(1),
+        &[
+            ("files/file.json", json!({ "id": "file", "name": "Gradients" })),
+            page_entry("page", "Page 1"),
+            ("files/file/pages/page/00000000-0000-0000-0000-000000000000.json", root),
+            ("files/file/pages/page/default.json", default),
+            ("files/file/pages/page/inset.json", inset),
+            ("files/file/pages/page/faded.json", faded),
+            ("files/file/pages/page/above.json", above),
+            ("files/file/pages/page/below.json", below),
+        ],
+    );
+    let import = from_bytes(&bytes).expect("gradient archive");
+    let (doc, warnings) = apply(&import);
+    assert!(
+        !warnings.iter().any(|warning| warning.contains("gradient")),
+        "gradients should import without warnings: {warnings:?}"
+    );
+    let background = |name| element(&doc, name).styles.get("background-image").cloned();
+    assert_eq!(
+        background("Default"),
+        Some("radial-gradient(ellipse 50% 50% at 50% 50%, #FF0000 0%, #0000FF 100%)".into())
+    );
+    assert_eq!(
+        background("Inset"),
+        Some("linear-gradient(90deg, #FF0000 25%, #0000FF 75%)".into())
+    );
+    assert_eq!(
+        element(&doc, "Inset").styles.get("background-origin").map(String::as_str),
+        Some("border-box")
+    );
+    assert_eq!(
+        background("Faded"),
+        Some("linear-gradient(90deg, rgba(255, 0, 0, 0.5) 0%, rgba(0, 0, 255, 0.5) 100%)".into())
+    );
+    assert_eq!(
+        background("Above"),
+        Some("linear-gradient(#FFFF00, #FFFF00), linear-gradient(90deg, #FF0000 0%, #0000FF 100%)".into())
+    );
+    assert_eq!(
+        background("Below"),
+        Some("linear-gradient(90deg, #FF0000 0%, #0000FF 100%), linear-gradient(#FFFF00, #FFFF00)".into())
+    );
 }
