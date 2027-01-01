@@ -595,23 +595,32 @@ fn gradient_angle(dx: f64, dy: f64) -> f64 {
     if degrees < 0.0 { degrees + 360.0 } else { degrees }
 }
 
-fn gradient_stops(gradient: &RawGradient) -> Option<String> {
+fn gradient_stop_colors(gradient: &RawGradient) -> Option<Vec<(String, f64)>> {
     if gradient.stops.is_empty() {
         return None;
     }
     let mut stops: Vec<_> = gradient.stops.iter().collect();
     stops.sort_by(|a, b| a.position.total_cmp(&b.position));
-    let mut parts = Vec::with_capacity(stops.len());
-    for stop in stops {
-        let color = css_color(stop.color.as_ref()?)?;
-        let position = if stop.position.is_finite() { stop.position.clamp(0.0, 1.0) } else { 0.0 };
-        parts.push(format!("{color} {}%", trim(position * 100.0)));
-    }
-    Some(parts.join(", "))
+    stops
+        .iter()
+        .map(|stop| {
+            let color = css_color(stop.color.as_ref()?)?;
+            let position = if stop.position.is_finite() { stop.position.clamp(0.0, 1.0) } else { 0.0 };
+            Some((color, position))
+        })
+        .collect()
+}
+
+fn stops_css(stops: &[(String, f64)]) -> String {
+    let parts: Vec<String> = stops
+        .iter()
+        .map(|(color, position)| format!("{color} {}%", trim(position * 100.0)))
+        .collect();
+    parts.join(", ")
 }
 
 fn gradient_css(gradient: &RawGradient, layer: &RawLayer) -> Option<String> {
-    let stops = gradient_stops(gradient)?;
+    let stops = gradient_stop_colors(gradient)?;
     let width = if layer.frame.width.is_finite() && layer.frame.width > 0.0 { layer.frame.width } else { 1.0 };
     let height = if layer.frame.height.is_finite() && layer.frame.height > 0.0 { layer.frame.height } else { 1.0 };
     let (from_x, from_y) = gradient_point(&gradient.from)?;
@@ -619,21 +628,51 @@ fn gradient_css(gradient: &RawGradient, layer: &RawLayer) -> Option<String> {
     let (fx, fy) = (from_x * width, from_y * height);
     let (tx, ty) = (to_x * width, to_y * height);
     let (dx, dy) = (tx - fx, ty - fy);
+    if ![fx, fy, tx, ty, dx, dy].iter().all(|v| v.is_finite()) {
+        return None;
+    }
     match gradient.gradient_type {
         0 => {
-            if dx.abs() < f64::EPSILON && dy.abs() < f64::EPSILON {
+            let distance = dx.hypot(dy);
+            if distance < f64::EPSILON {
                 return None;
             }
-            Some(format!("linear-gradient({}deg, {stops})", trim(gradient_angle(dx, dy))))
+            let (ux, uy) = (dx / distance, dy / distance);
+            let line = (width * ux).abs() + (height * uy).abs();
+            if !line.is_finite() || line <= 0.0 {
+                return None;
+            }
+            let start = 0.5 + ((fx - width / 2.0) * ux + (fy - height / 2.0) * uy) / line;
+            let positioned: Vec<(String, f64)> = stops
+                .into_iter()
+                .map(|(color, position)| (color, start + position * distance / line))
+                .collect();
+            if !positioned.iter().all(|(_, position)| position.is_finite()) {
+                return None;
+            }
+            Some(format!("linear-gradient({}deg, {})", trim(gradient_angle(dx, dy)), stops_css(&positioned)))
         }
         1 => {
             let (rx, ry) = (dx.abs(), dy.abs());
             if rx <= 0.0 || ry <= 0.0 {
                 return None;
             }
-            Some(format!("radial-gradient({} {} at {} {}, {stops})", px(rx), px(ry), px(fx), px(fy)))
+            Some(format!(
+                "radial-gradient({} {} at {}% {}%, {})",
+                px(rx),
+                px(ry),
+                trim(from_x * 100.0),
+                trim(from_y * 100.0),
+                stops_css(&stops)
+            ))
         }
-        2 => Some(format!("conic-gradient(from {}deg at {} {}, {stops})", trim(gradient_angle(dx, dy)), px(fx), px(fy))),
+        2 => Some(format!(
+            "conic-gradient(from {}deg at {}% {}%, {})",
+            trim(gradient_angle(dx, dy)),
+            trim(from_x * 100.0),
+            trim(from_y * 100.0),
+            stops_css(&stops)
+        )),
         _ => None,
     }
 }
