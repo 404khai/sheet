@@ -913,6 +913,10 @@ fn penpot_gradients_keep_their_handles_and_stacking_order() {
             ]
         }
     }]);
+    inset["strokes"] = json!([{
+        "strokeColor": "#000000", "strokeOpacity": 1, "strokeWidth": 20,
+        "strokeStyle": "solid", "strokeAlignment": "center"
+    }]);
     let mut faded = shape("faded", "rect", "Faded", 0.0, 0.0, 100.0, 50.0);
     faded["fills"] = json!([{
         "fillOpacity": 0.5,
@@ -976,6 +980,10 @@ fn penpot_gradients_keep_their_handles_and_stacking_order() {
     assert_eq!(
         background("Inset"),
         Some("linear-gradient(90deg, #FF0000 25%, #0000FF 75%)".into())
+    );
+    assert_eq!(
+        element(&doc, "Inset").styles.get("background-origin").map(String::as_str),
+        Some("border-box")
     );
     assert_eq!(
         background("Faded"),

@@ -524,6 +524,7 @@ fn apply_fills(
         })
         .collect();
     element.styles.insert("background-image".into(), css.join(", "));
+    element.styles.insert("background-origin".into(), "border-box".into());
 }
 
 fn apply_fill(
