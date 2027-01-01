@@ -1237,6 +1237,7 @@ impl StyledTree {
 pub fn drops_declaration(name: &str, value: &str) -> bool {
     match name {
         "background" => !valid_background(value),
+        "grid-template-areas" => crate::style::grid_areas(value).is_none(),
         crate::effects::PROPERTY | sheet_model::material::PROPERTY | "object-position" | "background-size" | "mask-size" | "-webkit-mask-size" => !supports_declaration(name, value),
         _ if name.starts_with("border-") && name.ends_with("-radius") => !supports_declaration(name, value),
         _ => false,

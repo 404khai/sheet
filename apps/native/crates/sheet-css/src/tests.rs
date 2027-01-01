@@ -2140,3 +2140,33 @@ fn grid_names_validate_and_areas_must_be_rectangles() {
     assert_eq!(grid.column_set, (true, true));
     assert_eq!(grid.row_set, (false, false));
 }
+
+#[test]
+fn grid_template_areas_use_css_whitespace_and_template_names() {
+    let nbsp = style_of("<div style='display:grid;grid-template-areas:\"left\u{00a0}right\"'></div>");
+    assert_eq!(
+        nbsp.grid.as_ref().expect("grid style").areas,
+        vec![vec![Some("left\u{00a0}right".to_owned())]],
+    );
+
+    let keyword = style_of("<div style='display:grid;grid-template-areas:\"initial side\"'></div>");
+    assert_eq!(
+        keyword.grid.as_ref().expect("grid style").areas,
+        vec![vec![Some("initial".to_owned()), Some("side".to_owned())]],
+    );
+
+    let document = Document::empty("d", "Areas", 0.0);
+    let plan = document
+        .import_html(
+            "<style>.a { grid-template-areas: \"left right\" } .a { grid-template-areas: \"left left\" \"left right\" }</style><div class='a'></div>",
+            sheet_model::html::Target::Append { parent: None },
+        )
+        .expect("import");
+    let document = document.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let styled = StyledTree::build(&document, &document.roots, Env { viewport: (800., 600.) });
+    let root = styled.by_id[&document.roots[0]];
+    assert_eq!(
+        styled.nodes[root].style.grid.as_ref().expect("grid").areas,
+        vec![vec![Some("left".to_owned()), Some("right".to_owned())]],
+    );
+}

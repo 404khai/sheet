@@ -709,6 +709,16 @@ fn grid_named_areas_and_placement_shorthands_place_items() {
 }
 
 #[test]
+fn grid_template_areas_create_explicit_tracks() {
+    let page = lay_html(
+        r#"<div id="grid" style="display:grid;width:100px;grid-template-areas:'a' 'b';grid-auto-rows:40px">
+        <div id="a" style="grid-area:a"></div></div>"#,
+    );
+    let [_, _, _, height] = named(&page, "grid");
+    assert_eq!(height, 80.0);
+}
+
+#[test]
 fn grid_named_areas_resolve_through_contents_and_keep_explicit_edges() {
     let page = lay_html(
         r#"<div id="grid" style="display:grid;width:300px;grid-template-columns:100px 100px 100px;grid-template-rows:40px 40px 40px;grid-template-areas:'head head side' 'main main side'">

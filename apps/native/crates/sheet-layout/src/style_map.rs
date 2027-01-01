@@ -5,7 +5,7 @@ use sheet_css::style::{self as css, Align, ComputedStyle, Display, Edges, GridLi
 use taffy::geometry::Point;
 use taffy::prelude::*;
 use taffy::style::{
-    AlignContent, AlignItems, BoxSizing, GridAutoFlow, GridPlacement, MaxTrackSizingFunction, MinTrackSizingFunction,
+    AlignContent, AlignItems, BoxSizing, GridAutoFlow, GridPlacement, GridTemplateArea, GridTemplateAreas, MaxTrackSizingFunction, MinTrackSizingFunction,
     Overflow as TOverflow, Position as TPosition, RepetitionCount,
 };
 
@@ -112,6 +112,40 @@ fn template(list: &TrackList, lengths: &mut Lengths) -> Vec<GridTemplateComponen
     }
 }
 
+fn template_areas(areas: &[Vec<Option<String>>]) -> Option<GridTemplateAreas<String>> {
+    let row_count = u16::try_from(areas.len()).ok()?;
+    let column_count = u16::try_from(areas.first()?.len()).ok()?;
+    let mut named: Vec<GridTemplateArea<String>> = Vec::new();
+    for row in areas {
+        for cell in row.iter().flatten() {
+            if named.iter().any(|area| area.name == *cell) {
+                continue;
+            }
+            let mut bounds: Option<(usize, usize, usize, usize)> = None;
+            for (r, cells) in areas.iter().enumerate() {
+                for (c, other) in cells.iter().enumerate() {
+                    if other.as_deref() != Some(cell.as_str()) {
+                        continue;
+                    }
+                    bounds = Some(match bounds {
+                        None => (r, c, r + 1, c + 1),
+                        Some((r0, c0, r1, c1)) => (r0.min(r), c0.min(c), r1.max(r + 1), c1.max(c + 1)),
+                    });
+                }
+            }
+            let (r0, c0, r1, c1) = bounds?;
+            named.push(GridTemplateArea {
+                name: cell.clone(),
+                row_start: u16::try_from(r0).ok()?,
+                row_end: u16::try_from(r1).ok()?,
+                column_start: u16::try_from(c0).ok()?,
+                column_end: u16::try_from(c1).ok()?,
+            });
+        }
+    }
+    Some(GridTemplateAreas { areas: named, row_count, column_count })
+}
+
 fn placement(l: GridLine) -> GridPlacement<String> {
     match l {
         GridLine::Auto => GridPlacement::Auto,
@@ -204,6 +238,7 @@ pub fn map(s: &ComputedStyle, outer: Outer, parent_is_flex_or_grid: bool, length
         flex_shrink: s.flex_shrink,
         grid_template_columns: s.grid.as_deref().map_or_else(Vec::new, |g| template(&g.columns, lengths)),
         grid_template_rows: s.grid.as_deref().map_or_else(Vec::new, |g| template(&g.rows, lengths)),
+        grid_template_areas: s.grid.as_deref().and_then(|g| template_areas(&g.areas)),
         grid_auto_rows: s.grid.as_deref().map_or_else(Vec::new, |g| g.auto_rows.iter().map(|t| track_fn(t, lengths)).collect()),
         grid_auto_flow: if s.grid.as_deref().is_some_and(|g| g.auto_flow_column) { GridAutoFlow::Column } else { GridAutoFlow::Row },
         grid_column: s.grid.as_deref().map_or(Line { start: GridPlacement::Auto, end: GridPlacement::Auto }, |g| Line { start: placement(g.column.0), end: placement(g.column.1) }),

@@ -1260,42 +1260,50 @@ fn grid_line(s: &str) -> GridLine {
     l.parse().map(GridLine::Line).unwrap_or(GridLine::Auto)
 }
 
+fn css_whitespace(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\u{000C}' | '\r')
+}
+
+/// A CSS identifier, without the keyword checks placement values need.
+fn grid_name_chars(value: &str) -> bool {
+    let name_start = |c: char| c.is_alphabetic() || c == '_' || !c.is_ascii();
+    let name_char = |c: char| c.is_alphanumeric() || c == '_' || c == '-' || !c.is_ascii();
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if first == '-' {
+        if !chars.clone().next().is_some_and(name_start) {
+            return false;
+        }
+    } else if !name_start(first) {
+        return false;
+    }
+    chars.all(name_char)
+}
+
 /// A `grid-area` custom identifier, as opposed to `auto`, `span` or a line number.
 fn grid_ident(s: &str) -> Option<String> {
     let value = s.trim();
-    if value.is_empty() {
+    if value.is_empty() || !grid_name_chars(value) {
         return None;
     }
     let lower = value.to_ascii_lowercase();
     if matches!(lower.as_str(), "auto" | "span" | "default" | "inherit" | "initial" | "unset" | "revert" | "revert-layer") {
         return None;
     }
-    let name_start = |c: char| c.is_alphabetic() || c == '_' || !c.is_ascii();
-    let name_char = |c: char| c.is_alphanumeric() || c == '_' || c == '-' || !c.is_ascii();
-    let mut chars = value.chars();
-    let first = chars.next()?;
-    if first == '-' {
-        if !chars.clone().next().is_some_and(name_start) {
-            return None;
-        }
-    } else if !name_start(first) {
-        return None;
-    }
-    if !chars.all(name_char) {
-        return None;
-    }
     Some(value.to_owned())
 }
 
-fn grid_areas(v: &str) -> Option<Vec<Vec<Option<String>>>> {
-    let text = v.trim();
+pub(crate) fn grid_areas(v: &str) -> Option<Vec<Vec<Option<String>>>> {
+    let text = v.trim_matches(css_whitespace);
     if text.eq_ignore_ascii_case("none") {
         return Some(Vec::new());
     }
     let mut rows: Vec<Vec<Option<String>>> = Vec::new();
     let mut chars = text.chars().peekable();
     loop {
-        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+        while chars.peek().is_some_and(|c| css_whitespace(*c)) {
             chars.next();
         }
         let quote = *chars.peek()?;
@@ -1318,7 +1326,7 @@ fn grid_areas(v: &str) -> Option<Vec<Vec<Option<String>>>> {
         let mut cells: Vec<Option<String>> = Vec::new();
         let mut cell = row.chars().peekable();
         while let Some(&c) = cell.peek() {
-            if c.is_whitespace() {
+            if css_whitespace(c) {
                 cell.next();
             } else if c == '.' {
                 while cell.peek() == Some(&'.') {
@@ -1328,13 +1336,17 @@ fn grid_areas(v: &str) -> Option<Vec<Vec<Option<String>>>> {
             } else {
                 let mut token = String::new();
                 while let Some(&c) = cell.peek() {
-                    if c.is_whitespace() || c == '.' {
+                    if css_whitespace(c) || c == '.' {
                         break;
                     }
                     token.push(c);
                     cell.next();
                 }
-                cells.push(Some(grid_ident(&token)?));
+                // Quoted cells are plain names: CSS-wide keywords are valid area names.
+                if !grid_name_chars(&token) {
+                    return None;
+                }
+                cells.push(Some(token));
             }
         }
         if cells.is_empty() {
