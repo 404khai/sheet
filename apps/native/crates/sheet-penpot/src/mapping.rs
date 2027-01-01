@@ -396,19 +396,9 @@ impl Mapper {
         }
 
         let (width, height) = shape.size();
-        let mut background = None;
-        let mut images: Vec<String> = Vec::new();
-        for fill in &shape.fills {
-            apply_fill(fill, width, height, &mut background, &mut images, &mut |message| {
-                self.warn(label, message)
-            });
-        }
-        if let Some(color) = background {
-            element.styles.insert("background".into(), color);
-        }
-        if !images.is_empty() {
-            element.styles.insert("background-image".into(), images.join(", "));
-        }
+        apply_fills(&shape.fills, width, height, element, &mut |message| {
+            self.warn(label, message)
+        });
         self.apply_stroke(shape, label, element);
     }
 
@@ -481,6 +471,61 @@ fn import_size(shape: &Shape) -> Result<(f64, f64), String> {
     Ok((width, height))
 }
 
+enum FillLayer {
+    Solid(String),
+    Gradient(String),
+}
+
+fn apply_fills(
+    fills: &[Fill],
+    width: f64,
+    height: f64,
+    element: &mut ElementNode,
+    warn: &mut impl FnMut(&str),
+) {
+    let mut layers: Vec<FillLayer> = Vec::new();
+    for fill in fills {
+        if let Some(gradient) = &fill.fill_color_gradient {
+            match gradient_css(gradient, fill.fill_opacity, width, height) {
+                Some(css) => layers.push(FillLayer::Gradient(css)),
+                None => warn("gradient and image fills are not imported yet."),
+            }
+        } else if fill.fill_image.is_some() || fill.fill_opacity_gradient.is_some() {
+            warn("gradient and image fills are not imported yet.");
+        } else if let Some(css) = fill
+            .fill_color
+            .as_deref()
+            .and_then(|c| css_color(c, fill.fill_opacity))
+        {
+            layers.push(FillLayer::Solid(css));
+        } else {
+            warn("a fill without a supported color was dropped.");
+        }
+    }
+    let gradients = layers.iter().any(|layer| matches!(layer, FillLayer::Gradient(_)));
+    if !gradients {
+        let mut solids = layers.into_iter().filter_map(|layer| match layer {
+            FillLayer::Solid(color) => Some(color),
+            FillLayer::Gradient(_) => None,
+        });
+        if let Some(color) = solids.next() {
+            element.styles.insert("background".into(), color);
+            if solids.next().is_some() {
+                warn("additional fills were dropped; the first solid fill was kept.");
+            }
+        }
+        return;
+    }
+    let css: Vec<String> = layers
+        .into_iter()
+        .map(|layer| match layer {
+            FillLayer::Gradient(css) => css,
+            FillLayer::Solid(color) => format!("linear-gradient({color}, {color})"),
+        })
+        .collect();
+    element.styles.insert("background-image".into(), css.join(", "));
+}
+
 fn apply_fill(
     fill: &Fill,
     width: f64,
@@ -490,7 +535,7 @@ fn apply_fill(
     warn: &mut impl FnMut(&str),
 ) {
     if let Some(gradient) = &fill.fill_color_gradient {
-        match gradient_css(gradient, width, height) {
+        match gradient_css(gradient, fill.fill_opacity, width, height) {
             Some(css) => images.push(css),
             None => warn("gradient and image fills are not imported yet."),
         }
@@ -518,6 +563,7 @@ struct ValueGradient {
     start_y: Option<f64>,
     end_x: Option<f64>,
     end_y: Option<f64>,
+    width: Option<f64>,
     #[serde(default)]
     stops: Vec<ValueGradientStop>,
 }
@@ -529,39 +575,73 @@ struct ValueGradientStop {
     offset: f64,
 }
 
-fn gradient_css(value: &Value, width: f64, height: f64) -> Option<String> {
+fn gradient_css(value: &Value, fill_opacity: Option<f64>, width: f64, height: f64) -> Option<String> {
     let gradient: ValueGradient = serde_json::from_value(value.clone()).ok()?;
     if gradient.stops.is_empty() {
         return None;
     }
     let mut stops: Vec<_> = gradient.stops.iter().collect();
     stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-    let mut parts = Vec::with_capacity(stops.len());
-    for stop in stops {
-        let color = css_color(stop.color.as_deref()?, stop.opacity)?;
-        let offset = if stop.offset.is_finite() { stop.offset.clamp(0.0, 1.0) } else { 0.0 };
-        parts.push(format!("{color} {}%", number(offset * 100.0)));
-    }
-    let stops = parts.join(", ");
+    let fill_opacity = fill_opacity.unwrap_or(1.0);
     let (from_x, from_y) = (gradient.start_x?, gradient.start_y?);
     let (to_x, to_y) = (gradient.end_x?, gradient.end_y?);
     let (w, h) = (finite_size(width), finite_size(height));
     let (fx, fy) = (from_x * w, from_y * h);
     let (tx, ty) = (to_x * w, to_y * h);
     let (dx, dy) = (tx - fx, ty - fy);
+    if ![fx, fy, tx, ty, dx, dy, fill_opacity].iter().all(|v| v.is_finite()) {
+        return None;
+    }
     match gradient.kind.as_str() {
         "linear" => {
-            if dx.abs() < f64::EPSILON && dy.abs() < f64::EPSILON {
+            let distance = dx.hypot(dy);
+            if distance < f64::EPSILON {
                 return None;
             }
-            Some(format!("linear-gradient({}deg, {stops})", number(angle_degrees(dx, dy))))
+            let (ux, uy) = (dx / distance, dy / distance);
+            let line = (w * ux).abs() + (h * uy).abs();
+            if !line.is_finite() || line <= 0.0 {
+                return None;
+            }
+            let start = 0.5 + ((fx - w / 2.0) * ux + (fy - h / 2.0) * uy) / line;
+            let mut parts = Vec::with_capacity(stops.len());
+            for stop in stops {
+                let alpha = stop.opacity.unwrap_or(1.0) * fill_opacity;
+                let color = css_color(stop.color.as_deref()?, Some(alpha))?;
+                let offset = if stop.offset.is_finite() { stop.offset.clamp(0.0, 1.0) } else { 0.0 };
+                let position = start + offset * distance / line;
+                if !position.is_finite() {
+                    return None;
+                }
+                parts.push(format!("{color} {}%", number(position * 100.0)));
+            }
+            Some(format!("linear-gradient({}deg, {})", number(angle_degrees(dx, dy)), parts.join(", ")))
         }
         "radial" => {
-            let (rx, ry) = (dx.abs(), dy.abs());
-            if rx <= 0.0 || ry <= 0.0 {
+            let radius = dx.hypot(dy);
+            if !radius.is_finite() || radius <= 0.0 {
                 return None;
             }
-            Some(format!("radial-gradient({} {} at {} {}, {stops})", px(rx), px(ry), px(fx), px(fy)))
+            let across = radius * gradient.width.unwrap_or(1.0) * (w / h);
+            let (rx, ry) = if dx.abs() > dy.abs() { (radius, across) } else { (across, radius) };
+            if !rx.is_finite() || !ry.is_finite() || rx <= 0.0 || ry <= 0.0 {
+                return None;
+            }
+            let mut parts = Vec::with_capacity(stops.len());
+            for stop in stops {
+                let alpha = stop.opacity.unwrap_or(1.0) * fill_opacity;
+                let color = css_color(stop.color.as_deref()?, Some(alpha))?;
+                let offset = if stop.offset.is_finite() { stop.offset.clamp(0.0, 1.0) } else { 0.0 };
+                parts.push(format!("{color} {}%", number(offset * 100.0)));
+            }
+            Some(format!(
+                "radial-gradient(ellipse {}% {}% at {}% {}%, {})",
+                number(rx / w * 100.0),
+                number(ry / h * 100.0),
+                number(from_x * 100.0),
+                number(from_y * 100.0),
+                parts.join(", ")
+            ))
         }
         _ => None,
     }
@@ -675,7 +755,10 @@ fn text_content(shape: &Shape, warn: &mut impl FnMut(&str)) -> TextContent {
                 match Fill::deserialize(fill) {
                     Ok(fill) => {
                         let mut images = Vec::new();
-                        apply_fill(&fill, 1.0, 1.0, &mut color, &mut images, warn)
+                        apply_fill(&fill, 1.0, 1.0, &mut color, &mut images, warn);
+                        if !images.is_empty() {
+                            warn("gradient and image fills are not imported yet.");
+                        }
                     }
                     Err(_) => warn("a malformed text fill was dropped."),
                 }
